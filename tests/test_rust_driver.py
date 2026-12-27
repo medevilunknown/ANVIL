@@ -5,6 +5,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -109,6 +110,43 @@ class RustDriver(unittest.TestCase):
         path = self.write('fn f(n: i64) -> i64 { return f(n + 1) * 3 + n } fn main() { print(f(0)) }')
         done = anvil('run', path)
         self.assertEqual((done.returncode, done.stderr), (101, b'trap: too many nested calls at 1:30\n'))
+
+    def wait_for(self, condition, what):
+        end = time.monotonic() + 20
+        while not condition():
+            self.assertLess(time.monotonic(), end, what)
+            time.sleep(.02)
+
+    def test_interrupting_a_program_leaves_nothing_behind(self):
+        path = self.write('fn main() { while true {} }')
+        for sent in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGKILL):
+            with self.subTest(sent.name):
+                tmp = self.tmp / f"it's {sent.name}"
+                tmp.mkdir()
+                # A new session stands for a terminal: the signal goes to all of its foreground processes.
+                running = subprocess.Popen([ANVIL, 'run', str(path)], env={**os.environ, 'TMPDIR': str(tmp)},
+                                           stdout=subprocess.PIPE, start_new_session=True,
+                                           preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+                self.addCleanup(running.stdout.close)
+                self.addCleanup(subprocess.run, ['pkill', '-KILL', '-f', f'^{tmp}/anvil-'])
+                self.wait_for(lambda: subprocess.run(['pgrep', '-f', f'^{tmp}/anvil-'], stdout=subprocess.DEVNULL)
+                              .returncode == 0, 'the program did not start')
+                os.killpg(running.pid, sent)
+                self.assertEqual(running.wait(timeout=20), -sent)
+                # Whoever reads the output must not have to wait for the cleanup.
+                self.assertEqual(running.stdout.read(), b'')
+                self.wait_for(lambda: not list(tmp.glob('anvil-*')), 'the folder is still there')
+
+    def test_finished_programs_leave_nothing_behind(self):
+        tmp = self.tmp / 'tmp'
+        tmp.mkdir()
+        env = {**os.environ, 'TMPDIR': str(tmp)}
+        good, trap = self.write('fn main() { print(1) }'), self.write('fn main() { let a = 0 print(1 / a) }', 'trap.mend')
+        for args, status in ((['run', good], 0), (['run', trap], 101), (['run', good, '--cc', 'false'], 1), (['build', good], 0)):
+            with self.subTest(args[0], status=status):
+                self.assertEqual(anvil(*args, env=env, cwd=self.tmp).returncode, status)
+                # Already gone when the command returns.
+                self.assertEqual(list(tmp.glob('anvil-*')), [])
 
     def test_input_problems(self):
         main = self.write('fn main() {}')

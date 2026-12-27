@@ -4,7 +4,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitCode, ExitStatus, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anvil::ir::{self, Module};
@@ -149,7 +149,7 @@ fn execute(args: &Args) -> Result<u8, Failure> {
 fn native(args: &Args, module: &Module, text: &str) -> Result<u8, Failure> {
     let failed = |what: &str, error: io::Error| Failure::Other(format!("{what}: {error}"));
     let folder = Temporary::new().map_err(|error| failed("temporary folder", error))?;
-    let program = folder.0.join("program");
+    let program = folder.path.join("program");
     let cc = args.cc.to_string_lossy();
     let status = compile(&args.cc, &emit_c::emit(module, text), &program).map_err(|error| failed(&cc, error))?;
     if !status.success() {
@@ -206,8 +206,11 @@ fn exit_code(status: ExitStatus) -> u8 {
     u8::try_from(code).unwrap_or(1)
 }
 
-/// A private folder, removed when dropped.
-struct Temporary(PathBuf);
+/// A private folder, removed when dropped, or by the cleaner if this process is ended first.
+struct Temporary {
+    path: PathBuf,
+    _cleaner: Option<Child>,
+}
 
 impl Temporary {
     fn new() -> io::Result<Self> {
@@ -218,12 +221,34 @@ impl Temporary {
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
         // Fails if the name is taken, so nobody else can have prepared it.
         builder.create(&path)?;
-        Ok(Temporary(path))
+        // Without a cleaner, the folder only stays behind after an interruption.
+        let cleaner = cleaner(&path).ok();
+        Ok(Temporary { path, _cleaner: cleaner })
     }
+}
+
+/// Start a process that removes the folder once this one has ended, however that happens.
+///
+/// It waits for the end of its input, which nobody writes to. The system closes
+/// it with this process. Catching signals would need unsafe code, and SIGKILL
+/// cannot be caught.
+#[cfg(unix)]
+fn cleaner(folder: &Path) -> io::Result<Child> {
+    let mut shell = Command::new("/bin/sh");
+    shell.args(["-c", r#"trap "" HUP INT TERM; read -r _; rm -rf -- "$1""#, "anvil-cleaner"]).arg(folder);
+    // Ctrl-C goes to the process group of the terminal, so the cleaner gets its own.
+    std::os::unix::process::CommandExt::process_group(&mut shell, 0);
+    // Holding on to the output would keep readers of ours waiting.
+    shell.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
+}
+
+#[cfg(not(unix))]
+fn cleaner(_: &Path) -> io::Result<Child> {
+    Err(io::ErrorKind::Unsupported.into())
 }
 
 impl Drop for Temporary {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        let _ = fs::remove_dir_all(&self.path);
     }
 }
