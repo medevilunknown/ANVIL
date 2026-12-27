@@ -1,12 +1,22 @@
-<img src="brand/anvil-icon.svg" alt="Anvil silhouette" width="104">
+<img src="brand/readme.svg" alt="Anvil. The compiler for Mend." width="100%">
 
-# Anvil
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="docs/STATUS.md">Status</a> ·
+  <a href="docs/architecture.md">Architecture</a> ·
+  <a href="docs/ROADMAP.md">Roadmap</a> ·
+  <a href="https://github.com/medevilunknown/Mend">The Mend language</a>
+</p>
 
-The experimental compiler for [Mend](https://github.com/medevilunknown/Mend). Anvil parses and type-checks Mend, lowers it to a typed intermediate representation and emits C11. The system C compiler generates the executable. See [what works today](docs/STATUS.md).
+<p align="center">
+  <a href="https://github.com/medevilunknown/ANVIL/actions/workflows/test.yml"><img src="https://github.com/medevilunknown/ANVIL/actions/workflows/test.yml/badge.svg?branch=main" alt="Test status on main"></a>
+</p>
 
-## Run your first program
+Anvil compiles [Mend](https://github.com/medevilunknown/Mend), a small systems language. It checks a program, lowers it to a typed intermediate representation and writes C11, which your system's C compiler turns into a native executable. It is an experiment and has no release yet.
 
-Use Python 3.9+ and a C11 compiler on Linux or macOS. On macOS, verify that `python3 --version` and `cc --version` work in Terminal.
+## Quick start
+
+You need Python 3.9 or newer and a C11 compiler, on macOS or Linux. There is nothing to install.
 
 ```sh
 git clone https://github.com/medevilunknown/ANVIL.git
@@ -14,37 +24,50 @@ cd ANVIL
 python3 compiler/anvil.py run examples/greeting.mend
 ```
 
-[examples/greeting.mend](examples/greeting.mend)
-
-```rust
-fn main() {
-    let greeting = "Hello from Anvil!"
-    print(greeting)
-    print("Mend → C11 → native")
-}
-```
-
-Expected output
-
 ```text
 Hello from Anvil!
 Mend → C11 → native
 ```
 
-## Inspect each step
+## A program
 
-| Command from the repository root | Result |
+```rust
+fn is_prime(n: i64) -> bool {
+    if n < 2 {
+        return false
+    }
+    let mut divisor = 2
+    while divisor * divisor <= n {
+        if n % divisor == 0 {
+            return false
+        }
+        divisor = divisor + 1
+    }
+    return true
+}
+```
+
+Mend has functions, recursion, `let` and `let mut`, `if`, `while`, `return`, and the types `i64`, `bool` and `str`. Integer overflow and division by zero stop the program. The [specification](https://github.com/medevilunknown/Mend/blob/main/docs/SPEC.md) has the rules. There are no arrays, structures, modules, heap allocation or resource checks yet.
+
+## Look inside
+
+<img src="brand/pipeline.svg" alt="Source becomes a syntax tree, checked types, IR and C11. The interpreter runs the checked tree, the C becomes a native program, and both must print the same bytes. The first three stages exist in Python and Rust." width="100%">
+
+Run any of these as `python3 compiler/anvil.py COMMAND examples/primes.mend`.
+
+| Command | Result |
 | --- | --- |
-| `python3 compiler/anvil.py check examples/primes.mend` | Validate without executing or requiring a C compiler |
-| `python3 compiler/anvil.py interpret examples/primes.mend` | Run with the reference interpreter, no C compiler needed |
-| `python3 compiler/anvil.py emit-ast examples/primes.mend` | Print the syntax tree as JSON |
-| `python3 compiler/anvil.py emit-ir examples/primes.mend` | Print the typed IR with source positions and effects. Add `--json` for tools |
-| `python3 compiler/anvil.py emit-c examples/primes.mend` | Print the C11 program |
-| `python3 compiler/anvil.py build examples/primes.mend` | Write `build/primes` |
-| `./build/primes` | Run the native binary |
-| `python3 -m unittest discover -s tests -v` | Run the test suite |
+| `check` | Report the first error. Does not run anything or need a C compiler |
+| `interpret` | Run with the reference interpreter |
+| `emit-ast` | Print the syntax tree as JSON |
+| `emit-ir` | Print the typed IR with source positions and effects. Add `--json` for tools |
+| `emit-c` | Print the C11 program |
+| `run` | Compile and run |
+| `build` | Write a native executable, here `build/primes` |
 
-A rejected program exits with status 1 and explains where:
+Choose a C compiler with `--cc clang` or the `CC` environment variable.
+
+## Errors that point at the cause
 
 ```text
 total.mend:3:3: error[E0302]: cannot assign to immutable binding total
@@ -55,20 +78,32 @@ total.mend:2:7: note: declare it with let mut to allow assignment
     |       ^^^^^
 ```
 
-A runtime trap, such as overflow or division by zero, exits with status 101. `--json` prints diagnostics as JSON.
+A rejected program exits with status 1. A program stopped by overflow or division by zero exits with status 101. `--json` prints errors for editors and other tools.
 
-Choose a C compiler executable with `--cc clang` or `--cc gcc`. The default is the CC environment variable or `cc`. The option accepts one executable path without flags. Direct LLVM generation and additional language frontends are future work.
+## The Rust frontend
 
-## Develop in VS Code
+[crates/anvil-syntax](crates/anvil-syntax) is a second implementation of the lexer, parser and type checker. Tests require it to give the same trees, types and errors as the Python version, down to each source position. It will replace the Python frontend once Rust can also produce IR and C. Until then it does not build programs, and you do not need Rust to use Anvil.
 
-Open the cloned folder. Run Build Task runs main.mend. Run Task also offers **Anvil: check current file** and **Anvil: test**. Coding agents should read [AGENTS.md](AGENTS.md).
+Time to check a whole file, including process start, on an Apple M2:
 
-## Language boundary
+| Lines | Python | Rust |
+| ---: | ---: | ---: |
+| 252 | 48.8 ms | 2.7 ms |
+| 10,002 | 136.5 ms | 9.9 ms |
 
-Functions, recursion, `let` and `let mut`, assignment, `if`, `while`, `return`, and the types `i64`, `bool` and `str`. No semicolons. Integer overflow and division by zero stop the program. The [Mend specification](https://github.com/medevilunknown/Mend/blob/main/docs/SPEC.md) defines the rules. There are no arrays, structures, modules, heap allocation or resource checks yet.
+[Method, raw runs and limits](docs/BENCHMARKS.md)
 
-A [Rust lexer and parser](crates/anvil-syntax) is tested for equality with the Python one. It is the start of the production frontend and is not needed to use Anvil.
+## Develop
 
-[Decisions](docs/DECISIONS.md) · [Roadmap](docs/ROADMAP.md) · [Compiler benchmarks](docs/BENCHMARKS.md) · [Compiler architecture](docs/architecture.md) · [Mend experiments](https://github.com/medevilunknown/Mend/tree/main/experiments) · [Build notes](https://mend-build-notes.rohitkumargond129.chatgpt.site)
+```sh
+python3 -m unittest discover -s tests
+cd crates/anvil-syntax && cargo test && cargo clippy -- -D warnings
+```
 
-The bootstrap originated in [Mend at aeeb45f](https://github.com/medevilunknown/Mend/commit/aeeb45f306d1fa6c0cb8e764667b70b8c40b6977ea1104872d1adb4c42241224). Compiler development continues here.
+The tests that compare the two frontends are skipped if `cargo` is not installed. In VS Code, **Run Build Task** runs `main.mend`, and **Run Task** offers **Anvil: check current file** and **Anvil: test**.
+
+Start with the [architecture](docs/architecture.md), then [next steps](docs/NEXT-STEPS.md). [Decisions](docs/DECISIONS.md) explains why things are the way they are. Coding agents should read [AGENTS.md](AGENTS.md).
+
+No license has been chosen yet, so there is no general permission to reuse the code.
+
+<sub>The compiler began in Mend at [aeeb45f](https://github.com/medevilunknown/Mend/commit/aeeb45f306d1fa6c0cb8e764667b70b8c40b6977ea1104872d1adb4c42241224) and is developed here. [Build notes](https://mend-build-notes.rohitkumargond129.chatgpt.site)</sub>

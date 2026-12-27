@@ -32,12 +32,15 @@ All files are in [compiler](../compiler). The language they implement is specifi
 | `emit-ast FILE` | `anvil-ast/0` |
 | `emit-ir FILE --json` | `anvil-ir/0` |
 | any action with `--json`, on stderr | `anvil-diagnostic/0` |
+| `anvil-syntax --check FILE...`, one line per file | `anvil-types/0` or `anvil-diagnostic/0` |
 
 Version 0 schemas can change without notice.
 
 ## Rust frontend
 
-[crates/anvil-syntax](../crates/anvil-syntax) reimplements the lexer and parser. It is not a second compiler: it has no checker or backend, and `tests/test_differential.py` requires byte-identical spans, equal trees and equal diagnostics on the corpus, damaged programs and depth limits. Any grammar change lands in both, in one commit. The Python version stays authoritative until the Rust pipeline can replace it.
+[crates/anvil-syntax](../crates/anvil-syntax) reimplements the lexer, parser and checker. It is not a second compiler: it has no IR or backend. `tests/test_differential.py` requires byte-identical spans, equal trees, equal types and name resolution, and equal diagnostics with their notes. It uses the corpus, damaged and mistyped generated programs, depth limits, and programs with several errors, because only the first error is reported and so the order of checks is visible. Any grammar or type rule change lands in both, in one commit.
+
+The Rust checker does not annotate the tree. It returns `Facts`: the type of each expression and the declaration behind each use, keyed by span. The Python version stays authoritative until the Rust pipeline can replace it.
 
 ## How correctness is tested
 
