@@ -71,6 +71,14 @@ t.mend:2:7: note: declare it with let mut to allow assignment
   2 |   let total = 1
     |       ^^^^^''')
 
+    def test_semicolon_is_explained(self):
+        with self.assertRaises(Diagnostic) as caught:
+            parsing.parse(src('fn main() {\n  let a = 1;\n}'))
+        self.assertEqual(caught.exception.render(), '''\
+t.mend:2:12: error[E0001]: Mend has no semicolons, remove it
+  2 |   let a = 1;
+    |            ^''')
+
     def test_invalid_utf8(self):
         with self.assertRaises(Diagnostic) as caught:
             Source('t.mend', b'fn main() {\n\xff}')
