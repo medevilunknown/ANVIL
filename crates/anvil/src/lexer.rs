@@ -22,9 +22,9 @@ pub struct Token {
 pub const KEYWORDS: [&str; 10] =
     ["fn", "let", "mut", "print", "if", "else", "while", "return", "true", "false"];
 /// Two-character symbols first, so the longest spelling wins.
-const SYMBOLS: [&str; 23] = [
+const SYMBOLS: [&str; 26] = [
     "->", "==", "!=", "<=", ">=", "&&", "||", "-", "+", "*", "/", "%", "<", ">", "!", "=", "(", ")",
-    "{", "}", ",", ":", "@",
+    "{", "}", "[", "]", ",", ":", ".", "@",
 ];
 
 pub fn tokenize(text: &str) -> Result<Vec<Token>, Box<Diagnostic>> {

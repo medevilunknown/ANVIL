@@ -3,8 +3,9 @@
 //! reported, and which are left out as consequences, must match exactly.
 
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 
-use crate::ast::{Block, Expr, ExprKind, Function, Name, Program, Stmt, StmtKind};
+use crate::ast::{Block, Expr, ExprKind, Function, Name, Program, Stmt, StmtKind, TypeNode};
 use crate::effects::Effect;
 use crate::source::{Diagnostic, Span};
 
@@ -15,25 +16,70 @@ pub enum Type {
     Str,
     /// The result of a function that returns nothing. It has no name in source.
     Unit,
+    Array(Array),
+    /// A register that refers to an array. Only in the IR.
+    Ref(Array),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Array {
+    pub length: u32,
+    pub element: Element,
+}
+
+/// The types an array can hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Element {
+    I64,
+    Bool,
+    Str,
+}
+
+impl Element {
+    pub fn ty(self) -> Type {
+        match self {
+            Element::I64 => Type::I64,
+            Element::Bool => Type::Bool,
+            Element::Str => Type::Str,
+        }
+    }
 }
 
 impl Type {
-    pub fn name(self) -> &'static str {
-        match self {
-            Type::I64 => "i64",
-            Type::Bool => "bool",
-            Type::Str => "str",
-            Type::Unit => "unit",
+    pub fn array(self) -> Option<Array> {
+        if let Type::Array(array) = self { Some(array) } else { None }
+    }
+
+    fn element(self) -> Option<Element> {
+        [Element::I64, Element::Bool, Element::Str].into_iter().find(|element| element.ty() == self)
+    }
+
+    /// The type that an annotation names, or None if there is none.
+    pub(crate) fn parse(node: &TypeNode) -> Option<Type> {
+        match node {
+            TypeNode::Named(name) => match name.text.as_str() {
+                "i64" => Some(Type::I64),
+                "bool" => Some(Type::Bool),
+                "str" => Some(Type::Str),
+                _ => None,
+            },
+            TypeNode::Array { length, element, .. } => {
+                Type::parse(element)?.element().map(|element| Type::Array(Array { length: *length, element }))
+            }
         }
     }
+}
 
-    fn parse(name: &str) -> Option<Type> {
-        [Type::I64, Type::Bool, Type::Str].into_iter().find(|ty| ty.name() == name)
-    }
-
-    /// A type written in a program that was accepted.
-    pub(crate) fn named(name: &str) -> Type {
-        Type::parse(name).expect("the checker accepts only known types")
+impl fmt::Display for Type {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Type::I64 => f.write_str("i64"),
+            Type::Bool => f.write_str("bool"),
+            Type::Str => f.write_str("str"),
+            Type::Unit => f.write_str("unit"),
+            Type::Array(Array { length, element }) => write!(f, "[{length} of {}]", element.ty()),
+            Type::Ref(array) => write!(f, "&{}", Type::Array(*array)),
+        }
     }
 }
 
@@ -51,6 +97,8 @@ pub struct Facts {
 /// A type, or None if it is unknown because something was already reported.
 /// Nothing more is said about such a value.
 type Known = Option<Type>;
+
+const NESTED: &str = "an array cannot hold arrays yet";
 
 /// Check a parsed program. On failure, returns every error by position.
 pub fn check(program: &Program) -> Result<Facts, Vec<Diagnostic>> {
@@ -135,11 +183,20 @@ impl Report {
     }
 
     /// The type an annotation names, reporting it if there is none.
-    fn annotation(&mut self, name: &Name) -> Known {
-        let ty = Type::parse(&name.text);
+    fn annotation(&mut self, node: &TypeNode) -> Known {
+        let ty = Type::parse(node);
         if ty.is_none() {
-            let message = format!("unknown type {}, expected i64, bool or str", name.text);
-            self.fail("E0205", name.span, message);
+            match node {
+                TypeNode::Named(Name { text, span }) => {
+                    self.fail("E0205", *span, format!("unknown type {text}, expected i64, bool or str"));
+                }
+                TypeNode::Array { element, .. } if matches!(**element, TypeNode::Array { .. }) => {
+                    self.fail("E0205", element.span(), NESTED);
+                }
+                TypeNode::Array { element, .. } => {
+                    self.annotation(element);
+                }
+            }
         }
         ty
     }
@@ -184,9 +241,9 @@ impl<'a, 'f> Checker<'a, 'f> {
             self.declare(&param.name, Binding { ty, mutable: false, span: param.name_span() });
         }
         let returned = self.block(&function.body);
-        if let (false, Some(result @ (Type::I64 | Type::Bool | Type::Str))) = (returned, signature.result) {
+        if let (false, Some(result)) = (returned, signature.result.filter(|ty| *ty != Type::Unit)) {
             let Name { text, span } = &function.name;
-            self.report.fail("E0303", *span, format!("{text} can finish without returning {}", result.name()));
+            self.report.fail("E0303", *span, format!("{text} can finish without returning {result}"));
         }
     }
 
@@ -230,7 +287,7 @@ impl<'a, 'f> Checker<'a, 'f> {
         let found = self.expression(node);
         if let (Some(ty), Some(wanted)) = (found, expected) {
             if ty != wanted && found != also {
-                self.report.fail("E0300", node.span, format!("expected {}, found {}", wanted.name(), ty.name()));
+                self.report.fail("E0300", node.span, format!("expected {wanted}, found {ty}"));
             }
         }
         found
@@ -244,6 +301,32 @@ impl<'a, 'f> Checker<'a, 'f> {
             return None;
         }
         ty
+    }
+
+    /// Check an expression that has to produce something an array can hold.
+    fn element(&mut self, node: &'a Expr) -> Known {
+        let ty = self.value(node)?;
+        if ty.array().is_some() {
+            self.report.fail("E0300", node.span, NESTED);
+            return None;
+        }
+        Some(ty)
+    }
+
+    /// Check an index into a value of some type and return the type of the element.
+    fn indexed(&mut self, ty: Known, span: Span, index: &'a Expr) -> Known {
+        let array = ty.and_then(Type::array);
+        if let (Some(ty), None) = (ty, array) {
+            self.report.fail("E0300", span, format!("expected an array, found {ty}"));
+        }
+        self.require(index, Some(Type::I64));
+        let Array { length, element } = array?;
+        if let ExprKind::Int(value) = index.kind {
+            if !(0..i64::from(length)).contains(&value) {
+                self.report.fail("E0305", index.span, format!("index {value} is outside an array of {length}"));
+            }
+        }
+        Some(element.ty())
     }
 
     /// Return whether every path through the block returns.
@@ -278,8 +361,15 @@ impl<'a, 'f> Checker<'a, 'f> {
                 let ty = self.assigned(name);
                 self.require(value, ty);
             }
+            StmtKind::AssignItem { name, index, value } => {
+                let ty = self.assigned(name);
+                let element = self.indexed(ty, name.span, index);
+                self.require(value, element);
+            }
             StmtKind::Print(value) => {
-                self.value(value);
+                if let Some(ty @ Type::Array(_)) = self.value(value) {
+                    self.report.fail("E0300", value.span, format!("print takes i64, bool or str, found {ty}"));
+                }
             }
             StmtKind::Call(call) => {
                 self.expression(call);
@@ -320,7 +410,7 @@ impl<'a, 'f> Checker<'a, 'f> {
         match (value, signature.result) {
             (None, Some(Type::Unit) | None) => {}
             (None, Some(result)) => {
-                self.report.fail("E0300", span, format!("expected a {} return value", result.name()));
+                self.report.fail("E0300", span, format!("expected a {result} return value"));
             }
             (Some(value), Some(Type::Unit)) => {
                 if !self.value_returned {
@@ -355,8 +445,8 @@ impl<'a, 'f> Checker<'a, 'f> {
             }
             ExprKind::Binary { op: op @ ("==" | "!="), left, right } => {
                 let mut ty = self.expression(left);
-                if let Some(found @ (Type::Str | Type::Unit)) = ty {
-                    let message = format!("{op} compares i64 or bool, found {}", found.name());
+                if let Some(found) = ty.filter(|ty| !matches!(ty, Type::I64 | Type::Bool)) {
+                    let message = format!("{op} compares i64 or bool, found {found}");
                     self.report.fail("E0300", left.span, message);
                     ty = None;
                 }
@@ -370,6 +460,38 @@ impl<'a, 'f> Checker<'a, 'f> {
                 if matches!(*op, "+" | "-" | "*" | "/" | "%") { Type::I64 } else { Type::Bool }
             }
             ExprKind::Call { name, args } => self.call(name, args)?,
+            ExprKind::Array(items) => {
+                // The first element whose type is known decides for the others.
+                let mut ty = None;
+                for item in items {
+                    if ty.is_none() {
+                        ty = self.element(item);
+                    } else {
+                        self.require(item, ty);
+                    }
+                }
+                let length = u32::try_from(items.len()).expect("the source is not that long");
+                Type::Array(Array { length, element: ty?.element()? })
+            }
+            ExprKind::Fill { length, value } => {
+                Type::Array(Array { length: *length, element: self.element(value)?.element()? })
+            }
+            ExprKind::Index { base, index } => {
+                let ty = self.expression(base);
+                self.indexed(ty, base.span, index)?
+            }
+            ExprKind::Field { base, name } => {
+                let ty = self.expression(base)?;
+                if ty.array().is_none() {
+                    self.report.fail("E0300", base.span, format!("expected an array, found {ty}"));
+                    return None;
+                }
+                if name.text != "len" {
+                    self.report.fail("E0207", name.span, format!("an array has no field {}, only len", name.text));
+                    return None;
+                }
+                Type::I64
+            }
         })
     }
 

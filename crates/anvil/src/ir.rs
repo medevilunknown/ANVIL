@@ -2,12 +2,13 @@
 //!
 //! A function is a control flow graph. A slot holds a named binding and may be
 //! stored many times. A register is assigned once. Every instruction keeps the
-//! span of the source it came from.
+//! span of the source it came from. Arrays live only in slots, and a register
+//! holds a reference to one.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-use crate::checker::Type;
+use crate::checker::{Array, Type};
 use crate::source::{Lines, Span};
 
 /// Indexes into a function's registers, slots and blocks.
@@ -121,7 +122,22 @@ pub enum Op {
     Neg(Register),
     Not(Register),
     Print(Register),
+    /// A call that gives an array takes the place for it as an extra last argument.
     Call(String, Vec<Register>),
+    /// Of the array in a slot. A parameter holds only the reference it was given.
+    Address(SlotId),
+    /// The place where the caller wants the result.
+    Result,
+    /// Read an element after checking the index.
+    Item(Register, Register),
+    /// Write an element, given its index and value, after checking the index.
+    Set(Register, Register, Register),
+    /// Write the element at a constant index.
+    Put(Register, Register, usize),
+    /// Write one value to every element.
+    Fill(Register, Register),
+    /// Write all elements of the second array to the first.
+    Copy(Register, Register),
 }
 
 impl Op {
@@ -135,15 +151,26 @@ impl Op {
             Op::Not(_) => "not",
             Op::Print(_) => "print",
             Op::Call(..) => "call",
+            Op::Address(_) => "address",
+            Op::Result => "result",
+            Op::Item(..) => "item",
+            Op::Set(..) => "set",
+            Op::Put(..) => "put",
+            Op::Fill(..) => "fill",
+            Op::Copy(..) => "copy",
         }
     }
 
     /// Registers read, in evaluation order.
     pub fn args(&self) -> Vec<Register> {
         match self {
-            Op::Const(_) | Op::Load(_) => Vec::new(),
+            Op::Const(_) | Op::Load(_) | Op::Address(_) | Op::Result => Vec::new(),
             Op::Store(_, arg) | Op::Neg(arg) | Op::Not(arg) | Op::Print(arg) => vec![*arg],
             Op::Binary(_, left, right) => vec![*left, *right],
+            Op::Item(first, second) | Op::Put(first, second, _) | Op::Fill(first, second) | Op::Copy(first, second) => {
+                vec![*first, *second]
+            }
+            Op::Set(place, index, value) => vec![*place, *index, *value],
             Op::Call(_, args) => args.clone(),
         }
     }
@@ -153,7 +180,7 @@ impl Op {
     pub fn effects(&self) -> &'static [&'static str] {
         match self {
             Op::Print(_) => &["io"],
-            Op::Neg(_) | Op::Call(..) => &["trap"],
+            Op::Neg(_) | Op::Call(..) | Op::Item(..) | Op::Set(..) => &["trap"],
             Op::Binary(op, ..) if op.is_arithmetic() => &["trap"],
             _ => &[],
         }
@@ -242,20 +269,21 @@ pub fn to_text(module: &Module, text: &str) -> String {
     let mut out = Vec::new();
     for f in &module.functions {
         let slots: Vec<_> =
-            f.slots.iter().enumerate().map(|(n, slot)| format!("${n} {}: {}", slot.name, slot.ty.name())).collect();
+            f.slots.iter().enumerate().map(|(n, slot)| format!("${n} {}: {}", slot.name, slot.ty)).collect();
         let (params, locals) = slots.split_at(f.params);
-        out.push(format!("fn {}({}) -> {} {{", f.name, params.join(", "), f.result.name()));
+        out.push(format!("fn {}({}) -> {} {{", f.name, params.join(", "), f.result));
         out.extend(locals.iter().map(|slot| format!("  slot {slot}")));
         for (n, block) in f.blocks.iter().enumerate() {
             out.push(format!("  b{n}:"));
             out.extend(block.instructions.iter().map(|item| {
                 let imm = match &item.op {
                     Op::Const(value) => value.to_string(),
-                    Op::Load(slot) | Op::Store(slot, _) => format!("${slot}"),
+                    Op::Load(slot) | Op::Store(slot, _) | Op::Address(slot) => format!("${slot}"),
                     Op::Call(name, _) => name.clone(),
-                    Op::Binary(..) | Op::Neg(_) | Op::Not(_) | Op::Print(_) => String::new(),
+                    Op::Put(_, _, index) => index.to_string(),
+                    _ => String::new(),
                 };
-                let result = item.result.map_or(String::new(), |(r, ty)| format!("%{r}: {} = ", ty.name()));
+                let result = item.result.map_or(String::new(), |(r, ty)| format!("%{r}: {ty} = "));
                 let body = result + &words(&[item.op.name(), &imm, &registers(&item.op.args()).join(", ")]);
                 text_line(&body, item.span, item.op.effects(), &lines)
             }));
@@ -393,23 +421,59 @@ impl Validator<'_> {
         self.function.slots.get(index).map(|slot| slot.ty).ok_or_else(|| format!("unknown slot ${index}"))
     }
 
+    fn scalar_slot(&self, op: &Op, index: SlotId) -> Result<Type, String> {
+        match self.slot(index)? {
+            ty @ Type::Array(_) => Err(format!("{} of a slot that holds {ty}", op.name())),
+            ty => Ok(ty),
+        }
+    }
+
     fn instruction(&self, item: &Instruction) -> Result<(), String> {
         let name = item.op.name();
         let args = self.types(&item.op.args());
         let (wanted, result) = match &item.op {
             Op::Const(value) => (vec![], value.ty()),
-            Op::Load(slot) => (vec![], self.slot(*slot)?),
-            Op::Store(slot, _) => (vec![self.slot(*slot)?], Type::Unit),
+            Op::Load(slot) => (vec![], self.scalar_slot(&item.op, *slot)?),
+            Op::Store(slot, _) => (vec![self.scalar_slot(&item.op, *slot)?], Type::Unit),
             Op::Binary(op, ..) if op.is_arithmetic() => (vec![Type::I64; 2], Type::I64),
             // Equality also compares two bools.
             Op::Binary(BinaryOp::Eq | BinaryOp::Ne, ..) if args[0] == Type::Bool => (vec![Type::Bool; 2], Type::Bool),
             Op::Binary(..) => (vec![Type::I64; 2], Type::Bool),
             Op::Neg(_) => (vec![Type::I64], Type::I64),
             Op::Not(_) => (vec![Type::Bool], Type::Bool),
+            Op::Print(_) if matches!(args[0], Type::Ref(_)) => return Err(format!("print of {}", args[0])),
             Op::Print(_) => (args.clone(), Type::Unit),
+            Op::Address(slot) => match self.slot(*slot)? {
+                Type::Array(array) => (vec![], Type::Ref(array)),
+                ty => return Err(format!("address of a slot that holds {ty}")),
+            },
+            Op::Result => match self.function.result {
+                Type::Array(array) => (vec![], Type::Ref(array)),
+                ty => return Err(format!("result place in a function that returns {ty}")),
+            },
+            Op::Item(..) | Op::Set(..) | Op::Put(..) | Op::Fill(..) | Op::Copy(..) => {
+                let Type::Ref(Array { length, element }) = args[0] else {
+                    return Err(format!("{name} needs a reference to an array, found {}", args[0]));
+                };
+                match item.op {
+                    Op::Item(..) => (vec![args[0], Type::I64], element.ty()),
+                    Op::Set(..) => (vec![args[0], Type::I64, element.ty()], Type::Unit),
+                    Op::Copy(..) => (vec![args[0]; 2], Type::Unit),
+                    Op::Put(_, _, index) if index >= length as usize => {
+                        return Err(format!("put at {index} is outside an array of {length}"));
+                    }
+                    _ => (vec![args[0], element.ty()], Type::Unit),
+                }
+            }
             Op::Call(callee, _) => {
                 let callee = self.functions.get(callee.as_str()).ok_or_else(|| format!("unknown function {callee}"))?;
-                (callee.slots[..callee.params].iter().map(|slot| slot.ty).collect(), callee.result)
+                let mut wanted: Vec<_> = callee.slots[..callee.params].iter().map(|slot| passed(slot.ty)).collect();
+                if callee.result.array().is_some() {
+                    wanted.push(passed(callee.result));
+                    (wanted, Type::Unit)
+                } else {
+                    (wanted, callee.result)
+                }
             }
         };
         expect(name, "operand", &args, &wanted)?;
@@ -423,12 +487,17 @@ impl Validator<'_> {
 
     fn terminator(&self, item: &Terminator) -> Result<(), String> {
         let wanted = match item.end {
-            End::Return(_) if self.function.result != Type::Unit => vec![self.function.result],
+            End::Return(_) if !matches!(self.function.result, Type::Unit | Type::Array(_)) => vec![self.function.result],
             End::Branch { .. } => vec![Type::Bool],
             End::Jump(_) | End::Return(_) => vec![],
         };
         expect(item.name(), "operand", &self.types(&item.args()), &wanted)
     }
+}
+
+/// The type of the register that passes a value to a function.
+fn passed(ty: Type) -> Type {
+    ty.array().map_or(ty, Type::Ref)
 }
 
 fn undefined(block: BlockId, register: Register) -> String {
@@ -508,6 +577,43 @@ mod tests {
             },
             "not operand",
         );
+    }
+
+    #[test]
+    fn rejects_malformed_array_operations() {
+        const ARRAYS: &str = "fn f(a: [2 of i64], i: i64) -> [2 of i64] { let mut b = [a[i], 2] b[i] = 3 b = [2 of 4] \
+                              return b } fn main() { print(f([1, 2], 0)[1]) }";
+        let broken = |change: &dyn Fn(&mut Function), message: &str| {
+            let mut module = module(ARRAYS);
+            validate(&module).unwrap();
+            change(&mut module.functions[0]);
+            let error = validate(&module).expect_err(message);
+            assert!(error.contains(message), "{error:?} does not mention {message:?}");
+        };
+        let change = |name: &'static str, change: fn(&mut Op, Register)| {
+            move |f: &mut Function| {
+                // A register of each kind that every later instruction can use.
+                let integer = find(f, "load").result.unwrap().0;
+                change(&mut find(f, name).op, integer);
+            }
+        };
+        broken(&change("address", |op, _| *op = Op::Address(1)), "address of a slot that holds i64");
+        broken(&change("address", |op, _| *op = Op::Address(99)), "unknown slot $99");
+        broken(&change("load", |op, _| *op = Op::Load(0)), "load of a slot that holds [2 of i64]");
+        broken(&|f| find(f, "address").result = Some((0, Type::I64)), "address result");
+        broken(&change("set", |op, r| if let Op::Set(place, ..) = op { *place = r }), "set needs a reference to an array, found i64");
+        broken(&change("set", |op, _| if let Op::Set(place, index, _) = op { *index = *place }), "set operand");
+        broken(&change("set", |op, _| if let Op::Set(place, _, value) = op { *value = *place }), "set operand");
+        broken(&change("set", |op, _| if let Op::Set(place, ..) = op { *op = Op::Print(*place) }), "print of &[2 of i64]");
+        broken(&change("put", |op, _| if let Op::Put(_, _, index) = op { *index = 2 }), "put at 2 is outside");
+        broken(&change("fill", |op, _| if let Op::Fill(place, value) = op { *value = *place }), "fill operand");
+        broken(&change("copy", |op, r| if let Op::Copy(_, source) = op { *source = r }), "copy operand");
+        broken(&|f| find(f, "item").result.as_mut().unwrap().1 = Type::Bool, "item result");
+        broken(&|f| f.result = Type::I64, "result place in a function that returns i64");
+        let mut module = module(ARRAYS);
+        let Op::Call(_, args) = &mut find(&mut module.functions[1], "call").op else { panic!() };
+        args.pop();
+        assert!(validate(&module).unwrap_err().contains("call operand"));
     }
 
     #[test]

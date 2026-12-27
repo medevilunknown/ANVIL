@@ -56,8 +56,8 @@ def python_check(path):
         elif isinstance(node, syntax.Node):
             if getattr(node, 'ty', None):
                 types.append([*source.byte_span(node.span), node.ty])
-            if isinstance(node, (syntax.Name, syntax.Assign)):
-                span = node.name_span if isinstance(node, syntax.Assign) else node.span
+            if isinstance(node, (syntax.Name, syntax.Assign, syntax.AssignItem)):
+                span = node.name_span if isinstance(node, (syntax.Assign, syntax.AssignItem)) else node.span
                 uses.append([*source.byte_span(span), *source.byte_span(node.binding.span)])
             for key, value in vars(node).items():
                 if key not in ('span', 'name_span', 'binding'):
@@ -115,7 +115,8 @@ class RustParity(unittest.TestCase):
         extra = {'invalid_utf8': b'fn main() {\n\xff', 'bom': b'\xef\xbb\xbffn main() {}',
                  'crlf': b'fn main() {\r\n  print("a")\r\n}', 'nothing': b''}
         deep = [('parens', '(', '1', ')'), ('nots', '!', 'true', ''), ('sum', '', '1', ' + 1'),
-                ('calls', 'f(', '1', ')')]
+                ('calls', 'f(', '1', ')'), ('lists', '[', '1', ']'), ('fills', '[2 of ', '1', ']'),
+                ('indexes', 'a[', '1', ']'), ('chain', '', 'a', '[0]'), ('fields', '', 'a', '.len')]
         for name, before, middle, after in deep:
             for n in (126, 127, 128, 129, 5000):
                 extra[f'{name}{n}'] = f'fn main() {{ print({before * n}{middle}{after * n}) }}'.encode()
@@ -124,7 +125,11 @@ class RustParity(unittest.TestCase):
             chain = '1' + ' + 1' * n
             extra[f'notchain{n}'] = f'fn main() {{ print(!({chain} > 1)) }}'.encode()
             extra[f'callchain{n}'] = f'fn main() {{ print(f({chain})) }}'.encode()
+            extra[f'listchain{n}'] = f'fn main() {{ print([1, {chain}]) }}'.encode()
+            extra[f'fillchain{n}'] = f'fn main() {{ print([2 of {chain}]) }}'.encode()
+            extra[f'indexchain{n}'] = f'fn main() {{ print(a[{chain}]) a[{chain}] = {chain} }}'.encode()
         for n in (126, 127, 128, 5000):
+            extra[f'types{n}'] = ('fn main() { let a: ' + '[1 of ' * n + 'i64' + ']' * n + ' = 1 }').encode()
             extra[f'blocks{n}'] = ('fn main() {' + 'if true {' * n + '}' * n + '}').encode()
             extra[f'elseif{n}'] = ('fn main() { if true {} ' + 'else if true {} ' * n + '}').encode()
         for seed in range(400):
@@ -148,6 +153,11 @@ class RustParity(unittest.TestCase):
             'order9': b'fn main() { print(f() == g()) } fn f() {}',
             'columns': 'fn main() { print("é") let a = "é" let a = 1 }'.encode(),
             'unit': b'fn main() { print(-main()) }',
+            'arrays1': b'fn main() { let a = [b, 1, true, f()] let c = [2 of [1]] a[c] = d a[0] = 1 a[0] = 1 }',
+            'arrays2': b'fn f(a: [2 of x], b: [2 of [2 of y]]) -> [1 of z] { return a } fn main() { f(1, 2)[true] = 1 }',
+            'arrays3': b'fn f(a: [2 of x], b: [2 of [2 of y]]) -> [1 of z] { return a } fn main() { print(f(1, 2)[true]) }',
+            'arrays4': b'fn f() {} fn main() { print(f()[0]) print(f().len) print([f()]) print([1].x + [1].len) print([1][1]) }',
+            'arrays5': b'fn f(a: [2 of i64]) { a[2] = true a = [1] print(a) print(a == a) print(-a) if a { return a } }',
             'branches': b'fn f() -> i64 { if true { return 1 } else if false { return 2 } } fn main() {}',
         }
         for seed in range(1500):
@@ -161,7 +171,7 @@ class RustParity(unittest.TestCase):
             return {error['code'] for r in rejected for error in r.get('errors', ())}
 
         semantic = {'E0200', 'E0201', 'E0202', 'E0203', 'E0204', 'E0205',
-                    'E0300', 'E0301', 'E0302', 'E0303', 'E0304'}
+                    'E0207', 'E0300', 'E0301', 'E0302', 'E0303', 'E0304', 'E0305'}
         self.assertLessEqual(semantic, codes(results))
         generated = results[-1700:-200]
         self.assertGreater(len(semantic & codes(generated)), 7, 'mistype reaches too few errors')
@@ -183,12 +193,17 @@ class RustParity(unittest.TestCase):
             'return_in_loop': main('while t() { return } while t() { if t() { return } else { return } }'),
             # Sibling scopes reuse a name for different slots.
             'reused_name': main('if t() { let mut a = 1 a = a } else { let a = "é" print(a) } let a = t() print(a)'),
+            # Where arrays are made, and which are copied.
+            'array_places': b'fn f(a: [2 of i64], b: i64) -> [2 of i64] { if b > 0 { return a } return f([b, a[1]], 1) } '
+                            b'fn main() { let mut a = [2 of 1] let b = a a = b a = a a = f(a, 0) a = [3, a[0]] '
+                            b'a = [2 of a[1]] a[a.len - 1] = f(f(a, 1), 2)[0] f(a, f([1, 2], 3).len) let c = f(a, 1) }',
+            'array_logic': main('let mut a = [t() && t(), !t()] a[n(t() || t(), 1)] = t() && a[0] print(a[0] || a[1])'),
             'constants': main('print(-9223372036854775808) print("\\"\\\\\\n\\u0001é") print(false)'),
         }
         for seed in range(400):
             extra[f'valid{seed}'] = generate.program(seed).encode()
         results = self.compare(extra, python_ir, '--ir')
-        self.assertEqual({r['schema'] for r in results[-408:]}, {'anvil-ir/0'})
+        self.assertEqual({r['schema'] for r in results[-410:]}, {'anvil-ir/0'})
 
     def test_same_c(self):
         extra = {
@@ -199,6 +214,14 @@ class RustParity(unittest.TestCase):
                for n, op in enumerate(('+', '-', '*', '/', '%', '==', '<'))},
             **{f'print_{n}': f'fn main() {{ print({value}) }}'.encode()
                for n, value in enumerate(('1', 'true', '"a"'))},
+            'array_types': b'fn f(a: [3 of str], b: [2 of i64], c: i64) -> [4 of bool] { return [4 of true] } '
+                           b'fn main() { let a = [5 of "a"] let b = [1, 2] f([3 of a[1]], b, b.len) }',
+            'array_read': b'fn main() { print([1, 2][1]) }',
+            'array_write': b'fn main() { let mut a = [1, 2] a[1] = 3 }',
+            **{f'array_large{n}': f'fn f(a: [{n} of bool]) -> [{n} of bool] {{ return a }} fn g() {{ let a = [{n} of true] }} '
+                                  f'fn main() {{ g() let a = f([2 of [{n} of false][0]]) }}'.replace('[2 of [', f'[{n} of [').encode()
+               for n in (16, 340, 341, 1008, 1009, 1024, 16777216)},
+            'large_main': b'fn main() { let a = [128 of 1] }',
             'constants': 'fn main() { print(-9223372036854775808) print(-1) print("") print("\\"?é\\\\\\n") }'.encode(),
             'positions': 'fn main() {\r\n\tprint("é") print(1 +\n 2) print("日本" ) print(3 * 4)\n\n}'.encode(),
             'signatures': b'fn f() {} fn g(a: i64, b: bool, c: str) -> str { f() return c } '
@@ -209,7 +232,7 @@ class RustParity(unittest.TestCase):
         for seed in range(400):
             extra[f'valid{seed}'] = generate.program(seed).encode()
         results = self.compare(extra, python_c, '--c')
-        self.assertEqual({r['schema'] for r in results[-416:]}, {'anvil-c/0'})
+        self.assertEqual({r['schema'] for r in results[-427:]}, {'anvil-c/0'})
 
 
 if __name__ == '__main__':

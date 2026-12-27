@@ -3,7 +3,7 @@
 
 use std::fmt::Write;
 
-use crate::ast::{Block, Expr, ExprKind, Function, Name, Program, Stmt, StmtKind};
+use crate::ast::{Block, Expr, ExprKind, Function, Name, Program, Stmt, StmtKind, TypeNode};
 use crate::checker::{Facts, Type};
 use crate::effects;
 use crate::ir::{self, Constant, Module, Op, Terminator};
@@ -37,7 +37,7 @@ fn place(lines: &Lines, at: Span, message: &str) -> [(&'static str, String); 4] 
 
 /// Entries are sorted by position, so the order of checking is not part of the schema.
 pub fn facts(facts: &Facts) -> String {
-    let mut types: Vec<_> = facts.types.iter().map(|(s, ty)| (s.start, s.end, ty.name())).collect();
+    let mut types: Vec<_> = facts.types.iter().map(|(s, ty)| (s.start, s.end, ty.to_string())).collect();
     types.sort_unstable();
     let mut uses: Vec<_> = facts.uses.iter().map(|(s, d)| [s.start, s.end, d.start, d.end]).collect();
     uses.sort_unstable();
@@ -55,7 +55,7 @@ pub fn module(module: &Module) -> String {
             ("params", f.params.to_string()),
             ("result", result_type(f.result)),
             ("span", span(f.span)),
-            ("slots", list(&f.slots, |s| object(&[("name", quote(&s.name)), ("type", quote(s.ty.name()))]))),
+            ("slots", list(&f.slots, |s| object(&[("name", quote(&s.name)), ("type", quote(&s.ty.to_string()))]))),
             ("blocks", list(&f.blocks, ir_block)),
         ])
     });
@@ -88,7 +88,7 @@ pub fn c(code: &str) -> String {
 }
 
 fn result_type(ty: Type) -> String {
-    if ty == Type::Unit { "null".into() } else { quote(ty.name()) }
+    if ty == Type::Unit { "null".into() } else { quote(&ty.to_string()) }
 }
 
 fn ir_block(block: &ir::Block) -> String {
@@ -97,13 +97,14 @@ fn ir_block(block: &ir::Block) -> String {
             Op::Const(Constant::I64(value)) => value.to_string(),
             Op::Const(Constant::Bool(value)) => value.to_string(),
             Op::Const(Constant::Str(value)) => quote(value),
-            Op::Load(slot) | Op::Store(slot, _) => slot.to_string(),
+            Op::Load(slot) | Op::Store(slot, _) | Op::Address(slot) => slot.to_string(),
+            Op::Put(_, _, index) => index.to_string(),
             Op::Call(name, _) => quote(name),
-            Op::Binary(..) | Op::Neg(_) | Op::Not(_) | Op::Print(_) => "null".into(),
+            _ => "null".into(),
         };
         object(&[
             ("op", quote(item.op.name())),
-            ("type", optional(item.result.as_ref(), |(_, ty)| quote(ty.name()))),
+            ("type", optional(item.result.as_ref(), |(_, ty)| quote(&ty.to_string()))),
             ("dst", optional(item.result.as_ref(), |(register, _)| register.to_string())),
             ("args", list(&item.op.args(), usize::to_string)),
             ("imm", imm),
@@ -159,8 +160,13 @@ fn node(kind: &str, at: Span, fields: &[(&str, String)]) -> String {
     object(&all)
 }
 
-fn ty(name: &Name) -> String {
-    node("Type", name.span, &[("name", quote(&name.text))])
+fn ty(written: &TypeNode) -> String {
+    match written {
+        TypeNode::Named(name) => node("Type", name.span, &[("name", quote(&name.text))]),
+        TypeNode::Array { span, length, element } => {
+            node("ArrayType", *span, &[("length", length.to_string()), ("element", ty(element))])
+        }
+    }
 }
 
 fn named(name: &Name) -> [(&'static str, String); 2] {
@@ -194,6 +200,10 @@ fn statement(s: &Stmt) -> String {
             let [text, at] = named(name);
             ("Assign", vec![text, at, ("value", expr(value))])
         }
+        StmtKind::AssignItem { name, index, value } => {
+            let [text, at] = named(name);
+            ("AssignItem", vec![text, at, ("index", expr(index)), ("value", expr(value))])
+        }
         StmtKind::Print(value) => ("Print", vec![("value", expr(value))]),
         StmtKind::Call(call) => ("CallStatement", vec![("call", expr(call))]),
         StmtKind::If { condition, then, otherwise } => {
@@ -224,6 +234,13 @@ fn expr(e: &Expr) -> String {
         ExprKind::Call { name, args } => {
             let [text, at] = named(name);
             ("Call", vec![text, at, ("args", list(args, expr))])
+        }
+        ExprKind::Array(items) => ("Array", vec![("items", list(items, expr))]),
+        ExprKind::Fill { length, value } => ("Fill", vec![("length", length.to_string()), ("value", expr(value))]),
+        ExprKind::Index { base, index } => ("Index", vec![("base", expr(base)), ("index", expr(index))]),
+        ExprKind::Field { base, name } => {
+            let [text, at] = named(name);
+            ("Field", vec![("base", expr(base)), text, at])
         }
     };
     node(kind, e.span, &fields)

@@ -1,0 +1,18 @@
+// The primes below 1000.
+fn main() {
+    let mut composite = [1000 of false]
+    let mut count = 0
+    let mut i = 2
+    while i < composite.len {
+        if !composite[i] {
+            count = count + 1
+            let mut k = i * i
+            while k < composite.len {
+                composite[k] = true
+                k = k + i
+            }
+        }
+        i = i + 1
+    }
+    print(count)
+}

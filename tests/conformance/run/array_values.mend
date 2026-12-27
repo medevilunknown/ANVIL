@@ -1,0 +1,62 @@
+// Every name has its own elements. Changing one array never changes another.
+fn swapped(a: [2 of i64]) -> [2 of i64] {
+    return [a[1], a[0]]
+}
+
+fn same(a: [2 of i64]) -> [2 of i64] {
+    return a
+}
+
+fn changed(a: [2 of i64]) -> [2 of i64] {
+    let mut b = a
+    b[0] = 100
+    return b
+}
+
+fn both(a: [2 of i64], b: [2 of i64]) -> i64 {
+    return a[0] * 10 + b[0]
+}
+
+fn count(n: i64, a: [2 of i64]) -> [2 of i64] {
+    if n == 0 {
+        return a
+    }
+    return count(n - 1, [a[0] + n, a[1] + 1])
+}
+
+fn show(a: [2 of i64]) {
+    print(a[0])
+    print(a[1])
+}
+
+fn main() {
+    let mut a = [1, 2]
+    let mut b = a
+    b[0] = 3
+    show(a)
+    show(b)
+    a = b
+    b[1] = 4
+    show(a)
+    a = swapped(a)
+    show(a)
+    a = [a[1], a[0]]
+    show(a)
+    a = [2 of a[1]]
+    show(a)
+    a = a
+    b = same(b)
+    b[0] = 5
+    show(changed(b))
+    show(b)
+    print(both(swapped(b), swapped(swapped(b))))
+    show(count(4, b))
+    changed(b)
+    let mut i = 0
+    while i < 2 {
+        let mut fresh = [2 of 0]
+        fresh[i] = fresh[i] + 1
+        show(fresh)
+        i = i + 1
+    }
+}

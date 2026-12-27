@@ -1,0 +1,6 @@
+fn f(a: [3 of i64]) {}
+fn main() {
+    let a: [3 of i64] = [1, 2]
+    f(a)
+    f([2 of 0])
+}

@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
-use crate::checker::Type;
+use crate::checker::{Array, Element, Type};
 use crate::ir::{BinaryOp, Constant, End, Function, Instruction, Module, Op, Register};
 use crate::source::Lines;
 
@@ -21,6 +21,9 @@ const LIMITS: &str = "\
 #endif";
 
 const STRING: &str = "typedef struct { const char *data; size_t size; } anvil_str;";
+
+/// Functions with at least this many bytes of arrays are checked at every call. The rest fits the space kept free.
+const LARGE: u64 = 1024;
 
 const TRAP: &str = r#"static _Noreturn void anvil_trap(const char *reason, int line, int column) {
   fflush(stdout);
@@ -52,9 +55,20 @@ static void anvil_start(void) {
   anvil_stack_end = anvil_stack() - size / 4 * 3;
 }
 
-static inline void anvil_call(int line, int column) {
-  if (anvil_stack() < anvil_stack_end) anvil_trap("too many nested calls", line, column);
+/* Before a call. The arrays of the caller and the callee need this many bytes. */
+static inline void anvil_call(uint64_t arrays, int line, int column) {
+  uintptr_t here = anvil_stack();
+  if (here < anvil_stack_end || here - anvil_stack_end < arrays)
+    anvil_trap(arrays < 1024 ? "too many nested calls" : "arrays do not fit on the stack", line, column);
 }"#;
+
+/// Inlining would move a large array to the caller, which was not checked for it.
+const APART: &str = "\
+#if defined(__GNUC__)
+#define ANVIL_APART __attribute__((noinline))
+#else
+#define ANVIL_APART
+#endif";
 
 const OVERFLOW: &str = r#"static inline int64_t anvil_NAME(int64_t a, int64_t b, int line, int column) {
 #if defined(__GNUC__) && !defined(ANVIL_PORTABLE_ARITH)
@@ -84,6 +98,11 @@ const NEG: &str = r#"static inline int64_t anvil_neg(int64_t a, int line, int co
   return -a;
 }"#;
 
+const INDEX: &str = r#"static inline size_t anvil_index(int64_t index, int64_t size, int line, int column) {
+  if (index < 0 || index >= size) anvil_trap("index out of range", line, column);
+  return (size_t)index;
+}"#;
+
 const PRINT_I64: &str = r#"static void anvil_print_i64(int64_t value) {
   if (printf("%" PRId64 "\n", value) < 0) exit(1);
 }"#;
@@ -102,16 +121,18 @@ const PRINT_STR: &str = r"static void anvil_print_str(anvil_str value) {
 enum Helper {
     Binary(BinaryOp),
     Neg,
+    Index,
     Print(Type),
 }
 
-const HELPERS: [Helper; 9] = [
+const HELPERS: [Helper; 10] = [
     Helper::Binary(BinaryOp::Add),
     Helper::Binary(BinaryOp::Sub),
     Helper::Binary(BinaryOp::Mul),
     Helper::Binary(BinaryOp::Div),
     Helper::Binary(BinaryOp::Rem),
     Helper::Neg,
+    Helper::Index,
     Helper::Print(Type::I64),
     Helper::Print(Type::Bool),
     Helper::Print(Type::Str),
@@ -122,6 +143,7 @@ impl Helper {
         match op {
             Op::Binary(op, ..) if op.is_arithmetic() => Some(Helper::Binary(*op)),
             Op::Neg(_) => Some(Helper::Neg),
+            Op::Item(..) | Op::Set(..) => Some(Helper::Index),
             Op::Print(value) => Some(Helper::Print(types.of[value])),
             _ => None,
         }
@@ -143,6 +165,7 @@ impl Helper {
                 template.replace("NAME", op.name()).replace("SYMBOL", op.symbol())
             }
             Helper::Neg => NEG.into(),
+            Helper::Index => INDEX.into(),
             Helper::Print(Type::I64) => PRINT_I64.into(),
             Helper::Print(Type::Bool) => PRINT_BOOL.into(),
             Helper::Print(_) => PRINT_STR.into(),
@@ -178,24 +201,51 @@ pub fn emit(module: &Module, text: &str) -> String {
         })
         .collect();
     // Functions that call others. A leaf uses the space that stays free, so calls to it are not checked.
-    let deep: HashSet<_> = module.functions.iter().filter(|f| calls(f).next().is_some()).map(|f| &*f.name).collect();
-    let checked = module.functions.iter().flat_map(calls).any(|name| deep.contains(name));
+    // A leaf with large arrays is checked.
+    let arrays: HashMap<_, _> = module.functions.iter().map(|f| (&*f.name, array_bytes(f))).collect();
+    let is_deep = |f: &&Function| calls(f).next().is_some() || arrays[&*f.name] >= LARGE;
+    let deep: HashSet<_> = module.functions.iter().filter(is_deep).map(|f| &*f.name).collect();
+    let frames = Frames { arrays, deep };
+    let large_main = frames.arrays["main"] >= LARGE;
+    let checked = large_main || module.functions.iter().flat_map(calls).any(|name| frames.deep.contains(name));
     let mut parts = vec![HEADER.to_string()];
     if checked {
         parts.push(LIMITS.into());
     }
     parts.push(STRING.into());
+    let mut held = Vec::new();
+    for f in &module.functions {
+        for ty in f.slots.iter().map(|slot| slot.ty).chain([f.result]) {
+            if let Some(array) = ty.array().filter(|array| !held.contains(array)) {
+                held.push(array);
+            }
+        }
+    }
+    if !held.is_empty() {
+        let types = held.iter().map(|array| {
+            let Array { length, element } = array;
+            format!("typedef struct {{ {} item[{length}]; }} {};", c_type(element.ty()), c_type(Type::Array(*array)))
+        });
+        parts.push(types.collect::<Vec<_>>().join("\n"));
+    }
     if checked || needed.iter().any(|helper| helper.can_trap()) {
         parts.push(TRAP.into());
     }
     if checked {
         parts.push(CALL.into());
     }
+    if frames.arrays.values().any(|size| *size >= LARGE) {
+        parts.push(APART.into());
+    }
     parts.extend(HELPERS.iter().filter(|helper| needed.contains(helper)).map(|helper| helper.code()));
-    let declarations: Vec<_> = module.functions.iter().map(|f| signature(f) + ";").collect();
+    let declarations: Vec<_> = module.functions.iter().map(|f| signature(f, &frames) + ";").collect();
     parts.push(declarations.join("\n"));
-    parts.extend(functions.iter().map(|(f, types)| function(f, types, &lines, &deep)));
-    let start = if checked { "  anvil_start();\n" } else { "" };
+    parts.extend(functions.iter().map(|(f, types)| function(f, types, &lines, &frames)));
+    let mut start = String::from(if checked { "  anvil_start();\n" } else { "" });
+    if let Some(main) = module.functions.iter().find(|f| large_main && f.name == "main") {
+        let (line, column) = lines.position(main.span.start);
+        writeln!(start, "  anvil_call({}, {line}, {column});", frames.arrays["main"]).expect("writing to a string");
+    }
     parts.push(format!("int main(void) {{\n{start}  mend_main();\n  return fflush(stdout) != 0;\n}}"));
     parts.join("\n\n") + "\n"
 }
@@ -208,49 +258,93 @@ fn calls(f: &Function) -> impl Iterator<Item = &str> {
     })
 }
 
-fn c_type(ty: Type) -> &'static str {
+/// What is known about the stack each function needs.
+struct Frames<'a> {
+    /// The bytes of its arrays. Those it is given are in its caller.
+    arrays: HashMap<&'a str, u64>,
+    /// The functions that are checked before a call.
+    deep: HashSet<&'a str>,
+}
+
+fn array_bytes(f: &Function) -> u64 {
+    let arrays = f.slots[f.params..].iter().filter_map(|slot| slot.ty.array());
+    let bytes = arrays.map(|Array { length, element }| {
+        let size = match element {
+            Element::I64 => 8,
+            Element::Bool => 1,
+            Element::Str => 16,
+        };
+        (u64::from(length) * size).div_ceil(16) * 16
+    });
+    bytes.sum()
+}
+
+/// The C type of a value, or of a reference to an array.
+fn c_type(ty: Type) -> String {
     match ty {
-        Type::I64 => "int64_t",
-        Type::Bool => "bool",
-        Type::Str => "anvil_str",
-        Type::Unit => "void",
+        Type::I64 => "int64_t".into(),
+        Type::Bool => "bool".into(),
+        Type::Str => "anvil_str".into(),
+        Type::Unit => "void".into(),
+        Type::Array(Array { length, element }) => format!("anvil_{}_{length}", element.ty()),
+        Type::Ref(array) => c_type(Type::Array(array)) + " *",
     }
 }
 
-fn signature(f: &Function) -> String {
-    let params = f.slots[..f.params].iter().enumerate().map(|(n, slot)| format!("{} s{n}", c_type(slot.ty)));
-    let params = params.collect::<Vec<_>>().join(", ");
-    let params = if params.is_empty() { "void" } else { &params };
-    format!("static {} mend_{}({params})", c_type(f.result), f.name)
+/// A declaration without its semicolon.
+fn declare(ty: Type, name: &str) -> String {
+    let kind = c_type(ty);
+    if kind.ends_with('*') { kind + name } else { format!("{kind} {name}") }
 }
 
-fn function(f: &Function, types: &Types, lines: &Lines, deep: &HashSet<&str>) -> String {
-    let mut out = signature(f) + " {";
+fn signature(f: &Function, frames: &Frames) -> String {
+    let mut params: Vec<_> = f.slots[..f.params]
+        .iter()
+        .enumerate()
+        .map(|(n, slot)| declare(slot.ty.array().map_or(slot.ty, Type::Ref), &format!("s{n}")))
+        .collect();
+    let mut result = f.result;
+    if let Type::Array(array) = result {
+        params.push(declare(Type::Ref(array), "result"));
+        result = Type::Unit;
+    }
+    let params = if params.is_empty() { "void".into() } else { params.join(", ") };
+    let apart = if frames.arrays[&*f.name] >= LARGE { "ANVIL_APART " } else { "" };
+    format!("static {apart}{} mend_{}({params})", c_type(result), f.name)
+}
+
+fn function(f: &Function, types: &Types, lines: &Lines, frames: &Frames) -> String {
+    let mut out = signature(f, frames) + " {";
     let mut line = |text: String| {
         out.push('\n');
         out.push_str(&text);
     };
     for (n, slot) in f.slots.iter().enumerate().skip(f.params) {
         let zero = match slot.ty {
-            Type::Bool => "false",
-            Type::Str => "{0, 0}",
-            _ => "0",
+            Type::Bool => " = false",
+            Type::Str => " = {0, 0}",
+            Type::Array(_) => "",
+            _ => " = 0",
         };
-        line(format!("  {} s{n} = {zero};", c_type(slot.ty)));
+        line(format!("  {}{zero};", declare(slot.ty, &format!("s{n}"))));
     }
     for (register, ty) in &types.ordered {
-        line(format!("  {} r{register};", c_type(*ty)));
+        line(format!("  {};", declare(*ty, &format!("r{register}"))));
     }
     for (n, block) in f.blocks.iter().enumerate() {
         if n > 0 {
             line(format!("b{n}:;"));
         }
         for item in &block.instructions {
-            if matches!(&item.op, Op::Call(name, _) if deep.contains(&**name)) {
-                let (row, column) = lines.position(item.span.start);
-                line(format!("  anvil_call({row}, {column});"));
+            match &item.op {
+                Op::Call(name, _) if frames.deep.contains(&**name) => {
+                    let (row, column) = lines.position(item.span.start);
+                    let size = frames.arrays[&*f.name] + frames.arrays[&**name];
+                    line(format!("  anvil_call({size}, {row}, {column});"));
+                }
+                _ => {}
             }
-            line(format!("  {};", instruction(item, types, lines)));
+            line(format!("  {};", instruction(item, f, types, lines)));
         }
         line(match block.terminator.end {
             End::Jump(target) => format!("  goto b{target};"),
@@ -264,9 +358,27 @@ fn function(f: &Function, types: &Types, lines: &Lines, deep: &HashSet<&str>) ->
     out + "\n}"
 }
 
-fn instruction(item: &Instruction, types: &Types, lines: &Lines) -> String {
+fn instruction(item: &Instruction, f: &Function, types: &Types, lines: &Lines) -> String {
+    let length = |place: &Register| match types.of[place] {
+        Type::Ref(array) => array.length,
+        ty => unreachable!("the validator rejects a place of type {ty}"),
+    };
+    let item_at = |place: &Register, index: &Register| {
+        let (line, column) = lines.position(item.span.start);
+        format!("r{place}->item[anvil_index(r{index}, {}, {line}, {column})]", length(place))
+    };
     let value = match &item.op {
         Op::Store(slot, value) => return format!("s{slot} = r{value}"),
+        Op::Set(place, index, value) => return format!("{} = r{value}", item_at(place, index)),
+        Op::Put(place, value, index) => return format!("r{place}->item[{index}] = r{value}"),
+        Op::Fill(place, value) => {
+            return format!("for (size_t i = 0; i < {}; i++) r{place}->item[i] = r{value}", length(place));
+        }
+        Op::Copy(place, source) => return format!("*r{place} = *r{source}"),
+        Op::Item(place, index) => item_at(place, index),
+        Op::Address(slot) if *slot < f.params => format!("s{slot}"),
+        Op::Address(slot) => format!("&s{slot}"),
+        Op::Result => "result".into(),
         Op::Const(value) => literal(value),
         Op::Load(slot) => format!("s{slot}"),
         Op::Call(name, args) => {
@@ -274,7 +386,7 @@ fn instruction(item: &Instruction, types: &Types, lines: &Lines) -> String {
             format!("mend_{name}({})", args.join(", "))
         }
         Op::Not(value) => format!("!r{value}"),
-        Op::Print(value) => format!("anvil_print_{}(r{value})", types.of[value].name()),
+        Op::Print(value) => format!("anvil_print_{}(r{value})", types.of[value]),
         Op::Neg(value) => {
             let (line, column) = lines.position(item.span.start);
             format!("anvil_neg(r{value}, {line}, {column})")

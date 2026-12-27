@@ -1,0 +1,7 @@
+fn main() {
+    let mut a = [1, 2, 3]
+    print(a[3])
+    print([1, 2][-1])
+    a[4] = 1
+    print(a[0] + a[2])
+}

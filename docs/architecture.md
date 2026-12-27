@@ -9,6 +9,7 @@ checker.py    names, types, mutability, return paths; annotates the tree
 lowering.py   checked tree → typed IR (ir.py)
 ir.validate   structural and type checks on every module before use
 emit_c.py     IR → C11
+arrays.py     how array types are written, for the stages above
 effects.py    what each function can do, through its calls
 anvil.py      command line driver; the host C compiler builds the executable
 ```
@@ -20,10 +21,10 @@ All files are in [compiler](../compiler). The language they implement is specifi
 
 1. **Spans.** Every token, tree node and IR instruction has a half-open source range. Positions shown to people are one-based lines and columns counted in Unicode scalar values. JSON uses UTF-8 byte offsets.
 2. **Tree.** The parser limits nesting and expression depth to 128, so later recursive passes are bounded. A syntax error ends compilation.
-3. **IR.** A function is a control flow graph. A *slot* holds a named binding and may be stored repeatedly. A *register* is assigned once. Operands are evaluated left to right. `&&` and `||` become branches.
+3. **IR.** A function is a control flow graph. A *slot* holds a named binding and may be stored repeatedly. A *register* is assigned once. An array lives only in a slot, and a register holds a reference to it. Operands are evaluated left to right. `&&` and `||` become branches.
 4. **Validation.** `ir.validate` checks operand types, call signatures, branch targets, and that a register is defined on every path that uses it. A failure is a compiler bug, not a source error.
-5. **Effects.** Each IR instruction lists its own effects: `io` for print, `trap` for checked arithmetic and for calls, which stop when the stack is used up. `effects.py` adds up what a function can do through all its calls: `io`, `arithmetic` (a checked operator) and `recursion` (it can reach a function that leads back to itself). Conditions are not evaluated, so a claim covers more than any run does, and a missing effect is a promise. Each effect comes with a shortest path to its cause. `@deny(...)` before a function is a contract. `effects.enforce` runs after validation for every action except `emit-ast`, and only once the program has no other errors.
-6. **C backend.** Strings are emitted as fixed-width octal escapes, so source text cannot become C syntax. Signed overflow and division are checked before the operation, so the generated arithmetic avoids C undefined behaviour. Loops are emitted with `goto`, because C11 lets a compiler assume some `while` loops terminate.
+5. **Effects.** Each IR instruction lists its own effects: `io` for print, `trap` for checked arithmetic, for reading or writing an array element, and for calls, which stop when the stack is used up. `effects.py` adds up what a function can do through all its calls: `io`, `arithmetic` (a checked operator) and `recursion` (it can reach a function that leads back to itself). Conditions are not evaluated, so a claim covers more than any run does, and a missing effect is a promise. A wrong index is not an effect: a function that denies `arithmetic` can still stop because of one. Each effect comes with a shortest path to its cause. `@deny(...)` before a function is a contract. `effects.enforce` runs after validation for every action except `emit-ast`, and only once the program has no other errors.
+6. **C backend.** Strings are emitted as fixed-width octal escapes, so source text cannot become C syntax. Signed overflow, division and array indexes are checked before the operation, so the generated arithmetic avoids C undefined behaviour. Loops are emitted with `goto`, because C11 lets a compiler assume some `while` loops terminate.
 7. **Driver.** `check`, `interpret` and the `emit` actions never start a C compiler. `run` uses a temporary executable. Generated programs are compiled at `-O2`.
 
 ## Interfaces for tools
@@ -62,6 +63,6 @@ The interpreter shares the lexer, parser and checker with the native path, so di
 
 ## Known gaps
 
-How deep calls can nest depends on the stack size, the C compiler and its settings. The generated C compares the stack position with the size the system reports and traps when less than a quarter is left. The estimate can be wrong in unusual cases: a single function whose variables need more than that quarter, an environment of several megabytes, or a system other than macOS and Linux, where 1 MiB is assumed. Then the process can still crash.
+How deep calls can nest depends on the stack size, the C compiler and its settings. The generated C compares the stack position with the size the system reports and traps when less than a quarter is left, or when the arrays of the next function would not fit above that. The estimate can be wrong in unusual cases: a single function whose variables, apart from arrays, need more than that quarter, an environment of several megabytes, or a system other than macOS and Linux, where 1 MiB is assumed. Then the process can still crash.
 
 The interpreter has a limit of its own, 1000 calls, and reports it as a limit of the interpreter.

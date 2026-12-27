@@ -8,6 +8,22 @@ pub struct Name {
     pub span: Span,
 }
 
+/// A type as written.
+#[derive(Debug, PartialEq, Eq)]
+pub enum TypeNode {
+    Named(Name),
+    Array { span: Span, length: u32, element: Box<TypeNode> },
+}
+
+impl TypeNode {
+    pub fn span(&self) -> Span {
+        match self {
+            TypeNode::Named(name) => name.span,
+            TypeNode::Array { span, .. } => *span,
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Expr {
     pub span: Span,
@@ -23,6 +39,11 @@ pub enum ExprKind {
     Unary { op: &'static str, operand: Box<Expr> },
     Binary { op: &'static str, left: Box<Expr>, right: Box<Expr> },
     Call { name: Name, args: Vec<Expr> },
+    Array(Vec<Expr>),
+    /// An array with length copies of one value.
+    Fill { length: u32, value: Box<Expr> },
+    Index { base: Box<Expr>, index: Box<Expr> },
+    Field { base: Box<Expr>, name: Name },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -39,8 +60,9 @@ pub struct Stmt {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum StmtKind {
-    Let { name: Name, mutable: bool, ty: Option<Name>, value: Expr },
+    Let { name: Name, mutable: bool, ty: Option<TypeNode>, value: Expr },
     Assign { name: Name, value: Expr },
+    AssignItem { name: Name, index: Expr, value: Expr },
     Print(Expr),
     Call(Expr),
     /// An else-if is a block holding one If.
@@ -53,7 +75,7 @@ pub enum StmtKind {
 pub struct Param {
     pub span: Span,
     pub name: String,
-    pub ty: Name,
+    pub ty: TypeNode,
 }
 
 impl Param {
@@ -70,7 +92,7 @@ pub struct Function {
     pub deny: Vec<Name>,
     pub name: Name,
     pub params: Vec<Param>,
-    pub result: Option<Name>,
+    pub result: Option<TypeNode>,
     pub body: Block,
 }
 
