@@ -1,5 +1,7 @@
 //! Source text, spans and diagnostics.
 
+use std::borrow::Cow;
+
 /// Half-open range of UTF-8 byte offsets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Span {
@@ -23,7 +25,7 @@ pub struct Diagnostic {
     pub span: Span,
     pub message: String,
     /// Related places in the source, in the order they are shown.
-    pub notes: Vec<(Span, &'static str)>,
+    pub notes: Vec<(Span, Cow<'static, str>)>,
 }
 
 /// Diagnostics are boxed: recursive passes hold a result in every stack frame,
@@ -33,8 +35,8 @@ impl Diagnostic {
         Box::new(Diagnostic { code, span, message: message.into(), notes: Vec::new() })
     }
 
-    pub fn note(mut self: Box<Self>, span: Span, text: &'static str) -> Box<Self> {
-        self.notes.push((span, text));
+    pub fn note(mut self: Box<Self>, span: Span, text: impl Into<Cow<'static, str>>) -> Box<Self> {
+        self.notes.push((span, text.into()));
         self
     }
 }

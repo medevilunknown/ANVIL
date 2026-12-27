@@ -51,7 +51,7 @@ pub fn describe(file: &str, data: &[u8], stage: Stage) -> (bool, String) {
     }
 }
 
-/// Check and lower a program.
+/// Check and lower a program, and check its contracts.
 ///
 /// # Panics
 ///
@@ -61,5 +61,6 @@ pub fn module(file: &str, program: &ast::Program) -> Result<ir::Module, Vec<sour
     if let Err(bug) = ir::validate(&module) {
         panic!("invalid IR for {file}, please report this: {bug}");
     }
+    effects::enforce(program, &module)?;
     Ok(module)
 }

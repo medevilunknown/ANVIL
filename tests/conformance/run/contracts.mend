@@ -1,0 +1,28 @@
+// Contracts that hold. They change nothing about how the program runs.
+@deny(io, arithmetic, recursion)
+fn both(a: bool, b: bool) -> bool {
+    return a && b
+}
+
+@deny(io)
+fn factorial(n: i64) -> i64 {
+    if n < 2 {
+        return 1
+    }
+    return n * factorial(n - 1)
+}
+
+@deny(recursion, arithmetic,)
+fn show(n: i64) {
+    print(n)
+}
+
+// deny is an ordinary name elsewhere.
+fn deny(io: i64) -> i64 {
+    return io
+}
+
+@deny(recursion) fn main() {
+    show(deny(7))
+    print(both(true, true))
+}

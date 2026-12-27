@@ -66,6 +66,8 @@ impl Param {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Function {
     pub span: Span,
+    /// The effects its contract rules out.
+    pub deny: Vec<Name>,
     pub name: Name,
     pub params: Vec<Param>,
     pub result: Option<Name>,

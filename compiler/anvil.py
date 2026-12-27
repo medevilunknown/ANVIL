@@ -30,9 +30,10 @@ ACTIONS = {
 
 
 def to_module(program):
-    """Lower a checked program and verify the result."""
+    """Lower a checked program, verify the result and check the contracts."""
     module = lowering.lower(program)
     ir.validate(module)
+    effects.enforce(program, module)
     return module
 
 
@@ -68,6 +69,7 @@ def execute(args):
         print(json.dumps(syntax.to_json(tree)))
         return 0
     program = checker.check(tree)
+    module = to_module(program)
     if args.action == 'check':
         return 0
     if args.action == 'interpret':
@@ -76,7 +78,6 @@ def execute(args):
         finally:
             sys.stdout.flush()
         return 0
-    module = to_module(program)
     if args.action == 'effects':
         print(json.dumps(effects.to_json(module)) if args.json else effects.to_text(module))
         return 0

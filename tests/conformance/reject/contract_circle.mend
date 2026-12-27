@@ -1,0 +1,3 @@
+@deny(recursion) fn even(n: bool) { odd(n) }
+@deny(recursion) fn odd(n: bool) { even(n) }
+fn main() {}

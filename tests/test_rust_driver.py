@@ -10,7 +10,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from compiler import checker, emit_c, ir, lowering, parsing, syntax
+from compiler import anvil as bootstrap, checker, emit_c, ir, lowering, parsing, syntax
 from compiler.source import Diagnostic, Source
 from tests.test_conformance import CORPUS
 from tests.test_differential import CRATE
@@ -53,7 +53,7 @@ class RustDriver(unittest.TestCase):
         for path in paths:
             with self.subTest(path.name):
                 with self.assertRaises(Diagnostic) as caught:
-                    checker.check(tree(path))
+                    bootstrap.to_module(checker.check(tree(path)))
                 done = anvil('check', path)
                 self.assertEqual((done.returncode, done.stdout, done.stderr.decode()),
                                  (1, b'', caught.exception.render() + '\n'))

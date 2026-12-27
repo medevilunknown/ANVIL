@@ -4,10 +4,11 @@
 //! A claim covers all code the function can reach, whatever its conditions
 //! evaluate to. A missing effect is a promise: no run of the function has it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
+use crate::ast::Program;
 use crate::ir::{Instruction, Module, Op};
-use crate::source::Lines;
+use crate::source::{Diagnostic, Lines};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Effect {
@@ -29,6 +30,10 @@ impl Effect {
             Effect::Arithmetic => "arithmetic",
             Effect::Recursion => "recursion",
         }
+    }
+
+    pub fn parse(name: &str) -> Option<Effect> {
+        Effect::ALL.into_iter().find(|effect| effect.name() == name)
     }
 }
 
@@ -141,6 +146,43 @@ fn circles(calls: &[Vec<(&Instruction, usize)>], callers: &[Vec<usize>]) -> Vec<
         }
     }
     circle.into_iter().map(|label| label.expect("every function is in the order")).collect()
+}
+
+/// Check the contracts of a program that was accepted, given its IR.
+pub fn enforce(program: &Program, module: &Module) -> Result<(), Vec<Diagnostic>> {
+    let contracts = program.functions.iter().flat_map(|f| f.deny.iter().map(|d| (f.name.text.as_str(), d.text.as_str())));
+    let denied_by: HashSet<_> = contracts.collect();
+    if denied_by.is_empty() {
+        return Ok(());
+    }
+    let (summary, mut errors) = (summarize(module), Vec::new());
+    for (n, function) in program.functions.iter().enumerate().filter(|(_, function)| !function.deny.is_empty()) {
+        let found = summary.of(n);
+        for denied in &function.deny {
+            let Some((effect, path)) = found.iter().find(|(effect, _)| effect.name() == denied.text) else { continue };
+            // A function on the way that denies it too has its own error, and this one follows from it.
+            if path[1..].iter().any(|step| denied_by.contains(&(step.function, effect.name()))) {
+                continue;
+            }
+            let message = format!("{} denies {} but can reach it", function.name.text, denied.text);
+            let error = path.iter().enumerate().fold(Diagnostic::new("E0400", denied.span, message), |error, (at, step)| {
+                error.note(step.item.span, reason(step, at + 1 == path.len()))
+            });
+            errors.push(*error);
+        }
+    }
+    if errors.is_empty() { Ok(()) } else { Err(errors) }
+}
+
+fn reason(step: &Step<'_>, last: bool) -> String {
+    let name = step.function;
+    match &step.item.op {
+        Op::Call(callee, _) if last => format!("{name} calls {callee}, which leads back to {name}"),
+        Op::Call(callee, _) => format!("{name} calls {callee}"),
+        Op::Binary(op, ..) => format!("{name} uses {}, which may trap", op.symbol()),
+        Op::Neg(_) => format!("{name} uses -, which may trap"),
+        _ => format!("{name} prints"),
+    }
 }
 
 /// The summary as text, for people. The source text gives each step its position.
