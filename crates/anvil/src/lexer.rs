@@ -62,7 +62,11 @@ pub fn tokenize(text: &str) -> Result<Vec<Token>, Box<Diagnostic>> {
                 None => {
                     let width = text[at..].chars().next().map_or(0, char::len_utf8);
                     let span = Span::new(at, at + width);
-                    return Err(Diagnostic::new("E0001", span, "unexpected character"));
+                    let message = match bytes[at] {
+                        b';' => "Mend has no semicolons, remove it",
+                        _ => "unexpected character",
+                    };
+                    return Err(Diagnostic::new("E0001", span, message));
                 }
             },
         };
