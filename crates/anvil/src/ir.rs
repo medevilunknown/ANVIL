@@ -5,9 +5,10 @@
 //! span of the source it came from.
 
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 
 use crate::checker::Type;
-use crate::source::Span;
+use crate::source::{Lines, Span};
 
 /// Indexes into a function's registers, slots and blocks.
 pub type Register = usize;
@@ -28,6 +29,31 @@ impl Constant {
             Constant::Bool(_) => Type::Bool,
             Constant::Str(_) => Type::Str,
         }
+    }
+}
+
+/// As in the text dump. Strings are JSON in plain ASCII.
+impl fmt::Display for Constant {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let text = match self {
+            Constant::I64(value) => return write!(f, "{value}"),
+            Constant::Bool(value) => return write!(f, "{value}"),
+            Constant::Str(value) => value,
+        };
+        f.write_str("\"")?;
+        for c in text.chars() {
+            match c {
+                '"' | '\\' => write!(f, "\\{c}")?,
+                '\n' => f.write_str("\\n")?,
+                '\r' => f.write_str("\\r")?,
+                '\t' => f.write_str("\\t")?,
+                '\u{8}' => f.write_str("\\b")?,
+                '\u{c}' => f.write_str("\\f")?,
+                ' '..='~' => write!(f, "{c}")?,
+                _ => c.encode_utf16(&mut [0; 2]).iter().try_for_each(|unit| write!(f, "\\u{unit:04x}"))?,
+            }
+        }
+        f.write_str("\"")
     }
 }
 
@@ -190,6 +216,53 @@ pub struct Function {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Module {
     pub functions: Vec<Function>,
+}
+
+/// The IR as text, for people. The source text gives each line its position.
+pub fn to_text(module: &Module, text: &str) -> String {
+    let lines = Lines::new(text);
+    let mut out = Vec::new();
+    for f in &module.functions {
+        let slots: Vec<_> =
+            f.slots.iter().enumerate().map(|(n, slot)| format!("${n} {}: {}", slot.name, slot.ty.name())).collect();
+        let (params, locals) = slots.split_at(f.params);
+        out.push(format!("fn {}({}) -> {} {{", f.name, params.join(", "), f.result.name()));
+        out.extend(locals.iter().map(|slot| format!("  slot {slot}")));
+        for (n, block) in f.blocks.iter().enumerate() {
+            out.push(format!("  b{n}:"));
+            out.extend(block.instructions.iter().map(|item| {
+                let imm = match &item.op {
+                    Op::Const(value) => value.to_string(),
+                    Op::Load(slot) | Op::Store(slot, _) => format!("${slot}"),
+                    Op::Call(name, _) => name.clone(),
+                    Op::Binary(..) | Op::Neg(_) | Op::Not(_) | Op::Print(_) => String::new(),
+                };
+                let result = item.result.map_or(String::new(), |(r, ty)| format!("%{r}: {} = ", ty.name()));
+                let body = result + &words(&[item.op.name(), &imm, &registers(&item.op.args()).join(", ")]);
+                text_line(&body, item.span, item.op.effects(), &lines)
+            }));
+            let end = &block.terminator;
+            let mut operands = registers(&end.args());
+            operands.extend(end.targets().iter().map(|target| format!("b{target}")));
+            out.push(text_line(&words(&[end.name(), &operands.join(", ")]), end.span, &[], &lines));
+        }
+        out.push("}".into());
+    }
+    out.join("\n")
+}
+
+fn registers(args: &[Register]) -> Vec<String> {
+    args.iter().map(|arg| format!("%{arg}")).collect()
+}
+
+fn words(parts: &[&str]) -> String {
+    parts.iter().filter(|part| !part.is_empty()).copied().collect::<Vec<_>>().join(" ")
+}
+
+fn text_line(body: &str, span: Span, effects: &[&str], lines: &Lines) -> String {
+    let (line, column) = lines.position(span.start);
+    let effects = if effects.is_empty() { String::new() } else { format!(" effects: {}", effects.join(", ")) };
+    format!("    {body:<36} ; {line}:{column}{effects}")
 }
 
 /// Check a module before use. An error describes a compiler bug, never a

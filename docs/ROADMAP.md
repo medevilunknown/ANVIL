@@ -2,7 +2,7 @@
 
 Ordered by dependency. An item is done when it has a specification entry, corpus programs and a passing differential run.
 
-1. **Rust pipeline.** Every stage from source to C is ported and compared with the bootstrap. A driver comes next, after which the Python compiler becomes the reference implementation only.
+1. **Rust pipeline.** The Rust version compiles, builds and runs programs, compared with the bootstrap at every stage. What remains is using it by default: prebuilt executables, so that people do not need Rust, and a decision on how Mend pins it.
 2. **Arrays and structures.** Fixed-size values first. They make bounds checks and data layout measurable without a heap.
 3. **Foreign functions.** `extern` declarations over the C ABI. Every foreign call has unknown effects unless declared otherwise.
 4. **Effect summaries.** Propagate allocation, I/O and unknown effects through calls, following [Mend RFC 0001](https://github.com/medevilunknown/Mend/blob/main/docs/rfcs/0001-resource-contracts.md).

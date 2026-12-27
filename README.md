@@ -82,7 +82,14 @@ A rejected program exits with status 1. A program stopped by overflow or divisio
 
 ## The Rust version
 
-[crates/anvil-syntax](crates/anvil-syntax) is a second implementation of every stage from source to C. Tests require it to give the same trees, types, IR and errors as the Python version, and the same C byte for byte. It has no command line driver yet, so it cannot build programs by itself, and you do not need Rust to use Anvil.
+[crates/anvil](crates/anvil) is a second implementation of the compiler, with no dependencies. It checks, builds and runs programs:
+
+```sh
+cargo build --release --manifest-path crates/anvil/Cargo.toml
+./crates/anvil/target/release/anvil run examples/primes.mend
+```
+
+It takes the same commands as the Python version, except `interpret`. Tests require it to give the same trees, types, IR and errors as the Python version, and the same C byte for byte. You do not need Rust to use Anvil: the Python version stays the reference, and Mend includes a copy of it.
 
 Time from source to C, including process start, on an Apple M2:
 
@@ -97,13 +104,19 @@ The system's C compiler then takes longer than either, about 500 ms for the larg
 
 ```sh
 python3 -m unittest discover -s tests
-cd crates/anvil-syntax && cargo test && cargo clippy -- -D warnings
+cd crates/anvil && cargo test && cargo clippy -- -D warnings
 ```
 
 The tests that compare the two versions are skipped if `cargo` is not installed. In VS Code, **Run Build Task** runs `main.mend`, and **Run Task** offers **Anvil: check current file** and **Anvil: test**.
 
 Start with the [architecture](docs/architecture.md), then [next steps](docs/NEXT-STEPS.md). [Decisions](docs/DECISIONS.md) explains why things are the way they are. Coding agents should read [AGENTS.md](AGENTS.md).
 
-No license has been chosen yet, so there is no general permission to reuse the code.
+## Contribute
+
+Known problems and open work are in the [issues](https://github.com/medevilunknown/ANVIL/issues). To start small, look for [good first issue](https://github.com/medevilunknown/ANVIL/labels/good%20first%20issue) or [help wanted](https://github.com/medevilunknown/ANVIL/labels/help%20wanted). If Anvil gives you a wrong result or a confusing error, [report it](https://github.com/medevilunknown/ANVIL/issues/new?template=bug.md) with the smallest program that shows it. Questions about the language itself belong in [Mend](https://github.com/medevilunknown/Mend/issues).
+
+## License
+
+[Apache License 2.0](LICENSE) with the [LLVM exception](EXCEPTION.txt). You can use, change and share the code, also commercially, if you keep the license and notices. Programs you compile are yours: the exception covers the small runtime that Anvil puts into them. Unless you say otherwise, contributions you send in are under the same terms.
 
 <sub>The compiler began in Mend at [aeeb45f](https://github.com/medevilunknown/Mend/commit/aeeb45f306d1fa6c0cb8e764667b70b8c40b6977ea1104872d1adb4c42241224) and is developed here. [Build notes](https://mend-build-notes.rohitkumargond129.chatgpt.site)</sub>

@@ -1,0 +1,229 @@
+//! Command line: check, inspect, build and run Mend programs.
+
+use std::ffi::OsString;
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, ExitStatus, Stdio};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use anvil::ir::{self, Module};
+use anvil::source::{self, Diagnostic};
+use anvil::{checker, emit_c, json, parser};
+
+const HELP: &str = "\
+usage: anvil ACTION FILE.mend [--json] [--cc CC]
+
+actions:
+  check     validate without running anything
+  run       compile and run
+  build     write a native executable to build/
+  emit-ast  print the syntax tree as JSON
+  emit-ir   print the typed intermediate representation
+  emit-c    print the generated C11
+
+options:
+  --json    machine-readable diagnostics, and JSON for emit-ir
+  --cc CC   C11 compiler executable, defaults to the CC variable or cc
+";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Action {
+    Check,
+    Run,
+    Build,
+    EmitAst,
+    EmitIr,
+    EmitC,
+}
+
+struct Args {
+    action: Action,
+    file: PathBuf,
+    json: bool,
+    cc: OsString,
+}
+
+enum Failure {
+    /// The program was rejected. Holds the text to show.
+    Rejected(String),
+    /// Anything else that went wrong while doing what was asked.
+    Other(String),
+}
+
+fn main() -> ExitCode {
+    let args = match parse(std::env::args_os().skip(1)) {
+        Ok(Some(args)) => args,
+        Ok(None) => return print(HELP).map_or(ExitCode::from(1), |()| ExitCode::SUCCESS),
+        Err(message) => {
+            complain(&format!("{}\nanvil: {message}", HELP.lines().next().unwrap_or_default()));
+            return ExitCode::from(2);
+        }
+    };
+    match execute(&args) {
+        Ok(status) => ExitCode::from(status),
+        Err(Failure::Rejected(text)) => {
+            complain(&text);
+            ExitCode::from(1)
+        }
+        Err(Failure::Other(message)) => {
+            complain(&format!("anvil: {message}"));
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// Nothing useful is left to do if stderr is closed too.
+fn complain(text: &str) {
+    let _ = writeln!(io::stderr(), "{text}");
+}
+
+fn print(text: &str) -> Result<(), Failure> {
+    let mut out = io::stdout().lock();
+    out.write_all(text.as_bytes()).and_then(|()| out.flush()).map_err(|error| Failure::Other(error.to_string()))
+}
+
+/// None means that help was asked for.
+fn parse(mut words: impl Iterator<Item = OsString>) -> Result<Option<Args>, String> {
+    let (mut json, mut cc, mut rest) = (false, None, Vec::new());
+    while let Some(word) = words.next() {
+        match word.to_str() {
+            Some("-h" | "--help") => return Ok(None),
+            Some("--json") => json = true,
+            Some("--cc") => cc = Some(words.next().ok_or("--cc needs a compiler")?),
+            Some(option) if option.starts_with("--cc=") => cc = Some(option["--cc=".len()..].into()),
+            Some(option) if option.starts_with('-') => return Err(format!("unknown option {option}")),
+            _ => rest.push(word),
+        }
+    }
+    let mut rest = rest.into_iter();
+    let (Some(action), Some(file), None) = (rest.next(), rest.next(), rest.next()) else {
+        return Err("expected one action and one file".into());
+    };
+    let action = match action.to_str() {
+        Some("check") => Action::Check,
+        Some("run") => Action::Run,
+        Some("build") => Action::Build,
+        Some("emit-ast") => Action::EmitAst,
+        Some("emit-ir") => Action::EmitIr,
+        Some("emit-c") => Action::EmitC,
+        Some("interpret") => {
+            return Err("the reference interpreter is in Python, use python3 compiler/anvil.py interpret".into());
+        }
+        _ => return Err(format!("unknown action {}", action.to_string_lossy())),
+    };
+    let cc = cc.or_else(|| std::env::var_os("CC")).unwrap_or_else(|| "cc".into());
+    Ok(Some(Args { action, file: file.into(), json, cc }))
+}
+
+fn execute(args: &Args) -> Result<u8, Failure> {
+    let file = args.file.display().to_string();
+    if args.file.extension().map_or(true, |extension| extension != "mend") {
+        return Err(Failure::Other(format!("{file}: expected a .mend file")));
+    }
+    let data = fs::read(&args.file).map_err(|error| Failure::Other(format!("{file}: {error}")))?;
+    let reject = |text: &str, error: &Diagnostic| {
+        Failure::Rejected(if args.json {
+            json::diagnostic(&file, text, error)
+        } else {
+            source::render(&file, text, error)
+        })
+    };
+    let text = source::decode(&data).map_err(|(prefix, error)| reject(prefix, &error))?;
+    let program = parser::parse(text).map_err(|error| reject(text, &error))?;
+    match args.action {
+        Action::EmitAst => return print(&(json::program(&program) + "\n")).map(|()| 0),
+        Action::Check => return checker::check(&program).map(|_| 0).map_err(|error| reject(text, &error)),
+        _ => {}
+    }
+    let module = anvil::module(&file, &program).map_err(|error| reject(text, &error))?;
+    match args.action {
+        Action::EmitIr if args.json => print(&(json::module(&module) + "\n")).map(|()| 0),
+        Action::EmitIr => print(&(ir::to_text(&module, text) + "\n")).map(|()| 0),
+        Action::EmitC => print(&emit_c::emit(&module, text)).map(|()| 0),
+        _ => native(args, &module, text),
+    }
+}
+
+/// Compile the module, then run it or put it in build/.
+fn native(args: &Args, module: &Module, text: &str) -> Result<u8, Failure> {
+    let failed = |what: &str, error: io::Error| Failure::Other(format!("{what}: {error}"));
+    let folder = Temporary::new().map_err(|error| failed("temporary folder", error))?;
+    let program = folder.0.join("program");
+    let cc = args.cc.to_string_lossy();
+    let status = compile(&args.cc, &emit_c::emit(module, text), &program).map_err(|error| failed(&cc, error))?;
+    if !status.success() {
+        return Err(Failure::Other(format!("{cc} failed: {status}")));
+    }
+    if args.action == Action::Run {
+        // The file has to stay until the program ends: macOS still reads it after starting.
+        let status = Command::new(&program).status();
+        return status.map(exit_code).map_err(|error| failed("could not start the program", error));
+    }
+    let name = args.file.file_stem().expect("a .mend file has a name");
+    let built = Path::new("build").join(name);
+    install(&program, &built).map_err(|error| failed(&built.display().to_string(), error))?;
+    print(&format!("{}\n", built.display())).map(|()| 0)
+}
+
+fn compile(cc: &OsString, code: &str, output: &Path) -> io::Result<ExitStatus> {
+    let mut child = Command::new(cc)
+        .args(["-std=c11", "-O2", "-x", "c", "-", "-o"])
+        .arg(output)
+        .stdin(Stdio::piped())
+        .spawn()?;
+    let sent = child.stdin.take().expect("stdin is piped").write_all(code.as_bytes());
+    let status = child.wait()?;
+    // A compiler that fails may stop reading early. Its status says more.
+    if status.success() {
+        sent?;
+    }
+    Ok(status)
+}
+
+/// Replace instead of overwriting: the old program may still be running.
+fn install(program: &Path, built: &Path) -> io::Result<()> {
+    let folder = built.parent().expect("the path is inside build");
+    fs::create_dir_all(folder)?;
+    let mut name = OsString::from(".");
+    name.push(built.file_name().expect("the path names a file"));
+    name.push(format!(".{}", std::process::id()));
+    let partial = folder.join(name);
+    let done = fs::copy(program, &partial).and_then(|_| fs::rename(&partial, built));
+    if done.is_err() {
+        let _ = fs::remove_file(&partial);
+    }
+    done
+}
+
+/// The status a shell would report.
+fn exit_code(status: ExitStatus) -> u8 {
+    #[cfg(unix)]
+    let signal = std::os::unix::process::ExitStatusExt::signal(&status);
+    #[cfg(not(unix))]
+    let signal: Option<i32> = None;
+    let code = status.code().or(signal.map(|signal| 128 + signal)).unwrap_or(1);
+    u8::try_from(code).unwrap_or(1)
+}
+
+/// A private folder, removed when dropped.
+struct Temporary(PathBuf);
+
+impl Temporary {
+    fn new() -> io::Result<Self> {
+        let time = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_nanos());
+        let path = std::env::temp_dir().join(format!("anvil-{}-{time}", std::process::id()));
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        // Fails if the name is taken, so nobody else can have prepared it.
+        builder.create(&path)?;
+        Ok(Temporary(path))
+    }
+}
+
+impl Drop for Temporary {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}

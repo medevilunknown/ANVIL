@@ -32,15 +32,17 @@ All files are in [compiler](../compiler). The language they implement is specifi
 | `emit-ast FILE` | `anvil-ast/0` |
 | `emit-ir FILE --json` | `anvil-ir/0` |
 | any action with `--json`, on stderr | `anvil-diagnostic/0` |
-| `anvil-syntax --check FILE...`, one line per file | `anvil-types/0` or `anvil-diagnostic/0` |
-| `anvil-syntax --ir FILE...`, one line per file | `anvil-ir/0` or `anvil-diagnostic/0` |
-| `anvil-syntax --c FILE...`, one line per file | `anvil-c/0` or `anvil-diagnostic/0` |
+| `anvil-dump --check FILE...`, one line per file | `anvil-types/0` or `anvil-diagnostic/0` |
+| `anvil-dump --ir FILE...`, one line per file | `anvil-ir/0` or `anvil-diagnostic/0` |
+| `anvil-dump --c FILE...`, one line per file | `anvil-c/0` or `anvil-diagnostic/0` |
 
 Version 0 schemas can change without notice.
 
 ## Rust version
 
-[crates/anvil-syntax](../crates/anvil-syntax) reimplements every stage from source text to C. It has no driver, so it does not start a C compiler or build programs by itself. `tests/test_differential.py` requires byte-identical spans, equal trees, equal types and name resolution, equal IR down to block and register numbers, byte-identical C, and equal diagnostics with their notes. It uses the corpus, damaged and mistyped generated programs, depth limits, and programs with several errors, because only the first error is reported and so the order of checks is visible. Any change to the grammar, a type rule, lowering or the generated C lands in both, in one commit.
+[crates/anvil](../crates/anvil) reimplements every stage from source text to C and has its own command line, `anvil`. `anvil-dump` describes many files at once for the tests. The interpreter is not ported: it stays in Python as an independent reference. `tests/test_differential.py` requires byte-identical spans, equal trees, equal types and name resolution, equal IR down to block and register numbers, byte-identical C, and equal diagnostics with their notes. It uses the corpus, damaged and mistyped generated programs, depth limits, and programs with several errors, because only the first error is reported and so the order of checks is visible. Any change to the grammar, a type rule, lowering or the generated C lands in both, in one commit.
+
+`tests/test_rust_driver.py` compares the command line itself: rendered errors, exit codes, dumps, and the corpus compiled and run by the Rust version.
 
 Because the C is identical, the native test runs of the corpus and of generated programs cover both versions.
 
