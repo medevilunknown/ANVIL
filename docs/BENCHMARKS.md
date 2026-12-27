@@ -38,6 +38,18 @@ Recorded later the same day, after the checker was ported to Rust. Whole process
 
 Both parse and check the file. The Rust process also prints every type and use as JSON, which the Python one does not.
 
+### Writing C
+
+Recorded after the C backend was ported to Rust. Whole processes from source to C, median of five runs in milliseconds. [Raw data](../benchmarks/results/2026-12-27-m2-c.json). The last column compiles that C with `cc -O2 -c`, median of three.
+
+| Lines | Python `emit-c` | Rust `--c` | `cc -O2 -c` |
+| ---: | ---: | ---: | ---: |
+| 252 | 49.3 | 3.2 | 44 |
+| 2,502 | 82.2 | 7.9 | 135 |
+| 10,002 | 196.1 | 25.8 | 503 |
+
+The C is identical, so the C compiler takes the same time for both. On the largest file a full build would go from about 700 ms to about 530 ms. Rust prints the C inside a line of JSON and Python prints it directly.
+
 ### Reading the numbers
 
 What this supports: on this input, the C compiler takes longer than all of Anvil's stages together, and lexing is over half of the bootstrap's parse time. The Rust process is faster in part because it avoids starting Python.
