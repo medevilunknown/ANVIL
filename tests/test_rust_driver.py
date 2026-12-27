@@ -98,9 +98,17 @@ class RustDriver(unittest.TestCase):
         self.assertEqual([p.name for p in (self.tmp / 'build').iterdir()], ['test'])
 
     def test_a_crash_gives_the_shell_status_for_its_signal(self):
-        # Unlimited recursion with work after the call, so it cannot become a loop.
+        # Mend programs should not crash, so a stand-in compiler makes one that does.
+        cc = self.tmp / 'cc'
+        cc.write_text('#!/bin/sh\nfor output; do :; done\nprintf "#!/bin/sh\\nkill -SEGV \\$\\$\\n" > "$output"\nchmod +x "$output"\ncat > /dev/null\n')
+        cc.chmod(0o755)
+        path = self.write('fn main() {}')
+        self.assertEqual(anvil('run', path, '--cc', str(cc)).returncode, 128 + signal.SIGSEGV)
+
+    def test_deep_recursion_traps(self):
         path = self.write('fn f(n: i64) -> i64 { return f(n + 1) * 3 + n } fn main() { print(f(0)) }')
-        self.assertIn(anvil('run', path).returncode, (128 + signal.SIGSEGV, 128 + signal.SIGBUS, 101))
+        done = anvil('run', path)
+        self.assertEqual((done.returncode, done.stderr), (101, b'trap: too many nested calls at 1:30\n'))
 
     def test_input_problems(self):
         main = self.write('fn main() {}')

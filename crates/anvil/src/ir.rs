@@ -131,11 +131,12 @@ impl Op {
         }
     }
 
-    /// Effects of the instruction itself. A call's effects belong to its callee.
+    /// Effects of the instruction itself. A call traps if the stack is used up.
+    /// What its callee does is not included.
     pub fn effects(&self) -> &'static [&'static str] {
         match self {
             Op::Print(_) => &["io"],
-            Op::Neg(_) => &["trap"],
+            Op::Neg(_) | Op::Call(..) => &["trap"],
             Op::Binary(op, ..) if op.is_arithmetic() => &["trap"],
             _ => &[],
         }

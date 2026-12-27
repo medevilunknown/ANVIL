@@ -9,7 +9,7 @@ Updated 2026-12-27. The compiler is an experimental bootstrap. No version has be
 | `i64`, `bool`, `str` values | Implemented. Strings are constants, with no operations besides passing and printing |
 | `let`, `let mut`, assignment, block scope | Implemented |
 | Functions, recursion, `if`, `while`, `return` | Implemented |
-| Overflow and division checks | Implemented as runtime traps with source positions |
+| Overflow, division and call depth checks | Implemented as runtime traps with source positions |
 | Typed IR, validator, text and JSON dumps | Implemented in Python. Rust version tested for equivalence |
 | Command line | Python, and Rust without `interpret` |
 | Reference interpreter | Implemented in Python only |

@@ -12,14 +12,48 @@ const HEADER: &str = "\
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
-#include <stdlib.h>
+#include <stdlib.h>";
 
-typedef struct { const char *data; size_t size; } anvil_str;";
+/// For the size of the stack.
+const LIMITS: &str = "\
+#if defined(__unix__) || defined(__APPLE__)
+#include <sys/resource.h>
+#endif";
+
+const STRING: &str = "typedef struct { const char *data; size_t size; } anvil_str;";
 
 const TRAP: &str = r#"static _Noreturn void anvil_trap(const char *reason, int line, int column) {
   fflush(stdout);
   fprintf(stderr, "trap: %s at %d:%d\n", reason, line, column);
   exit(101);
+}"#;
+
+const CALL: &str = r#"/* The stack grows down. A quarter of it stays free for calls that are not checked. */
+static uintptr_t anvil_stack_end;
+
+static inline uintptr_t anvil_stack(void) {
+#if defined(__GNUC__)
+  return (uintptr_t)__builtin_frame_address(0);
+#else
+  char here;
+  return (uintptr_t)&here;
+#endif
+}
+
+static void anvil_start(void) {
+#if defined(__unix__) || defined(__APPLE__)
+  uintptr_t size = 8 * 1024 * 1024, most = 1024 * 1024 * 1024;
+  struct rlimit limit;
+  if (getrlimit(RLIMIT_STACK, &limit) == 0 && limit.rlim_cur != RLIM_INFINITY)
+    size = limit.rlim_cur < most ? (uintptr_t)limit.rlim_cur : most;
+#else
+  uintptr_t size = 1024 * 1024;
+#endif
+  anvil_stack_end = anvil_stack() - size / 4 * 3;
+}
+
+static inline void anvil_call(int line, int column) {
+  if (anvil_stack() < anvil_stack_end) anvil_trap("too many nested calls", line, column);
 }"#;
 
 const OVERFLOW: &str = r#"static inline int64_t anvil_NAME(int64_t a, int64_t b, int line, int column) {
@@ -60,11 +94,6 @@ const PRINT_BOOL: &str = r#"static void anvil_print_bool(bool value) {
 
 const PRINT_STR: &str = r"static void anvil_print_str(anvil_str value) {
   if (fwrite(value.data, 1, value.size, stdout) != value.size || putchar('\n') < 0) exit(1);
-}";
-
-const MAIN: &str = "int main(void) {
-  mend_main();
-  return fflush(stdout) != 0;
 }";
 
 /// A function in the C runtime. Only those a program needs are emitted, in
@@ -164,16 +193,35 @@ pub fn emit(module: &Module, text: &str) -> String {
             items.filter_map(|item| Helper::needed_by(&item.op, types))
         })
         .collect();
+    // Functions that call others. A leaf uses the space that stays free, so calls to it are not checked.
+    let deep: HashSet<_> = module.functions.iter().filter(|f| calls(f).next().is_some()).map(|f| &*f.name).collect();
+    let checked = module.functions.iter().flat_map(calls).any(|name| deep.contains(name));
     let mut parts = vec![HEADER.to_string()];
-    if needed.iter().any(|helper| helper.can_trap()) {
+    if checked {
+        parts.push(LIMITS.into());
+    }
+    parts.push(STRING.into());
+    if checked || needed.iter().any(|helper| helper.can_trap()) {
         parts.push(TRAP.into());
+    }
+    if checked {
+        parts.push(CALL.into());
     }
     parts.extend(HELPERS.iter().filter(|helper| needed.contains(helper)).map(|helper| helper.code()));
     let declarations: Vec<_> = module.functions.iter().map(|f| signature(f) + ";").collect();
     parts.push(declarations.join("\n"));
-    parts.extend(functions.iter().map(|(f, types)| function(f, types, &lines)));
-    parts.push(MAIN.into());
+    parts.extend(functions.iter().map(|(f, types)| function(f, types, &lines, &deep)));
+    let start = if checked { "  anvil_start();\n" } else { "" };
+    parts.push(format!("int main(void) {{\n{start}  mend_main();\n  return fflush(stdout) != 0;\n}}"));
     parts.join("\n\n") + "\n"
+}
+
+/// The names a function calls.
+fn calls(f: &Function) -> impl Iterator<Item = &str> {
+    f.blocks.iter().flat_map(|block| &block.instructions).filter_map(|item| match &item.op {
+        Op::Call(name, _) => Some(&**name),
+        _ => None,
+    })
 }
 
 fn c_type(ty: Type) -> &'static str {
@@ -192,7 +240,7 @@ fn signature(f: &Function) -> String {
     format!("static {} mend_{}({params})", c_type(f.result), f.name)
 }
 
-fn function(f: &Function, types: &Types, lines: &Lines) -> String {
+fn function(f: &Function, types: &Types, lines: &Lines, deep: &HashSet<&str>) -> String {
     let mut out = signature(f) + " {";
     let mut line = |text: String| {
         out.push('\n');
@@ -214,6 +262,10 @@ fn function(f: &Function, types: &Types, lines: &Lines) -> String {
             line(format!("b{n}:;"));
         }
         for item in &block.instructions {
+            if matches!(&item.op, Op::Call(name, _) if deep.contains(&**name)) {
+                let (row, column) = lines.position(item.span.start);
+                line(format!("  anvil_call({row}, {column});"));
+            }
             line(format!("  {};", instruction(item, types, lines)));
         }
         line(match block.terminator.end {

@@ -21,7 +21,7 @@ All files are in [compiler](../compiler). The language they implement is specifi
 2. **Tree.** The parser limits nesting and expression depth to 128, so later recursive passes are bounded. A syntax error ends compilation.
 3. **IR.** A function is a control flow graph. A *slot* holds a named binding and may be stored repeatedly. A *register* is assigned once. Operands are evaluated left to right. `&&` and `||` become branches.
 4. **Validation.** `ir.validate` checks operand types, call signatures, branch targets, and that a register is defined on every path that uses it. A failure is a compiler bug, not a source error.
-5. **Effects.** Each IR instruction lists its own effects: `io` for print, `trap` for checked arithmetic. A call does not yet summarize its callee. No contract is enforced.
+5. **Effects.** Each IR instruction lists its own effects: `io` for print, `trap` for checked arithmetic and for calls, which stop when the stack is used up. A call does not yet summarize its callee. No contract is enforced.
 6. **C backend.** Strings are emitted as fixed-width octal escapes, so source text cannot become C syntax. Signed overflow and division are checked before the operation, so the generated arithmetic avoids C undefined behaviour. Loops are emitted with `goto`, because C11 lets a compiler assume some `while` loops terminate.
 7. **Driver.** `check`, `interpret` and the `emit` actions never start a C compiler. `run` uses a temporary executable. Generated programs are compiled at `-O2`.
 
@@ -58,4 +58,6 @@ The interpreter shares the lexer, parser and checker with the native path, so di
 
 ## Known gaps
 
-Call depth is not bounded in native code: unlimited recursion overflows the stack and the operating system ends the process. The interpreter reports a limit of 1000 calls instead.
+How deep calls can nest depends on the stack size, the C compiler and its settings. The generated C compares the stack position with the size the system reports and traps when less than a quarter is left. The estimate can be wrong in unusual cases: a single function whose variables need more than that quarter, an environment of several megabytes, or a system other than macOS and Linux, where 1 MiB is assumed. Then the process can still crash.
+
+The interpreter has a limit of its own, 1000 calls, and reports it as a limit of the interpreter.

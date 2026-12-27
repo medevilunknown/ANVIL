@@ -13,8 +13,8 @@ from compiler.source import Diagnostic, Source
 CORPUS = Path(__file__).parent / 'conformance'
 CC = shutil.which(os.environ.get('CC', 'cc'))
 STRICT = ['-std=c11', '-pedantic', '-Wall', '-Wextra', '-Werror',
-          # Unused names in Mend source are not C bugs.
-          '-Wno-unused', '-Wno-unused-parameter', '-Wno-overlength-strings']
+          # Unused names and endless recursion in Mend source are not C bugs.
+          '-Wno-unused', '-Wno-unused-parameter', '-Wno-overlength-strings', '-Wno-infinite-recursion']
 
 
 def load(path):
@@ -80,6 +80,52 @@ class Conformance(unittest.TestCase):
                     frontend(load(path))
                 found = ['%s %d:%d' % (e.code, *e.position) for e in caught.exception.errors]
                 self.assertEqual(found, expected, caught.exception.render())
+
+    def test_deep_recursion_traps(self):
+        # Work after the call, so the C compiler cannot turn it into a loop.
+        one = 'fn f(n: i64) -> i64 {\n  if n == 0 { return 0 }\n  return 1 + f(n - 1)\n}\n'
+        two = 'fn g(n: i64) -> i64 { return 1 + f(n) }\n' + one.replace('1 + f(', '1 + g(')
+        cases = {
+            'endless': (one + 'fn main() { print("before") print(f(-1)) }', b'before\n', '3:14'),
+            'mutual': (two + 'fn main() { print(f(-1)) }', b'', None),
+            'main': ('fn main() { main() print(1) }', b'', '1:13'),
+            'fits': (one + 'fn main() { print(f(20000)) }', b'20000\n', ''),
+        }
+        # A leaf with a large frame may use the space that calls leave free.
+        lets = ' '.join(f'let a{n} = n + {n}' for n in range(2000))
+        cases['large_leaf'] = (f'fn leaf(n: i64) -> i64 {{ {lets} return a1999 }}\n' + one.replace('return 0 }', 'return leaf(1) }')
+                               .replace('1 + f(', 'leaf(n) + f(') + 'fn main() { print(f(-1)) }', b'', None)
+        jobs = [(name, flag) for name in cases for flag in ('-O0', '-O2')]
+        with ThreadPoolExecutor(4) as pool:
+            results = pool.map(lambda job: native(frontend(Source('t', cases[job[0]][0].encode())), [job[1]]), jobs)
+            for (name, flag), (out, status, error) in zip(jobs, results):
+                _, expected, position = cases[name]
+                with self.subTest(name, flag=flag):
+                    self.assertEqual((out, status), (expected, 0 if position == '' else 101), error)
+                    if position is None:
+                        self.assertRegex(error, r'^trap: too many nested calls at \d+:\d+$')
+                    else:
+                        self.assertEqual(error, position and f'trap: too many nested calls at {position}')
+
+    def test_call_depth_follows_the_stack_size(self):
+        text = 'fn f(n: i64) -> i64 { if n == 0 { return 0 } return 1 + f(n - 1) } fn main() { print(f(20000)) }'
+        code = emit_c.emit(lowering.lower(frontend(Source('t', text.encode()))))
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / 'program'
+            # Optimizers can fit these calls into very little stack.
+            subprocess.run([CC, '-O0', '-x', 'c', '-', '-o', str(exe)], input=code.encode(), check=True)
+            for size, status in ((256, 101), (8176, 0)):
+                with self.subTest(size=size):
+                    done = subprocess.run(['sh', '-c', f'ulimit -s {size} && exec "$0"', str(exe)],
+                                          stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                    self.assertEqual(done.returncode, status, done.stderr)
+
+    def test_calls_to_leaves_are_not_checked(self):
+        def code(text):
+            return emit_c.emit(lowering.lower(frontend(Source('t', text.encode()))))
+        self.assertNotIn('anvil_call', code('fn leaf() { print(1) } fn main() { leaf() }'))
+        nested = code('fn leaf() {} fn f() { leaf() } fn main() { f() leaf() }')
+        self.assertEqual(nested.count('  anvil_call('), 1)
 
     def test_empty_infinite_loop_is_not_removed(self):
         program = frontend(Source('loop.mend', b'fn main() { let mut x = 1 while x > 0 {} print(x) }'))
