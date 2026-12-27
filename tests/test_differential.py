@@ -11,7 +11,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from compiler import checker, parsing, syntax
+from compiler import checker, ir, lowering, parsing, syntax
 from compiler.source import Diagnostic, Source
 from tests import generate
 from tests.test_conformance import CORPUS, frontend, interpret, native
@@ -69,6 +69,15 @@ def python_check(path):
         return {'schema': 'anvil-types/0', 'types': sorted(types), 'uses': sorted(uses)}
     except Diagnostic as error:
         return error.to_json()
+
+
+def python_ir(path):
+    try:
+        module = lowering.lower(checker.check(parsing.parse(Source(str(path), path.read_bytes()))))
+    except Diagnostic as error:
+        return error.to_json()
+    ir.validate(module)
+    return ir.to_json(module)
 
 
 def corpus():
@@ -151,6 +160,29 @@ class RustParity(unittest.TestCase):
         self.assertLessEqual(semantic, codes)
         generated = [r.get('code') for r in results[-1700:-200]]
         self.assertGreater(len(semantic & set(generated)), 7, 'mistype reaches too few errors')
+
+    def test_same_ir(self):
+        def main(body):
+            return ('fn t() -> bool { return true } fn n(a: bool, b: i64) -> i64 { return b } '
+                    f'fn main() {{ {body} }}').encode()
+
+        extra = {
+            # Values computed before a branch and used after it.
+            'nested_logic': main('print(n(t() && (t() || !t()), 1) + n(t() || t() && t(), -2))'),
+            'logic_condition': main('while t() && t() { if t() || t() { print(1) } }'),
+            # Which join blocks exist, and in what order.
+            'one_side_returns': main('if t() { return } else { print(1) } if t() { print(2) } else { return } print(3)'),
+            'both_return': main('if t() { return } else if t() { return } else { return }'),
+            'empty_branches': main('if t() {} if t() {} else {} while t() {}'),
+            'return_in_loop': main('while t() { return } while t() { if t() { return } else { return } }'),
+            # Sibling scopes reuse a name for different slots.
+            'reused_name': main('if t() { let mut a = 1 a = a } else { let a = "é" print(a) } let a = t() print(a)'),
+            'constants': main('print(-9223372036854775808) print("\\"\\\\\\n\\u0001é") print(false)'),
+        }
+        for seed in range(400):
+            extra[f'valid{seed}'] = generate.program(seed).encode()
+        results = self.compare(extra, python_ir, '--ir')
+        self.assertEqual({r['schema'] for r in results[-408:]}, {'anvil-ir/0'})
 
 
 if __name__ == '__main__':

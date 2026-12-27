@@ -1,0 +1,462 @@
+//! Typed intermediate representation, mirroring compiler/ir.py.
+//!
+//! A function is a control flow graph. A slot holds a named binding and may be
+//! stored many times. A register is assigned once. Every instruction keeps the
+//! span of the source it came from.
+
+use std::collections::{HashMap, HashSet};
+
+use crate::checker::Type;
+use crate::source::Span;
+
+/// Indexes into a function's registers, slots and blocks.
+pub type Register = usize;
+pub type SlotId = usize;
+pub type BlockId = usize;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Constant {
+    I64(i64),
+    Bool(bool),
+    Str(String),
+}
+
+impl Constant {
+    pub fn ty(&self) -> Type {
+        match self {
+            Constant::I64(_) => Type::I64,
+            Constant::Bool(_) => Type::Bool,
+            Constant::Str(_) => Type::Str,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BinaryOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Eq,
+    Ne,
+}
+
+impl BinaryOp {
+    pub fn name(self) -> &'static str {
+        match self {
+            BinaryOp::Add => "add",
+            BinaryOp::Sub => "sub",
+            BinaryOp::Mul => "mul",
+            BinaryOp::Div => "div",
+            BinaryOp::Rem => "rem",
+            BinaryOp::Lt => "lt",
+            BinaryOp::Le => "le",
+            BinaryOp::Gt => "gt",
+            BinaryOp::Ge => "ge",
+            BinaryOp::Eq => "eq",
+            BinaryOp::Ne => "ne",
+        }
+    }
+
+    /// Arithmetic gives an i64 and may trap. The others compare.
+    pub fn is_arithmetic(self) -> bool {
+        matches!(self, BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Op {
+    Const(Constant),
+    Load(SlotId),
+    Store(SlotId, Register),
+    Binary(BinaryOp, Register, Register),
+    Neg(Register),
+    Not(Register),
+    Print(Register),
+    Call(String, Vec<Register>),
+}
+
+impl Op {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Op::Const(_) => "const",
+            Op::Load(_) => "load",
+            Op::Store(..) => "store",
+            Op::Binary(op, ..) => op.name(),
+            Op::Neg(_) => "neg",
+            Op::Not(_) => "not",
+            Op::Print(_) => "print",
+            Op::Call(..) => "call",
+        }
+    }
+
+    /// Registers read, in evaluation order.
+    pub fn args(&self) -> Vec<Register> {
+        match self {
+            Op::Const(_) | Op::Load(_) => Vec::new(),
+            Op::Store(_, arg) | Op::Neg(arg) | Op::Not(arg) | Op::Print(arg) => vec![*arg],
+            Op::Binary(_, left, right) => vec![*left, *right],
+            Op::Call(_, args) => args.clone(),
+        }
+    }
+
+    /// Effects of the instruction itself. A call's effects belong to its callee.
+    pub fn effects(&self) -> &'static [&'static str] {
+        match self {
+            Op::Print(_) => &["io"],
+            Op::Neg(_) => &["trap"],
+            Op::Binary(op, ..) if op.is_arithmetic() => &["trap"],
+            _ => &[],
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Instruction {
+    pub op: Op,
+    /// The register assigned and its type, if there is a result.
+    pub result: Option<(Register, Type)>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum End {
+    Jump(BlockId),
+    Branch { condition: Register, then: BlockId, otherwise: BlockId },
+    Return(Option<Register>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Terminator {
+    pub end: End,
+    pub span: Span,
+}
+
+impl Terminator {
+    pub fn name(&self) -> &'static str {
+        match self.end {
+            End::Jump(_) => "jump",
+            End::Branch { .. } => "branch",
+            End::Return(_) => "return",
+        }
+    }
+
+    pub fn args(&self) -> Vec<Register> {
+        match self.end {
+            End::Jump(_) => Vec::new(),
+            End::Branch { condition, .. } => vec![condition],
+            End::Return(value) => value.into_iter().collect(),
+        }
+    }
+
+    pub fn targets(&self) -> Vec<BlockId> {
+        match self.end {
+            End::Jump(target) => vec![target],
+            End::Branch { then, otherwise, .. } => vec![then, otherwise],
+            End::Return(_) => Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Block {
+    pub instructions: Vec<Instruction>,
+    pub terminator: Terminator,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Slot {
+    pub name: String,
+    pub ty: Type,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Function {
+    pub name: String,
+    /// The first slots hold the arguments.
+    pub params: usize,
+    /// Unit if the function returns nothing.
+    pub result: Type,
+    pub slots: Vec<Slot>,
+    pub blocks: Vec<Block>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Module {
+    pub functions: Vec<Function>,
+}
+
+/// Check a module before use. An error describes a compiler bug, never a
+/// mistake in the source program.
+pub fn validate(module: &Module) -> Result<(), String> {
+    let mut functions = HashMap::new();
+    for function in &module.functions {
+        if functions.insert(function.name.as_str(), function).is_some() {
+            return Err(format!("{} is defined twice", function.name));
+        }
+        if function.params > function.slots.len() {
+            return Err(format!("{} has {} parameters but fewer slots", function.name, function.params));
+        }
+    }
+    module.functions.iter().try_for_each(|function| {
+        Validator { function, functions: &functions, defined: HashMap::new() }
+            .run()
+            .map_err(|error| format!("{}: {error}", function.name))
+    })
+}
+
+struct Validator<'a> {
+    function: &'a Function,
+    functions: &'a HashMap<&'a str, &'a Function>,
+    /// The block that defines each register, and the register's type.
+    defined: HashMap<Register, (BlockId, Type)>,
+}
+
+impl Validator<'_> {
+    fn run(mut self) -> Result<(), String> {
+        let blocks = &self.function.blocks;
+        if blocks.is_empty() {
+            return Err("no blocks".into());
+        }
+        for (n, block) in blocks.iter().enumerate() {
+            for (register, ty) in block.instructions.iter().filter_map(|item| item.result) {
+                if self.defined.insert(register, (n, ty)).is_some() {
+                    return Err(format!("b{n}: %{register} is defined twice"));
+                }
+            }
+            if let Some(target) = block.terminator.targets().iter().find(|&&target| target >= blocks.len()) {
+                return Err(format!("b{n}: unknown block b{target}"));
+            }
+        }
+        self.uses()?;
+        for (n, block) in blocks.iter().enumerate() {
+            let checked = block.instructions.iter().try_for_each(|item| self.instruction(item));
+            checked.and_then(|()| self.terminator(&block.terminator)).map_err(|error| format!("b{n}: {error}"))?;
+        }
+        Ok(())
+    }
+
+    /// Every register is defined before it is used, on every path.
+    fn uses(&self) -> Result<(), String> {
+        let blocks = &self.function.blocks;
+        // Most registers are used only in the block that defines them. The
+        // others are followed through the graph.
+        let mut elsewhere = vec![HashSet::new(); blocks.len()];
+        for (n, block) in blocks.iter().enumerate() {
+            let mut earlier = HashSet::new();
+            let mut check = |arg: Register, earlier: &HashSet<Register>| match self.defined.get(&arg) {
+                Some((home, _)) if *home != n => {
+                    elsewhere[n].insert(arg);
+                    Ok(())
+                }
+                Some(_) if earlier.contains(&arg) => Ok(()),
+                _ => Err(undefined(n, arg)),
+            };
+            for item in &block.instructions {
+                item.op.args().into_iter().try_for_each(|arg| check(arg, &earlier))?;
+                earlier.extend(item.result.map(|(register, _)| register));
+            }
+            block.terminator.args().into_iter().try_for_each(|arg| check(arg, &earlier))?;
+        }
+        let mut leaving = vec![HashSet::new(); blocks.len()];
+        for &arg in elsewhere.iter().flatten() {
+            leaving[self.defined[&arg].0].insert(arg);
+        }
+        // Followed registers that are defined on every path into each block.
+        let mut entry: Vec<Option<HashSet<Register>>> = vec![None; blocks.len()];
+        entry[0] = Some(HashSet::new());
+        let mut work = vec![0];
+        while let Some(n) = work.pop() {
+            let out: HashSet<_> = entry[n].iter().flatten().chain(&leaving[n]).copied().collect();
+            for target in blocks[n].terminator.targets() {
+                let merged = match &entry[target] {
+                    Some(known) => known & &out,
+                    None => out.clone(),
+                };
+                if entry[target].as_ref() != Some(&merged) {
+                    entry[target] = Some(merged);
+                    work.push(target);
+                }
+            }
+        }
+        for (n, (known, used)) in entry.iter().zip(&elsewhere).enumerate() {
+            let Some(known) = known else { return Err(format!("b{n}: unreachable block")) };
+            if let Some(&arg) = used.difference(known).min() {
+                return Err(undefined(n, arg));
+            }
+        }
+        Ok(())
+    }
+
+    fn types(&self, args: &[Register]) -> Vec<Type> {
+        args.iter().map(|arg| self.defined[arg].1).collect()
+    }
+
+    fn slot(&self, index: SlotId) -> Result<Type, String> {
+        self.function.slots.get(index).map(|slot| slot.ty).ok_or_else(|| format!("unknown slot ${index}"))
+    }
+
+    fn instruction(&self, item: &Instruction) -> Result<(), String> {
+        let name = item.op.name();
+        let args = self.types(&item.op.args());
+        let (wanted, result) = match &item.op {
+            Op::Const(value) => (vec![], value.ty()),
+            Op::Load(slot) => (vec![], self.slot(*slot)?),
+            Op::Store(slot, _) => (vec![self.slot(*slot)?], Type::Unit),
+            Op::Binary(op, ..) if op.is_arithmetic() => (vec![Type::I64; 2], Type::I64),
+            // Equality also compares two bools.
+            Op::Binary(BinaryOp::Eq | BinaryOp::Ne, ..) if args[0] == Type::Bool => (vec![Type::Bool; 2], Type::Bool),
+            Op::Binary(..) => (vec![Type::I64; 2], Type::Bool),
+            Op::Neg(_) => (vec![Type::I64], Type::I64),
+            Op::Not(_) => (vec![Type::Bool], Type::Bool),
+            Op::Print(_) => (args.clone(), Type::Unit),
+            Op::Call(callee, _) => {
+                let callee = self.functions.get(callee.as_str()).ok_or_else(|| format!("unknown function {callee}"))?;
+                (callee.slots[..callee.params].iter().map(|slot| slot.ty).collect(), callee.result)
+            }
+        };
+        expect(name, "operand", &args, &wanted)?;
+        // An instruction without a result register has the type unit.
+        expect(name, "result", &item.result.map_or(Type::Unit, |(_, ty)| ty), &result)?;
+        if item.result.is_some() && result == Type::Unit {
+            return Err(format!("{name} result has no value to assign"));
+        }
+        Ok(())
+    }
+
+    fn terminator(&self, item: &Terminator) -> Result<(), String> {
+        let wanted = match item.end {
+            End::Return(_) if self.function.result != Type::Unit => vec![self.function.result],
+            End::Branch { .. } => vec![Type::Bool],
+            End::Jump(_) | End::Return(_) => vec![],
+        };
+        expect(item.name(), "operand", &self.types(&item.args()), &wanted)
+    }
+}
+
+fn undefined(block: BlockId, register: Register) -> String {
+    format!("b{block}: undefined register %{register}")
+}
+
+fn expect<T: PartialEq + std::fmt::Debug>(name: &str, what: &str, found: &T, wanted: &T) -> Result<(), String> {
+    if found == wanted { Ok(()) } else { Err(format!("{name} {what} type is {found:?}, expected {wanted:?}")) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{checker, lowering, parser};
+
+    const TEXT: &str = "fn f(a: i64) -> i64 { if a > 1 && a < 9 { return a + 1 } return 0 } \
+                        fn main() { print(f(3)) }";
+
+    fn module(text: &str) -> Module {
+        let program = parser::parse(text).unwrap();
+        lowering::lower(&program, &checker::check(&program).unwrap())
+    }
+
+    /// Damage the first function and expect the validator to say why it is wrong.
+    fn broken(change: impl Fn(&mut Function), message: &str) {
+        let mut module = module(TEXT);
+        validate(&module).unwrap();
+        change(&mut module.functions[0]);
+        let error = validate(&module).expect_err(message);
+        assert!(error.contains(message), "{error:?} does not mention {message:?}");
+    }
+
+    fn find<'a>(function: &'a mut Function, name: &str) -> &'a mut Instruction {
+        let mut all = function.blocks.iter_mut().flat_map(|block| &mut block.instructions);
+        all.find(|item| item.op.name() == name).unwrap()
+    }
+
+    #[test]
+    fn rejects_malformed_modules() {
+        broken(|f| f.blocks.clear(), "no blocks");
+        broken(|f| f.blocks[1].terminator.end = End::Jump(99), "unknown block b99");
+        broken(|f| find(f, "add").op = Op::Binary(BinaryOp::Add, 99, 99), "undefined register %99");
+        broken(|f| find(f, "load").op = Op::Load(99), "unknown slot $99");
+        broken(|f| find(f, "store").op = Op::Store(99, 0), "unknown slot $99");
+        broken(|f| find(f, "add").op = Op::Call("g".into(), vec![]), "unknown function g");
+        broken(|f| f.params = 99, "99 parameters");
+        broken(|f| f.name = "main".into(), "main is defined twice");
+    }
+
+    #[test]
+    fn rejects_wrong_types() {
+        broken(|f| find(f, "const").result = Some((1, Type::Bool)), "const result");
+        broken(
+            |f| {
+                let add = find(f, "add");
+                add.result = Some((add.result.unwrap().0, Type::Bool));
+            },
+            "add result",
+        );
+        broken(|f| find(f, "store").result = Some((99, Type::Unit)), "store result");
+        broken(|f| f.result = Type::Bool, "return operand");
+        broken(|f| f.slots[0].ty = Type::Str, "load result");
+        broken(|f| f.slots[1].ty = Type::Str, "store operand");
+        broken(
+            |f| {
+                let add = find(f, "add");
+                let Op::Binary(_, left, _) = add.op else { panic!() };
+                add.op = Op::Call("f".into(), vec![left, left]);
+            },
+            "call operand",
+        );
+        broken(
+            |f| {
+                let add = find(f, "add");
+                let Op::Binary(_, left, _) = add.op else { panic!() };
+                add.op = Op::Not(left);
+            },
+            "not operand",
+        );
+    }
+
+    #[test]
+    fn rejects_a_register_assigned_twice() {
+        broken(|f| find(f, "add").result = Some((0, Type::I64)), "%0 is defined twice");
+    }
+
+    #[test]
+    fn rejects_a_use_not_defined_on_every_path() {
+        // The right operand of && is skipped on the path that ends in return 0.
+        broken(
+            |f| {
+                let End::Branch { then, .. } = f.blocks[0].terminator.end else { panic!() };
+                let skipped = f.blocks[then].instructions[0].result.unwrap().0;
+                f.blocks.last_mut().unwrap().terminator.end = End::Return(Some(skipped));
+            },
+            "undefined register",
+        );
+    }
+
+    #[test]
+    fn rejects_a_use_before_its_definition_in_a_block() {
+        broken(|f| f.blocks[0].instructions.swap(1, 2), "undefined register");
+    }
+
+    #[test]
+    fn rejects_an_unreachable_block() {
+        broken(|f| f.blocks.push(f.blocks.last().unwrap().clone()), "defined twice");
+        broken(
+            |f| {
+                let terminator = Terminator { end: End::Jump(0), span: f.span };
+                f.blocks.push(Block { instructions: Vec::new(), terminator });
+            },
+            "unreachable block",
+        );
+    }
+
+    #[test]
+    fn accepts_a_value_kept_across_branches() {
+        validate(&module("fn t() -> bool { return true } fn f(a: i64, b: bool) {} \
+                          fn main() { f(1 + 2, t() && (t() || t())) while t() { print(3) } }")).unwrap();
+    }
+}

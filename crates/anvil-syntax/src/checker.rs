@@ -26,23 +26,32 @@ impl Type {
         }
     }
 
+    fn parse(name: &str) -> Option<Type> {
+        [Type::I64, Type::Bool, Type::Str].into_iter().find(|ty| ty.name() == name)
+    }
+
+    /// A type written in a program that was accepted.
+    pub(crate) fn named(name: &str) -> Type {
+        Type::parse(name).expect("the checker accepts only known types")
+    }
+
     fn resolve(name: &Name) -> Checked<Type> {
-        match name.text.as_str() {
-            "i64" => Ok(Type::I64),
-            "bool" => Ok(Type::Bool),
-            "str" => Ok(Type::Str),
-            other => fail("E0205", name.span, format!("unknown type {other}, expected i64, bool or str")),
-        }
+        Type::parse(&name.text).ok_or_else(|| {
+            let message = format!("unknown type {}, expected i64, bool or str", name.text);
+            Diagnostic::new("E0205", name.span, message)
+        })
     }
 }
 
-/// What later stages need to know about an accepted program.
+/// What later stages need to know about an accepted program. Spans work as
+/// keys because an expression is always longer than its operands, and
+/// parentheses do not make a node.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Facts {
-    /// The type of every expression, operands before the expression using them.
-    pub types: Vec<(Span, Type)>,
+    /// The type of every expression.
+    pub types: HashMap<Span, Type>,
     /// Every read or assignment of a binding, with the span that declared it.
-    pub uses: Vec<(Span, Span)>,
+    pub uses: HashMap<Span, Span>,
 }
 
 type Checked<T> = Result<T, Box<Diagnostic>>;
@@ -114,8 +123,7 @@ impl<'a> Checker<'a, '_> {
     fn function(&mut self, function: &'a Function) -> Checked<()> {
         self.scopes.push(HashMap::new());
         for (param, &ty) in function.params.iter().zip(&self.signature.params) {
-            let span = Span::new(param.span.start, param.span.start + param.name.len());
-            self.declare(&param.name, Binding { ty, mutable: false, span })?;
+            self.declare(&param.name, Binding { ty, mutable: false, span: param.name_span() })?;
         }
         let result = self.signature.result;
         if !self.block(&function.body)? && result != Type::Unit {
@@ -142,7 +150,7 @@ impl<'a> Checker<'a, '_> {
         let Some(binding) = self.lookup(name) else {
             return fail("E0200", span, format!("unknown binding {name}"));
         };
-        self.facts.uses.push((span, binding.span));
+        self.facts.uses.insert(span, binding.span);
         Ok(binding)
     }
 
@@ -234,7 +242,7 @@ impl<'a> Checker<'a, '_> {
 
     fn expression(&mut self, node: &Expr) -> Checked<Type> {
         let ty = self.infer(node)?;
-        self.facts.types.push((node.span, ty));
+        self.facts.types.insert(node.span, ty);
         Ok(ty)
     }
 

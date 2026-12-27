@@ -51,7 +51,7 @@ Mend has functions, recursion, `let` and `let mut`, `if`, `while`, `return`, and
 
 ## Look inside
 
-<img src="brand/pipeline.svg" alt="Source becomes a syntax tree, checked types, IR and C11. The interpreter runs the checked tree, the C becomes a native program, and both must print the same bytes. The first three stages exist in Python and Rust." width="100%">
+<img src="brand/pipeline.svg" alt="Source becomes a syntax tree, checked types, IR and C11. The interpreter runs the checked tree, the C becomes a native program, and both must print the same bytes. The first four stages exist in Python and Rust." width="100%">
 
 Run any of these as `python3 compiler/anvil.py COMMAND examples/primes.mend`.
 
@@ -80,9 +80,9 @@ total.mend:2:7: note: declare it with let mut to allow assignment
 
 A rejected program exits with status 1. A program stopped by overflow or division by zero exits with status 101. `--json` prints errors for editors and other tools.
 
-## The Rust frontend
+## The Rust version
 
-[crates/anvil-syntax](crates/anvil-syntax) is a second implementation of the lexer, parser and type checker. Tests require it to give the same trees, types and errors as the Python version, down to each source position. It will replace the Python frontend once Rust can also produce IR and C. Until then it does not build programs, and you do not need Rust to use Anvil.
+[crates/anvil-syntax](crates/anvil-syntax) is a second implementation of every stage up to the typed IR. Tests require it to give the same trees, types, IR and errors as the Python version, down to each source position. It will replace the Python version once it can also write C. Until then it does not build programs, and you do not need Rust to use Anvil.
 
 Time to check a whole file, including process start, on an Apple M2:
 
@@ -100,7 +100,7 @@ python3 -m unittest discover -s tests
 cd crates/anvil-syntax && cargo test && cargo clippy -- -D warnings
 ```
 
-The tests that compare the two frontends are skipped if `cargo` is not installed. In VS Code, **Run Build Task** runs `main.mend`, and **Run Task** offers **Anvil: check current file** and **Anvil: test**.
+The tests that compare the two versions are skipped if `cargo` is not installed. In VS Code, **Run Build Task** runs `main.mend`, and **Run Task** offers **Anvil: check current file** and **Anvil: test**.
 
 Start with the [architecture](docs/architecture.md), then [next steps](docs/NEXT-STEPS.md). [Decisions](docs/DECISIONS.md) explains why things are the way they are. Coding agents should read [AGENTS.md](AGENTS.md).
 

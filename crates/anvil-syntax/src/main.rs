@@ -1,5 +1,5 @@
-//! Print one JSON line per source file: its syntax tree, or with --check its
-//! types and resolved names, or its first diagnostic.
+//! Print one JSON line per source file: its syntax tree, with --check its
+//! types and resolved names, with --ir its IR, or its first diagnostic.
 
 use std::io::Write;
 use std::process::ExitCode;
@@ -8,13 +8,16 @@ use anvil_syntax::{describe, Stage};
 
 fn main() -> ExitCode {
     let mut files: Vec<String> = std::env::args().skip(1).collect();
-    let mut stage = Stage::Parse;
-    if files.first().is_some_and(|first| first == "--check") {
+    let stage = match files.first().map(String::as_str) {
+        Some("--check") => Stage::Check,
+        Some("--ir") => Stage::Ir,
+        _ => Stage::Parse,
+    };
+    if stage != Stage::Parse {
         files.remove(0);
-        stage = Stage::Check;
     }
     if files.is_empty() {
-        eprintln!("usage: anvil-syntax [--check] FILE.mend...");
+        eprintln!("usage: anvil-syntax [--check | --ir] FILE.mend...");
         return ExitCode::from(2);
     }
     let mut out = std::io::BufWriter::new(std::io::stdout().lock());

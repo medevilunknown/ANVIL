@@ -10,7 +10,7 @@ Updated 2026-12-27. The compiler is an experimental bootstrap. No version has be
 | `let`, `let mut`, assignment, block scope | Implemented |
 | Functions, recursion, `if`, `while`, `return` | Implemented |
 | Overflow and division checks | Implemented as runtime traps with source positions |
-| Typed IR, validator, text and JSON dumps | Implemented |
+| Typed IR, validator, text and JSON dumps | Implemented in Python. Rust version tested for equivalence, without the text dump |
 | Reference interpreter | Implemented |
 | C11 backend | Implemented, macOS and Linux |
 | Diagnostics with codes, source excerpts and JSON | Implemented, first error only |

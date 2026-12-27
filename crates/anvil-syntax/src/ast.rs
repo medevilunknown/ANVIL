@@ -56,6 +56,13 @@ pub struct Param {
     pub ty: Name,
 }
 
+impl Param {
+    /// The declaring span. The node itself also covers the type.
+    pub fn name_span(&self) -> Span {
+        Span::new(self.span.start, self.span.start + self.name.len())
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Function {
     pub span: Span,
