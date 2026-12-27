@@ -12,6 +12,7 @@ from pathlib import Path
 
 from compiler import anvil as bootstrap, checker, emit_c, ir, lowering, parsing, syntax
 from compiler.source import Diagnostic, Source
+from tests.test_anvil import NO_COMPILER
 from tests.test_conformance import CORPUS
 from tests.test_differential import CRATE
 
@@ -153,7 +154,7 @@ class RustDriver(unittest.TestCase):
         cases = [(['check', self.tmp / 'missing.mend'], 1, 'missing.mend'),
                  (['check', self.write('fn main() {}', 'wrong.txt')], 1, 'expected a .mend file'),
                  (['check', self.tmp], 1, 'expected a .mend file'),
-                 (['run', main, '--cc', 'missing-compiler'], 1, 'missing-compiler'),
+                 (['run', main, '--cc', 'missing-compiler'], 1, NO_COMPILER),
                  (['run', main, '--cc', 'false'], 1, 'false'),
                  ([], 2, 'usage'), (['check'], 2, 'usage'), (['fly', main], 2, 'fly'),
                  (['check', main, main], 2, 'usage'), (['check', main, '--fast'], 2, '--fast'),
