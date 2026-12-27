@@ -113,6 +113,24 @@ t.mend:2:12: error[E0001]: Mend has no semicolons, remove it
   2 |   let a = 1;
     |            ^''')
 
+    def test_array_messages(self):
+        for body, message in {
+            'print([1, 2, 3][3])': 'index 3 is outside an array of 3',
+            'print([1].size)': 'an array has no field size, only len',
+            'let a: [3 of i64] = [1, 2]': 'expected [3 of i64], found [2 of i64]',
+            'print([1])': 'print takes i64, bool or str, found [1 of i64]',
+            'print(1[0])': 'expected an array, found i64',
+            'print([[1]])': 'an array cannot hold arrays yet',
+            'let n = 3 let a = [n of 0]': 'the length of an array must be an integer literal',
+            'let a: [n of i64] = 1': 'the length of an array must be an integer literal',
+            'let a = [0 of 0]': 'an array has 1 to 16777216 elements',
+            'let a = []': 'an array needs at least one element',
+            'print(1.5)': 'expected the name of a field',
+            'a 1': 'expected =, [ or ( after identifier',
+        }.items():
+            with self.subTest(body):
+                self.assertEqual(self.rejection('fn main() { ' + body + ' }').message, message)
+
     def test_invalid_utf8(self):
         with self.assertRaises(Diagnostic) as caught:
             Source('t.mend', b'fn main() {\n\xff}')
@@ -148,6 +166,60 @@ class IRValidation(unittest.TestCase):
             ret = next(b.terminator for b in reversed(f.blocks) if b.terminator.kind == 'return')
             ret.args = (next(i.dst for i in skipped.instructions if i.ty == 'i64'),)
         self.broken(change, 'undefined register')
+
+    ARRAYS = ('fn f(a: [2 of i64], i: i64) -> [2 of i64] { let mut b = [a[i], 2] b[i] = 3 b = [2 of 4] return b } '
+              'fn main() { print(f([1, 2], 0)[1]) }')
+
+    def test_rejects_malformed_array_operations(self):
+        def change(wanted, **fields):
+            def apply(f):
+                item = next(i for b in f.blocks for i in b.instructions if i.op == wanted)
+                for name, value in fields.items():
+                    setattr(item, name, value(f, item) if callable(value) else value)
+            return apply
+
+        def argument(at, ty):
+            """Replace an argument by some register of another type."""
+            def value(f, item):
+                other = next(i.dst for b in f.blocks for i in b.instructions if i.ty == ty)
+                return tuple(other if n == at else arg for n, arg in enumerate(item.args))
+            return value
+
+        cases = [(change('address', imm=1), 'address of a slot that holds i64'),
+                 (change('address', imm=99), 'unknown slot'),
+                 (change('load', imm=0), r'load of a slot that holds \[2 of i64\]'),
+                 (change('address', ty='&[3 of i64]'), 'address result'),
+                 (change('item', args=argument(0, 'i64')), 'item needs a reference to an array, found i64'),
+                 (change('item', args=argument(1, '&[2 of i64]')), 'item operand'),
+                 (change('item', ty='bool'), 'item result'),
+                 (change('set', args=argument(2, '&[2 of i64]')), 'set operand'),
+                 (change('put', imm=2), 'put at 2 is outside'),
+                 (change('put', imm=-1), 'put at -1 is outside'),
+                 (change('fill', args=argument(1, '&[2 of i64]')), 'fill operand'),
+                 (change('copy', args=argument(1, 'i64')), 'copy operand'),
+                 (lambda f: setattr(f, 'result', '[3 of i64]'), 'result result'),
+                 (lambda f: setattr(f, 'result', 'i64'), 'result place in a function that returns i64'),
+                 (change('set', op='print', args=lambda f, item: item.args[:1]), 'print')]
+        for apply, message in cases:
+            with self.subTest(message):
+                m = copy.deepcopy(module(self.ARRAYS))
+                ir.validate(m)
+                apply(m.functions[0])
+                with self.assertRaisesRegex(ir.InvalidIR, message):
+                    ir.validate(m)
+
+    def test_array_results_need_a_place(self):
+        m = module(self.ARRAYS)
+        call = next(i for b in m.functions[1].blocks for i in b.instructions if i.op == 'call')
+        call.args = call.args[:-1]
+        with self.assertRaisesRegex(ir.InvalidIR, 'call operand'):
+            ir.validate(m)
+
+    def test_passing_an_array_does_not_copy(self):
+        m = module('fn f(a: [2 of i64]) -> i64 { return a[0] + a.len } '
+                   'fn g(a: [2 of i64]) -> [2 of i64] { return [f(a), f([1, 2])] } '
+                   'fn main() { let a = g([2 of 0]) print(f(g(a)) + f(a)) }')
+        self.assertNotIn('copy', [i.op for f in m.functions for b in f.blocks for i in b.instructions])
 
     def test_text_dump_attributes_output_to_source(self):
         text = ir.to_text(module('fn main() {\n  print("hi")\n}'))

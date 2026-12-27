@@ -1,0 +1,2 @@
+fn f(a: [16777217 of bool]) {}
+fn main() {}

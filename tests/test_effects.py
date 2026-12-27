@@ -87,7 +87,8 @@ class Observer(interpreter.Interpreter):
         return super().fit(value, node)
 
     def trap(self, reason, node):
-        self.note('arithmetic')
+        if reason != 'index out of range':
+            self.note('arithmetic')
         super().trap(reason, node)
 
 
@@ -124,6 +125,9 @@ class Effects(unittest.TestCase):
                                          'leaf': set(), 'main': {'recursion'}})
         self.assertEqual(shape(found['main']['recursion']), [('main', 'call', 'even'), ('even', 'call', 'odd')])
         self.assertEqual(shape(found['me']['recursion']), [('me', 'call', 'me')])
+
+    def test_an_index_is_not_arithmetic(self):
+        self.assertEqual(claims(summary('fn main() { let mut a = [1, 2] let i = 9 a[i] = a[i] }')), {'main': set()})
 
     def test_conditions_are_not_evaluated(self):
         self.assertEqual(claims(summary('fn main() { if false { print(1) } }')), {'main': {'io'}})

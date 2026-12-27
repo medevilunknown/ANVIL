@@ -1,0 +1,6 @@
+fn f() {}
+fn main() {
+    let a = [f()]
+    let b = [2 of f()]
+    print(a[0] + b[0])
+}

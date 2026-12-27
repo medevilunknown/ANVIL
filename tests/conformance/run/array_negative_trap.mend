@@ -1,0 +1,6 @@
+fn main() {
+    let a = [true, false]
+    let i = 0
+    print(a[i])
+    print(a[i - 1])
+}

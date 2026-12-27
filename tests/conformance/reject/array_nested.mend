@@ -1,0 +1,5 @@
+fn main() {
+    let a = [[1], [2]]
+    let b: [2 of [2 of i64]] = a
+    let c = [3 of [1]]
+}

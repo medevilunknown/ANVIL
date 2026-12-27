@@ -1,0 +1,13 @@
+// The index and the value come first, then the check.
+fn show(n: i64) -> i64 {
+    print(n)
+    return n
+}
+
+fn main() {
+    let mut a = [2 of 0]
+    a[show(1)] = show(7)
+    print(a[1])
+    a[show(2)] = show(8)
+    print(a[0])
+}

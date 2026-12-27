@@ -3,6 +3,13 @@ import random
 import re
 
 EDGE = [0, 1, 2, 3, 7, -1, -2, 2 ** 31, 2 ** 62, 2 ** 63 - 1, -2 ** 63]
+SCALARS = ['i64', 'i64', 'bool', 'str']
+ARRAYS = ['[1 of i64]', '[2 of i64]', '[3 of i64]', '[3 of i64]', '[2 of bool]', '[200 of bool]', '[2 of str]']
+
+
+def split(ty):
+    length, element = ty[1:-1].split(' of ')
+    return int(length), element
 
 
 class Generator:
@@ -21,6 +28,9 @@ class Generator:
         if depth == 0 or pick.random() < .15:
             if known and pick.random() < .7:
                 return pick.choice(known)
+            if ty[0] == '[':
+                length, element = split(ty)
+                return f'[{length} of {self.expression(element, scope, 0)}]'
             if ty == 'i64':
                 return str(pick.choice(EDGE) if pick.random() < .04 else pick.randint(-20, 20))
             return pick.choice(['true', 'false']) if ty == 'bool' else pick.choice(['"a"', '"é\\n"', '""'])
@@ -30,7 +40,17 @@ class Generator:
         if calls and pick.random() < .2:
             name, params, _ = pick.choice(calls)
             return f'{name}({", ".join(sub(t) for t in params)})'
+        if ty[0] == '[':
+            length, element = split(ty)
+            if length > 9 or pick.random() < .3:
+                return f'[{length} of {sub(element)}]'
+            return f'[{", ".join(sub(element) for _ in range(length))}]'
+        if pick.random() < .15:
+            array = pick.choice([a for a in ARRAYS if split(a)[1] == ty])
+            return f'{sub(array)}[{self.index(split(array)[0], scope, depth - 1)}]'
         if ty == 'i64':
+            if pick.random() < .05:
+                return f'{sub(pick.choice(ARRAYS))}.len'
             if pick.random() < .1:
                 return f'-({sub(ty)})'
             if pick.random() < .2:
@@ -47,10 +67,21 @@ class Generator:
             return f'({sub("i64")} {pick.choice(["<", "<=", ">", ">=", "==", "!="])} {sub("i64")})'
         return sub(ty)
 
+    def index(self, length, scope, depth):
+        """Mostly inside the array. A literal always is, because the checker knows it."""
+        inside = self.random.randrange(length)
+        if self.random.random() < .5:
+            return str(inside)
+        if self.random.random() < .8:
+            return f'{inside} + {self.random.choice(["0", "1 - 1", "[2 of 0][1]"])}'
+        return f'0 + {self.expression("i64", scope, depth)}'
+
     def statements(self, scope, depth, count):
         pick, lines, scope = self.random, [], dict(scope)
         for _ in range(count):
-            kind, ty = pick.randrange(7), pick.choice(['i64', 'i64', 'bool', 'str'])
+            kind, ty = pick.randrange(8), pick.choice(SCALARS)
+            if kind <= 1 and pick.random() < .4:
+                ty = pick.choice(ARRAYS)
             mutable = [n for n, (_, m) in scope.items() if m]
             if kind <= 1:
                 name, mut = self.fresh(), pick.random() < .6
@@ -59,6 +90,10 @@ class Generator:
             elif kind == 2 and mutable:
                 name = pick.choice(mutable)
                 lines.append(f'{name} = {self.expression(scope[name][0], scope, 3)}')
+            elif kind == 7 and any(scope[n][0][0] == '[' for n in mutable):
+                name = pick.choice([n for n in mutable if scope[n][0][0] == '['])
+                length, element = split(scope[name][0])
+                lines.append(f'{name}[{self.index(length, scope, 2)}] = {self.expression(element, scope, 3)}')
             elif kind == 3 and depth:
                 lines.append(f'if {self.expression("bool", scope, 2)} {{')
                 lines += self.statements(scope, depth - 1, 2)
@@ -78,8 +113,8 @@ class Generator:
     def program(self):
         text = []
         for n in range(3):
-            params = [self.random.choice(['i64', 'bool']) for _ in range(self.random.randrange(3))]
-            result = self.random.choice(['i64', 'bool', 'str'])
+            params = [self.random.choice(['i64', 'bool', *ARRAYS[1:5]]) for _ in range(self.random.randrange(3))]
+            result = self.random.choice(['i64', 'bool', 'str', *ARRAYS[1:5]])
             scope = {self.fresh(): (t, False) for t in params}
             signature = ', '.join(f'{name}: {t}' for name, (t, _) in scope.items())
             text.append(f'fn f{n}({signature}) -> {result} {{')
@@ -98,7 +133,8 @@ def mutate(text, seed):
     """Damage a program so the frontends must agree about malformed input."""
     pick = random.Random(seed)
     junk = ['(', ')', '{', '}', '"', '\\', '-', '<', '&', '9' * 19, '08', 'let', 'if', 'else', 'return',
-            'é', '\t', '\n', '//', ',', '\\ud800', '->', 'fn', '=', '!', '\0', '\u00a0', '@', '@deny(io)', '@deny(']
+            'é', '\t', '\n', '//', ',', '\\ud800', '->', 'fn', '=', '!', '\0', '\u00a0', '@', '@deny(io)', '@deny(',
+            '[', ']', '.', '.len', ' of ', '[0]', '[2 of ', '[]', '[0 of 1]']
     for _ in range(pick.randint(1, 3)):
         at, size = pick.randrange(len(text) + 1), pick.choice([0, 0, 1, 5])
         text = text[:at] + pick.choice(junk) + text[at + size:]
@@ -106,6 +142,7 @@ def mutate(text, seed):
 
 
 SWAPS = [('i64', 'bool', 'str', 'unit'), ('true', '1', '"a"'), ('mut ', ''), ('return ', 'print'),
+         ('[2 of i64]', '[3 of i64]', '[2 of bool]', '[2 of [1 of i64]]', 'i64'), ('.len', '.size', '[0]', '[7]', '[-1]'),
          ('+', '-', '*', '<', '>=', '==', '!=', '&&', '||'), ('main', 'f0', 'f1', 'f2', 'f9')]
 
 

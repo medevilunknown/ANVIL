@@ -1,0 +1,3 @@
+fn f() -> [2 of i64] {}
+fn g() -> [2 of i64] { return }
+fn main() {}

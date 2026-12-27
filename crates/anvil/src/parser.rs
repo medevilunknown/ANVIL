@@ -1,6 +1,6 @@
 //! Recursive descent parser, mirroring compiler/parsing.py.
 
-use crate::ast::{Block, Expr, ExprKind, Function, Name, Param, Program, Stmt, StmtKind};
+use crate::ast::{Block, Expr, ExprKind, Function, Name, Param, Program, Stmt, StmtKind, TypeNode};
 use crate::lexer::{tokenize, Kind, Token};
 use crate::source::{Diagnostic, Span};
 
@@ -16,6 +16,9 @@ const LEVELS: [&[&str]; 5] = [
     &["*", "/", "%"],
 ];
 const COMPARISON: usize = 2;
+/// Two arrays of this size already exceed the usual stack.
+const MAX_LENGTH: u32 = 1 << 24;
+const LITERAL_LENGTH: &str = "the length of an array must be an integer literal";
 
 type Parsed<T> = Result<T, Box<Diagnostic>>;
 
@@ -109,14 +112,14 @@ impl Parser {
         while !self.at(")") {
             let param = self.name()?;
             self.expect(":")?;
-            let ty = self.name()?;
-            params.push(Param { span: param.span.to(ty.span), name: param.text, ty });
+            let ty = self.ty()?;
+            params.push(Param { span: param.span.to(ty.span()), name: param.text, ty });
             if !self.accept(",") {
                 break;
             }
         }
         self.expect(")")?;
-        let result = if self.accept("->") { Some(self.name()?) } else { None };
+        let result = if self.accept("->") { Some(self.ty()?) } else { None };
         let body = self.block()?;
         Ok(Function { span: start.to(body.span), deny, name, params, result, body })
     }
@@ -138,6 +141,38 @@ impl Parser {
         Ok(effects)
     }
 
+    fn ty(&mut self) -> Parsed<TypeNode> {
+        let start = self.span();
+        if !self.accept("[") {
+            return Ok(TypeNode::Named(self.name()?));
+        }
+        self.enter()?;
+        let Kind::Int(length) = self.tokens[self.at].kind else { return self.fail(LITERAL_LENGTH) };
+        let length = self.length(length)?;
+        let element = Box::new(self.ty()?);
+        self.leave();
+        let end = self.expect("]")?;
+        Ok(TypeNode::Array { span: start.to(end), length, element })
+    }
+
+    /// The length of an array and the word of. That word is not reserved.
+    fn length(&mut self, value: u64) -> Parsed<u32> {
+        let length = match u32::try_from(value) {
+            Ok(length @ 1..=MAX_LENGTH) => length,
+            _ => return Err(Diagnostic::new("E0306", self.span(), format!("an array has 1 to {MAX_LENGTH} elements"))),
+        };
+        self.at += 1;
+        if !self.is_of(self.at) {
+            return self.fail("expected of");
+        }
+        self.at += 1;
+        Ok(length)
+    }
+
+    fn is_of(&self, at: usize) -> bool {
+        matches!(&self.tokens[at].kind, Kind::Name(name) if name == "of")
+    }
+
     fn block(&mut self) -> Parsed<Block> {
         self.enter()?;
         let start = self.expect("{")?;
@@ -155,7 +190,7 @@ impl Parser {
         if self.accept("let") {
             let mutable = self.accept("mut");
             let name = self.name()?;
-            let ty = if self.accept(":") { Some(self.name()?) } else { None };
+            let ty = if self.accept(":") { Some(self.ty()?) } else { None };
             self.expect("=")?;
             let value = self.expression()?;
             let span = start.to(value.span);
@@ -188,8 +223,14 @@ impl Parser {
                 let (call, _) = self.call(name)?;
                 return Ok(Stmt { span: call.span, kind: StmtKind::Call(call) });
             }
+            if self.at("[") {
+                let (index, _, _) = self.subscript()?;
+                self.expect("=")?;
+                let value = self.expression()?;
+                return Ok(Stmt { span: start.to(value.span), kind: StmtKind::AssignItem { name, index, value } });
+            }
             if !self.accept("=") {
-                return self.fail("expected = or ( after identifier");
+                return self.fail("expected =, [ or ( after identifier");
             }
             let value = self.expression()?;
             return Ok(Stmt { span: start.to(value.span), kind: StmtKind::Assign { name, value } });
@@ -257,7 +298,7 @@ impl Parser {
         let start = self.span();
         let op = match self.tokens[self.at].kind {
             Kind::Fixed(op @ ("-" | "!")) => op,
-            _ => return self.primary(),
+            _ => return self.postfix(),
         };
         self.at += 1;
         if op == "-" {
@@ -275,6 +316,37 @@ impl Parser {
         }
         let span = start.to(operand.span);
         Ok((Expr { span, kind: ExprKind::Unary { op, operand: Box::new(operand) } }, depth + 1))
+    }
+
+    fn postfix(&mut self) -> Parsed<(Expr, usize)> {
+        let (mut node, mut depth) = self.primary()?;
+        loop {
+            let base = node.span;
+            if self.at("[") {
+                let (index, index_depth, end) = self.subscript()?;
+                let kind = ExprKind::Index { base: Box::new(node), index: Box::new(index) };
+                node = Expr { span: base.to(end), kind };
+                depth = depth.max(index_depth) + 1;
+            } else if self.accept(".") {
+                let Some(name) = self.accept_name() else { return self.fail("expected the name of a field") };
+                node = Expr { span: base.to(name.span), kind: ExprKind::Field { base: Box::new(node), name } };
+                depth += 1;
+            } else {
+                return Ok((node, depth));
+            }
+            if depth > MAX_DEPTH {
+                return self.too_deep(node.span);
+            }
+        }
+    }
+
+    /// An index in brackets, its depth and the closing bracket.
+    fn subscript(&mut self) -> Parsed<(Expr, usize, Span)> {
+        self.enter()?;
+        self.expect("[")?;
+        let (index, depth) = self.binary(0)?;
+        self.leave();
+        Ok((index, depth, self.expect("]")?))
     }
 
     fn primary(&mut self) -> Parsed<(Expr, usize)> {
@@ -304,10 +376,47 @@ impl Parser {
                 self.expect(")")?;
                 return Ok(result);
             }
+            Kind::Fixed("[") => return self.array(),
             _ => return self.fail("expected an expression"),
         };
         self.at += 1;
         Ok((Expr { span, kind }, 1))
+    }
+
+    fn array(&mut self) -> Parsed<(Expr, usize)> {
+        self.enter()?;
+        let start = self.expect("[")?;
+        if self.at("]") {
+            return self.fail("an array needs at least one element");
+        }
+        let (kind, depth) = match self.tokens[self.at].kind {
+            Kind::Int(length) if self.is_of(self.at + 1) => {
+                let length = self.length(length)?;
+                let (value, depth) = self.binary(0)?;
+                (ExprKind::Fill { length, value: Box::new(value) }, depth)
+            }
+            _ => {
+                let (mut items, mut depth) = (Vec::new(), 0);
+                while !self.at("]") {
+                    let (item, item_depth) = self.binary(0)?;
+                    if self.is_of(self.at) {
+                        return Err(Diagnostic::new("E0100", item.span, LITERAL_LENGTH));
+                    }
+                    items.push(item);
+                    depth = depth.max(item_depth);
+                    if !self.accept(",") {
+                        break;
+                    }
+                }
+                (ExprKind::Array(items), depth)
+            }
+        };
+        let end = self.expect("]")?;
+        self.leave();
+        if depth >= MAX_DEPTH {
+            return self.too_deep(start);
+        }
+        Ok((Expr { span: start.to(end), kind }, depth + 1))
     }
 
     fn call(&mut self, name: Name) -> Parsed<(Expr, usize)> {

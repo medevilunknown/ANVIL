@@ -1,0 +1,8 @@
+// One mistake, one error.
+fn main() {
+    let mut a = [b, b]
+    print(a[0] + a.len)
+    a[9] = true
+    let c: [2 of int] = a
+    print(c[7])
+}

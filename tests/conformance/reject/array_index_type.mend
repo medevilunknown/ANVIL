@@ -1,0 +1,7 @@
+fn main() {
+    let mut a = [1, 2]
+    print(a[true])
+    a["a"] = 1
+    a[0] = false
+    print(!a[0])
+}

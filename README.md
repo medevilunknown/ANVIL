@@ -47,7 +47,37 @@ fn is_prime(n: i64) -> bool {
 }
 ```
 
-Mend has functions, recursion, `let` and `let mut`, `if`, `while`, `return`, and the types `i64`, `bool` and `str`. Integer overflow, division by zero and recursion that is too deep stop the program with a message. The [specification](https://github.com/medevilunknown/Mend/blob/main/docs/SPEC.md) has the rules. There are no arrays, structures, modules or heap allocation yet.
+Mend has functions, recursion, `let` and `let mut`, `if`, `while`, `return`, the types `i64`, `bool` and `str`, and arrays of them. Integer overflow, division by zero, an index outside an array and recursion that is too deep stop the program with a message. The [specification](https://github.com/medevilunknown/Mend/blob/main/docs/SPEC.md) has the rules. There are no structures, modules or heap allocation yet.
+
+## Arrays
+
+```rust
+fn largest(values: [4 of i64]) -> i64 {
+    let mut best = values[0]
+    let mut i = 1
+    while i < values.len {
+        if values[i] > best {
+            best = values[i]
+        }
+        i = i + 1
+    }
+    return best
+}
+
+fn main() {
+    let mut speeds = [12, 48, 31, 7]
+    speeds[3] = 95
+    print(largest(speeds))
+}
+```
+
+This prints `95`. The length is part of the type, and `[50 of false]` makes 50 copies of one value. Every index is checked. One that is known to be wrong is an error before the program runs, and any other stops the program with its position:
+
+```text
+trap: index out of range at 5:12
+```
+
+`let b = a` gives `b` its own elements. Passing an array to a function copies nothing, and no program can tell, because a function cannot change what it is given.
 
 ## Promises the compiler checks
 
@@ -104,7 +134,7 @@ total.mend:2:7: note: declare it with let mut to allow assignment
     |       ^^^^^
 ```
 
-A rejected program exits with status 1. A program stopped by overflow or division by zero exits with status 101. `--json` prints errors for editors and other tools.
+A rejected program exits with status 1. A program stopped while it runs, for example by overflow or a wrong index, exits with status 101. `--json` prints errors for editors and other tools.
 
 ## The Rust version
 
