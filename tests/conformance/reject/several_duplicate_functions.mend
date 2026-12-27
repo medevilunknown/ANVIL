@@ -1,0 +1,14 @@
+// A call may mean either function, so only its arguments are checked on their own.
+fn f() -> i64 {
+    return 1
+}
+
+fn f(a: bool) -> bool {
+    return 2
+}
+
+fn main() {
+    print(f() + 1)
+    print(!f(true))
+    print(f(-true, 2))
+}

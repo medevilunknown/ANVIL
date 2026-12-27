@@ -1,6 +1,6 @@
 //! For tests and benchmarks. Print one JSON line per source file: its syntax tree, with --check its
 //! types and resolved names, with --ir its IR, with --c its C11,
-//! or its first diagnostic.
+//! or its errors.
 
 use std::io::Write;
 use std::process::ExitCode;

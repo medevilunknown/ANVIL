@@ -109,10 +109,10 @@ SWAPS = [('i64', 'bool', 'str', 'unit'), ('true', '1', '"a"'), ('mut ', ''), ('r
          ('+', '-', '*', '<', '>=', '==', '!=', '&&', '||'), ('main', 'f0', 'f1', 'f2', 'f9')]
 
 
-def mistype(text, seed):
+def mistype(text, seed, most=2):
     """Replace a few tokens with others that usually still parse, so the checkers must agree."""
     pick = random.Random(seed)
-    for _ in range(pick.randint(1, 2)):
+    for _ in range(pick.randint(1, most)):
         names = sorted(set(re.findall(r'\bv\d+\b', text))) + ['v0', '7', 'true']
         group = pick.choice([*SWAPS, names, names])
         found = [m for word in group if word for m in re.finditer(re.escape(word), text)]

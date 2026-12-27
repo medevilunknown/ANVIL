@@ -1,0 +1,14 @@
+// The value of a missing name fits everywhere, and the name is reported once per function.
+fn f() -> bool {
+    return total
+}
+
+fn main() {
+    let a = total + 1
+    let b = total
+    print(b && a > 0)
+    print(!b)
+    print(-b)
+    b = 2
+    total = total
+}

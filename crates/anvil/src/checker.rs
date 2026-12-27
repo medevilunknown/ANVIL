@@ -1,8 +1,8 @@
 //! Name resolution, type checking, mutability and return paths, mirroring
-//! compiler/checker.py. The order of checks is part of the contract, because
-//! only the first error is reported.
+//! compiler/checker.py. Checking continues after an error. Which errors are
+//! reported, and which are left out as consequences, must match exactly.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::ast::{Block, Expr, ExprKind, Function, Name, Program, Stmt, StmtKind};
 use crate::source::{Diagnostic, Span};
@@ -34,13 +34,6 @@ impl Type {
     pub(crate) fn named(name: &str) -> Type {
         Type::parse(name).expect("the checker accepts only known types")
     }
-
-    fn resolve(name: &Name) -> Checked<Type> {
-        Type::parse(&name.text).ok_or_else(|| {
-            let message = format!("unknown type {}, expected i64, bool or str", name.text);
-            Diagnostic::new("E0205", name.span, message)
-        })
-    }
 }
 
 /// What later stages need to know about an accepted program. Spans work as
@@ -54,240 +47,342 @@ pub struct Facts {
     pub uses: HashMap<Span, Span>,
 }
 
-type Checked<T> = Result<T, Box<Diagnostic>>;
+/// A type, or None if it is unknown because something was already reported.
+/// Nothing more is said about such a value.
+type Known = Option<Type>;
 
-fn fail<T>(code: &'static str, span: Span, message: impl Into<String>) -> Checked<T> {
-    Err(Diagnostic::new(code, span, message))
-}
-
-fn mismatch<T>(span: Span, expected: Type, found: Type) -> Checked<T> {
-    fail("E0300", span, format!("expected {}, found {}", expected.name(), found.name()))
-}
-
-/// Check a parsed program and stop at the first error.
-pub fn check(program: &Program) -> Checked<Facts> {
-    let mut functions: HashMap<&str, &Function> = HashMap::new();
-    for function in &program.functions {
+/// Check a parsed program. On failure, returns every error by position.
+pub fn check(program: &Program) -> Result<Facts, Vec<Diagnostic>> {
+    let mut report = Report::default();
+    let mut first: HashMap<&str, usize> = HashMap::new();
+    let mut names = HashMap::new();
+    for (at, function) in program.functions.iter().enumerate() {
         let name = &function.name;
-        if let Some(earlier) = functions.insert(&name.text, function) {
-            return Err(Diagnostic::new("E0203", name.span, format!("duplicate function {}", name.text))
-                .note(earlier.name.span, "first defined here"));
+        let earlier = *first.entry(&name.text).or_insert(at);
+        names.insert(name.text.as_str(), (earlier == at).then_some(at));
+        if earlier != at {
+            report.add(
+                Diagnostic::new("E0203", name.span, format!("duplicate function {}", name.text))
+                    .note(program.functions[earlier].name.span, "first defined here"),
+            );
         }
     }
-    let Some(main) = functions.get("main") else {
-        let end = program.span.end;
-        return fail("E0204", Span::new(end, end), "expected a function named main");
-    };
-    if !main.params.is_empty() || main.result.is_some() {
-        return fail("E0204", main.name.span, "main takes no parameters and returns nothing");
+    match first.get("main").map(|&at| &program.functions[at]) {
+        None => {
+            let end = program.span.end;
+            report.fail("E0204", Span::new(end, end), "expected a function named main");
+        }
+        Some(main) if !main.params.is_empty() || main.result.is_some() => {
+            report.fail("E0204", main.name.span, "main takes no parameters and returns nothing");
+        }
+        Some(_) => {}
     }
     // Signatures first, so calls may refer to functions defined later.
-    let mut signatures = HashMap::new();
-    for function in &program.functions {
-        let params = function.params.iter().map(|p| Type::resolve(&p.ty)).collect::<Checked<Vec<_>>>()?;
-        let result = function.result.as_ref().map_or(Ok(Type::Unit), Type::resolve)?;
-        let name = &function.name;
-        signatures.insert(name.text.as_str(), Signature { name, params, result });
+    let functions: Vec<Signature> = program
+        .functions
+        .iter()
+        .map(|function| Signature {
+            name: &function.name,
+            params: function.params.iter().map(|p| report.annotation(&p.ty)).collect(),
+            result: function.result.as_ref().map_or(Some(Type::Unit), |ty| report.annotation(ty)),
+        })
+        .collect();
+    let mut checker = Checker {
+        signature: None,
+        functions: &functions,
+        names,
+        scopes: Vec::new(),
+        facts: Facts::default(),
+        report,
+        no_function: HashSet::new(),
+        no_binding: HashSet::new(),
+        value_returned: false,
+    };
+    for (function, signature) in program.functions.iter().zip(&functions) {
+        checker.function(function, signature);
     }
-    let mut facts = Facts::default();
-    for function in &program.functions {
-        let signature = &signatures[function.name.text.as_str()];
-        Checker { signatures: &signatures, signature, scopes: Vec::new(), facts: &mut facts }
-            .function(function)?;
+    let Checker { facts, report: Report(mut errors), .. } = checker;
+    if errors.is_empty() {
+        return Ok(facts);
     }
-    Ok(facts)
+    // Stable, so errors at one place stay in the order they were found.
+    errors.sort_by_key(|error| error.span.start);
+    Err(errors)
+}
+
+#[derive(Default)]
+struct Report(Vec<Diagnostic>);
+
+impl Report {
+    // Taking the box keeps large values out of the frames of recursive callers.
+    #[allow(clippy::boxed_local)]
+    fn add(&mut self, error: Box<Diagnostic>) {
+        self.0.push(*error);
+    }
+
+    fn fail(&mut self, code: &'static str, span: Span, message: impl Into<String>) {
+        self.add(Diagnostic::new(code, span, message));
+    }
+
+    /// The type an annotation names, reporting it if there is none.
+    fn annotation(&mut self, name: &Name) -> Known {
+        let ty = Type::parse(&name.text);
+        if ty.is_none() {
+            let message = format!("unknown type {}, expected i64, bool or str", name.text);
+            self.fail("E0205", name.span, message);
+        }
+        ty
+    }
 }
 
 struct Signature<'a> {
     name: &'a Name,
-    params: Vec<Type>,
-    result: Type,
+    params: Vec<Known>,
+    result: Known,
 }
 
 #[derive(Clone, Copy)]
 struct Binding {
-    ty: Type,
+    ty: Known,
     mutable: bool,
     span: Span,
 }
 
-/// Checks one function body.
 struct Checker<'a, 'f> {
-    signatures: &'f HashMap<&'a str, Signature<'a>>,
-    signature: &'f Signature<'a>,
+    functions: &'f [Signature<'a>],
+    /// Where each function is. None for a duplicate name, because a call may mean either.
+    names: HashMap<&'a str, Option<usize>>,
+    /// The function being checked.
+    signature: Option<&'f Signature<'a>>,
     scopes: Vec<HashMap<&'a str, Binding>>,
-    facts: &'f mut Facts,
+    facts: Facts,
+    report: Report,
+    /// Unknown functions, reported once in the program.
+    no_function: HashSet<&'a str>,
+    /// Unknown bindings, reported once in a function.
+    no_binding: HashSet<&'a str>,
+    value_returned: bool,
 }
 
-impl<'a> Checker<'a, '_> {
-    fn function(&mut self, function: &'a Function) -> Checked<()> {
-        self.scopes.push(HashMap::new());
-        for (param, &ty) in function.params.iter().zip(&self.signature.params) {
-            self.declare(&param.name, Binding { ty, mutable: false, span: param.name_span() })?;
+impl<'a, 'f> Checker<'a, 'f> {
+    fn function(&mut self, function: &'a Function, signature: &'f Signature<'a>) {
+        self.signature = Some(signature);
+        self.scopes = vec![HashMap::new()];
+        self.no_binding.clear();
+        self.value_returned = false;
+        for (param, &ty) in function.params.iter().zip(&signature.params) {
+            self.declare(&param.name, Binding { ty, mutable: false, span: param.name_span() });
         }
-        let result = self.signature.result;
-        if !self.block(&function.body)? && result != Type::Unit {
+        let returned = self.block(&function.body);
+        if let (false, Some(result @ (Type::I64 | Type::Bool | Type::Str))) = (returned, signature.result) {
             let Name { text, span } = &function.name;
-            return fail("E0303", *span, format!("{text} can finish without returning {}", result.name()));
+            self.report.fail("E0303", *span, format!("{text} can finish without returning {}", result.name()));
         }
-        Ok(())
     }
 
-    fn lookup(&self, name: &str) -> Option<Binding> {
-        self.scopes.iter().rev().find_map(|scope| scope.get(name).copied())
+    fn lookup(&mut self, name: &str) -> Option<&mut Binding> {
+        self.scopes.iter_mut().rev().find_map(|scope| scope.get_mut(name))
     }
 
-    fn declare(&mut self, name: &'a str, binding: Binding) -> Checked<()> {
-        if let Some(earlier) = self.lookup(name) {
-            return Err(Diagnostic::new("E0201", binding.span, format!("duplicate binding {name}"))
-                .note(earlier.span, "first bound here"));
+    fn declare(&mut self, name: &'a str, mut binding: Binding) {
+        if let Some(&mut earlier) = self.lookup(name) {
+            self.report.add(
+                Diagnostic::new("E0201", binding.span, format!("duplicate binding {name}"))
+                    .note(earlier.span, "first bound here"),
+            );
+            // Later uses may mean either one, so complain about neither.
+            binding = Binding {
+                ty: binding.ty.filter(|_| binding.ty == earlier.ty),
+                mutable: binding.mutable || earlier.mutable,
+                span: earlier.span,
+            };
         }
         self.scopes.last_mut().expect("a function has a scope").insert(name, binding);
-        Ok(())
     }
 
-    fn resolve(&mut self, name: &str, span: Span) -> Checked<Binding> {
-        let Some(binding) = self.lookup(name) else {
-            return fail("E0200", span, format!("unknown binding {name}"));
-        };
-        self.facts.uses.insert(span, binding.span);
-        Ok(binding)
+    fn resolve(&mut self, name: &'a str, span: Span) -> Option<Binding> {
+        let binding = self.lookup(name).copied();
+        if let Some(binding) = binding {
+            self.facts.uses.insert(span, binding.span);
+        } else if self.no_binding.insert(name) {
+            self.report.fail("E0200", span, format!("unknown binding {name}"));
+        }
+        binding
     }
 
-    /// Check an expression against a known type.
-    fn require(&mut self, node: &Expr, expected: Type) -> Checked<()> {
-        let found = self.expression(node)?;
-        if found == expected { Ok(()) } else { mismatch(node.span, expected, found) }
+    /// Check an expression against the type its place needs, if that is known.
+    fn require(&mut self, node: &'a Expr, expected: Known) -> Known {
+        self.require_unless(node, expected, None)
+    }
+
+    /// A value of type `also` is wrong too, but was reported with its neighbour.
+    fn require_unless(&mut self, node: &'a Expr, expected: Known, also: Known) -> Known {
+        let found = self.expression(node);
+        if let (Some(ty), Some(wanted)) = (found, expected) {
+            if ty != wanted && found != also {
+                self.report.fail("E0300", node.span, format!("expected {}, found {}", wanted.name(), ty.name()));
+            }
+        }
+        found
     }
 
     /// Check an expression that has to produce something.
-    fn value(&mut self, node: &Expr) -> Checked<Type> {
-        match self.expression(node)? {
-            Type::Unit => fail("E0300", node.span, "expected a value, found unit"),
-            ty => Ok(ty),
+    fn value(&mut self, node: &'a Expr) -> Known {
+        let ty = self.expression(node);
+        if ty == Some(Type::Unit) {
+            self.report.fail("E0300", node.span, "expected a value, found unit");
+            return None;
         }
+        ty
     }
 
     /// Return whether every path through the block returns.
-    fn block(&mut self, block: &'a Block) -> Checked<bool> {
+    fn block(&mut self, block: &'a Block) -> bool {
         self.scopes.push(HashMap::new());
-        let mut returned = false;
+        let (mut returned, mut reported) = (false, false);
         for statement in &block.statements {
-            if returned {
-                return fail("E0304", statement.span, "unreachable statement");
+            if returned && !reported {
+                reported = true;
+                self.report.fail("E0304", statement.span, "unreachable statement");
             }
-            returned = self.statement(statement)?;
+            returned |= self.statement(statement);
         }
         self.scopes.pop();
-        Ok(returned)
+        returned
     }
 
-    fn statement(&mut self, node: &'a Stmt) -> Checked<bool> {
+    fn statement(&mut self, node: &'a Stmt) -> bool {
         match &node.kind {
             StmtKind::Let { name, mutable, ty, value } => {
                 let ty = match ty {
                     Some(annotation) => {
-                        let ty = Type::resolve(annotation)?;
-                        self.require(value, ty)?;
+                        let ty = self.report.annotation(annotation);
+                        self.require(value, ty);
                         ty
                     }
-                    None => self.value(value)?,
+                    None => self.value(value),
                 };
-                self.declare(&name.text, Binding { ty, mutable: *mutable, span: name.span })?;
+                self.declare(&name.text, Binding { ty, mutable: *mutable, span: name.span });
             }
-            StmtKind::Assign { name: Name { text, span }, value } => {
-                let binding = self.resolve(text, *span)?;
-                if !binding.mutable {
-                    let message = format!("cannot assign to immutable binding {text}");
-                    return Err(Diagnostic::new("E0302", *span, message)
-                        .note(binding.span, "declare it with let mut to allow assignment"));
-                }
-                self.require(value, binding.ty)?;
+            StmtKind::Assign { name, value } => {
+                let ty = self.assigned(name);
+                self.require(value, ty);
             }
             StmtKind::Print(value) => {
-                self.value(value)?;
+                self.value(value);
             }
             StmtKind::Call(call) => {
-                self.expression(call)?;
+                self.expression(call);
             }
             StmtKind::If { condition, then, otherwise } => {
-                self.require(condition, Type::Bool)?;
-                let then = self.block(then)?;
-                return Ok(match otherwise {
-                    Some(otherwise) => self.block(otherwise)? && then,
-                    None => false,
-                });
+                self.require(condition, Some(Type::Bool));
+                let then = self.block(then);
+                return otherwise.as_ref().is_some_and(|otherwise| self.block(otherwise)) && then;
             }
             StmtKind::While { condition, body } => {
-                self.require(condition, Type::Bool)?;
-                self.block(body)?;
+                self.require(condition, Some(Type::Bool));
+                self.block(body);
             }
             StmtKind::Return(value) => {
-                match (value, self.signature.result) {
-                    (None, Type::Unit) => {}
-                    (None, result) => {
-                        return fail("E0300", node.span, format!("expected a {} return value", result.name()));
-                    }
-                    (Some(value), Type::Unit) => {
-                        let message = format!("{} does not return a value", self.signature.name.text);
-                        return fail("E0300", value.span, message);
-                    }
-                    (Some(value), result) => self.require(value, result)?,
-                }
-                return Ok(true);
+                self.returned(node.span, value.as_ref());
+                return true;
             }
         }
-        Ok(false)
+        false
     }
 
-    fn expression(&mut self, node: &Expr) -> Checked<Type> {
+    /// The type a binding takes, after checking that it can be assigned.
+    fn assigned(&mut self, Name { text, span }: &'a Name) -> Known {
+        let binding = self.resolve(text, *span)?;
+        if !binding.mutable {
+            self.report.add(
+                Diagnostic::new("E0302", *span, format!("cannot assign to immutable binding {text}"))
+                    .note(binding.span, "declare it with let mut to allow assignment"),
+            );
+            // One missing mut is one error.
+            self.lookup(text)?.mutable = true;
+        }
+        binding.ty
+    }
+
+    fn returned(&mut self, span: Span, value: Option<&'a Expr>) {
+        let signature = self.signature.expect("statements are inside a function");
+        match (value, signature.result) {
+            (None, Some(Type::Unit) | None) => {}
+            (None, Some(result)) => {
+                self.report.fail("E0300", span, format!("expected a {} return value", result.name()));
+            }
+            (Some(value), Some(Type::Unit)) => {
+                if !self.value_returned {
+                    self.value_returned = true;
+                    let message = format!("{} does not return a value", signature.name.text);
+                    self.report.fail("E0300", value.span, message);
+                }
+                self.expression(value);
+            }
+            (Some(value), result) => {
+                self.require(value, result);
+            }
+        }
+    }
+
+    fn expression(&mut self, node: &'a Expr) -> Known {
         let ty = self.infer(node)?;
         self.facts.types.insert(node.span, ty);
-        Ok(ty)
+        Some(ty)
     }
 
-    fn infer(&mut self, node: &Expr) -> Checked<Type> {
-        Ok(match &node.kind {
+    fn infer(&mut self, node: &'a Expr) -> Known {
+        Some(match &node.kind {
             ExprKind::Int(_) => Type::I64,
             ExprKind::Bool(_) => Type::Bool,
             ExprKind::Str(_) => Type::Str,
-            ExprKind::Name(name) => self.resolve(name, node.span)?.ty,
+            ExprKind::Name(name) => self.resolve(name, node.span)?.ty?,
             ExprKind::Unary { op, operand } => {
                 let ty = if *op == "-" { Type::I64 } else { Type::Bool };
-                self.require(operand, ty)?;
+                self.require(operand, Some(ty));
                 ty
             }
             ExprKind::Binary { op: op @ ("==" | "!="), left, right } => {
-                let ty = self.expression(left)?;
-                if !matches!(ty, Type::I64 | Type::Bool) {
-                    return fail("E0300", left.span, format!("{op} compares i64 or bool, found {}", ty.name()));
+                let mut ty = self.expression(left);
+                if let Some(found @ (Type::Str | Type::Unit)) = ty {
+                    let message = format!("{op} compares i64 or bool, found {}", found.name());
+                    self.report.fail("E0300", left.span, message);
+                    ty = None;
                 }
-                self.require(right, ty)?;
+                self.require(right, ty);
                 Type::Bool
             }
             ExprKind::Binary { op, left, right } => {
                 let operand = if matches!(*op, "&&" | "||") { Type::Bool } else { Type::I64 };
-                self.require(left, operand)?;
-                self.require(right, operand)?;
+                let found = self.require(left, Some(operand));
+                self.require_unless(right, Some(operand), found);
                 if matches!(*op, "+" | "-" | "*" | "/" | "%") { Type::I64 } else { Type::Bool }
             }
             ExprKind::Call { name, args } => self.call(name, args)?,
         })
     }
 
-    fn call(&mut self, name: &Name, args: &[Expr]) -> Checked<Type> {
-        let signatures = self.signatures;
-        let Some(callee) = signatures.get(name.text.as_str()) else {
-            return fail("E0202", name.span, format!("unknown function {}", name.text));
-        };
-        let (wanted, found) = (callee.params.len(), args.len());
-        if wanted != found {
-            let message = format!("{} takes {wanted} arguments, found {found}", name.text);
-            return Err(Diagnostic::new("E0301", name.span, message).note(callee.name.span, "defined here"));
+    fn call(&mut self, name: &'a Name, args: &'a [Expr]) -> Known {
+        let functions = self.functions;
+        let named = self.names.get(name.text.as_str()).copied();
+        let callee = named.flatten().map(|at| &functions[at]);
+        let mut params: &[Known] = &[];
+        match callee {
+            None => {
+                if named.is_none() && self.no_function.insert(&name.text) {
+                    self.report.fail("E0202", name.span, format!("unknown function {}", name.text));
+                }
+            }
+            Some(callee) if callee.params.len() != args.len() => {
+                let message = format!("{} takes {} arguments, found {}", name.text, callee.params.len(), args.len());
+                self.report.add(Diagnostic::new("E0301", name.span, message).note(callee.name.span, "defined here"));
+            }
+            Some(callee) => params = &callee.params,
         }
-        for (arg, &ty) in args.iter().zip(&callee.params) {
-            self.require(arg, ty)?;
+        for (at, arg) in args.iter().enumerate() {
+            self.require(arg, params.get(at).copied().flatten());
         }
-        Ok(callee.result)
+        callee?.result
     }
 }

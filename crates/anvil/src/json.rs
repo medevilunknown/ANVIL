@@ -1,5 +1,5 @@
 //! JSON output for the anvil-ast/0, anvil-types/0, anvil-ir/0, anvil-c/0 and
-//! anvil-diagnostic/0 schemas.
+//! anvil-diagnostic/1 schemas.
 
 use std::fmt::Write;
 
@@ -13,17 +13,15 @@ pub fn program(program: &Program) -> String {
     node("Program", program.span, &[("schema", quote("anvil-ast/0")), ("functions", functions)])
 }
 
-pub fn diagnostic(file: &str, text: &str, error: &Diagnostic) -> String {
+pub fn diagnostics(file: &str, text: &str, errors: &[Diagnostic]) -> String {
     let lines = Lines::new(text);
-    let mut fields = vec![
-        ("schema", quote("anvil-diagnostic/0")),
-        ("severity", quote("error")),
-        ("code", quote(error.code)),
-        ("file", quote(file)),
-    ];
-    fields.extend(place(&lines, error.span, &error.message));
-    fields.push(("notes", list(&error.notes, |(at, note)| object(&place(&lines, *at, note)))));
-    object(&fields)
+    let errors = list(errors, |error| {
+        let mut fields = vec![("severity", quote("error")), ("code", quote(error.code))];
+        fields.extend(place(&lines, error.span, &error.message));
+        fields.push(("notes", list(&error.notes, |(at, note)| object(&place(&lines, *at, note)))));
+        object(&fields)
+    });
+    object(&[("schema", quote("anvil-diagnostic/1")), ("file", quote(file)), ("errors", errors)])
 }
 
 fn place(lines: &Lines, at: Span, message: &str) -> [(&'static str, String); 4] {

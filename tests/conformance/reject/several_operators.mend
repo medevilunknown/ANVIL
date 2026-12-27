@@ -1,0 +1,8 @@
+fn main() {
+    print(-true + !1)
+    print("a" == "b")
+    print("a" == 1 + true)
+    print(1 == true)
+    print("a" + "b")
+    print("a" + true)
+}

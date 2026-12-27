@@ -1,0 +1,17 @@
+// Statements after a return get one error per block, and are still checked.
+fn f() {
+    return 1
+    print(-true)
+    return 2 + true
+}
+
+fn g(a: bool) -> i64 {
+    if a {
+        return
+    }
+    while a {
+        return true
+    }
+}
+
+fn main() {}

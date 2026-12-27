@@ -47,7 +47,7 @@ fn is_prime(n: i64) -> bool {
 }
 ```
 
-Mend has functions, recursion, `let` and `let mut`, `if`, `while`, `return`, and the types `i64`, `bool` and `str`. Integer overflow and division by zero stop the program. The [specification](https://github.com/medevilunknown/Mend/blob/main/docs/SPEC.md) has the rules. There are no arrays, structures, modules, heap allocation or resource checks yet.
+Mend has functions, recursion, `let` and `let mut`, `if`, `while`, `return`, and the types `i64`, `bool` and `str`. Integer overflow, division by zero and recursion that is too deep stop the program with a message. The [specification](https://github.com/medevilunknown/Mend/blob/main/docs/SPEC.md) has the rules. There are no arrays, structures, modules, heap allocation or resource checks yet.
 
 ## Look inside
 
@@ -57,7 +57,7 @@ Run any of these as `python3 compiler/anvil.py COMMAND examples/primes.mend`.
 
 | Command | Result |
 | --- | --- |
-| `check` | Report the first error. Does not run anything or need a C compiler |
+| `check` | Report errors. Does not run anything or need a C compiler |
 | `interpret` | Run with the reference interpreter |
 | `emit-ast` | Print the syntax tree as JSON |
 | `emit-ir` | Print the typed IR with source positions and effects. Add `--json` for tools |

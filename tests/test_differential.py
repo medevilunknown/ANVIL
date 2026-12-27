@@ -46,7 +46,7 @@ def python_syntax(path):
 
 
 def python_check(path):
-    """The first diagnostic, or the type of every expression and the binding behind every use."""
+    """The errors, or the type of every expression and the binding behind every use."""
     source = types = uses = None
 
     def visit(node):
@@ -134,11 +134,11 @@ class RustParity(unittest.TestCase):
             extra[f'valid{seed}'] = text.encode()
             extra[f'damaged{seed}'] = generate.mutate(text, seed).encode()
         results = self.compare(extra, python_syntax)
-        self.assertEqual({r['schema'] for r in results}, {'anvil-ast/0', 'anvil-diagnostic/0'})
+        self.assertEqual({r['schema'] for r in results}, {'anvil-ast/0', 'anvil-diagnostic/1'})
 
     def test_same_types_names_and_semantic_errors(self):
         extra = {
-            # Several errors at once, so the order of the checks matters.
+            # Which errors are reported, which are consequences, and their order.
             'order1': b'fn f(a: x) {} fn f() {}',
             'order2': b'fn f(a: x, a: y) -> z {} fn main(q: w) {}',
             'order3': b'fn main() { let a: x = b }',
@@ -154,16 +154,20 @@ class RustParity(unittest.TestCase):
         }
         for seed in range(1500):
             text = generate.program(seed)
-            extra[f'mistyped{seed}'] = generate.mistype(text, seed).encode()
+            extra[f'mistyped{seed}'] = generate.mistype(text, seed, 2 + seed % 12).encode()
         for seed in range(200):
             extra[f'valid{seed}'] = generate.program(seed).encode()
         results = self.compare(extra, python_check, '--check')
-        codes = {r.get('code') for r in results}
+
+        def codes(rejected):
+            return {error['code'] for r in rejected for error in r.get('errors', ())}
+
         semantic = {'E0200', 'E0201', 'E0202', 'E0203', 'E0204', 'E0205',
                     'E0300', 'E0301', 'E0302', 'E0303', 'E0304'}
-        self.assertLessEqual(semantic, codes)
-        generated = [r.get('code') for r in results[-1700:-200]]
-        self.assertGreater(len(semantic & set(generated)), 7, 'mistype reaches too few errors')
+        self.assertLessEqual(semantic, codes(results))
+        generated = results[-1700:-200]
+        self.assertGreater(len(semantic & codes(generated)), 7, 'mistype reaches too few errors')
+        self.assertGreater(sum(len(r.get('errors', ())) > 3 for r in generated), 200, 'too few errors at once')
 
     def test_same_ir(self):
         def main(body):

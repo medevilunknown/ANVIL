@@ -1,0 +1,10 @@
+// With the wrong number of arguments, nobody knows which one is missing.
+fn f(a: i64, b: bool) -> i64 {
+    return a
+}
+
+fn main() {
+    print(f(true))
+    print(f(true, 1) && true)
+    print(f(1, 2, x, !3))
+}
