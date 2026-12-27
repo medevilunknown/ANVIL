@@ -16,7 +16,7 @@ from compiler.source import Diagnostic, Source
 from tests import generate
 from tests.test_conformance import CORPUS, frontend, interpret, native
 
-CRATE = Path(__file__).resolve().parent.parent / 'crates/anvil-syntax'
+CRATE = Path(__file__).resolve().parent.parent / 'crates/anvil'
 
 
 class Differential(unittest.TestCase):
@@ -101,7 +101,7 @@ class RustParity(unittest.TestCase):
             for name, data in extra.items():
                 paths.append(Path(tmp) / f'{name}.mend')
                 paths[-1].write_bytes(data)
-            done = subprocess.run([str(CRATE / 'target/release/anvil-syntax'), *flags, *map(str, paths)],
+            done = subprocess.run([str(CRATE / 'target/release/anvil-dump'), *flags, *map(str, paths)],
                                   stdout=subprocess.PIPE, check=False)
             self.assertIn(done.returncode, (0, 1))
             lines = done.stdout.decode().splitlines()

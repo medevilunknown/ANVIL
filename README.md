@@ -82,7 +82,14 @@ A rejected program exits with status 1. A program stopped by overflow or divisio
 
 ## The Rust version
 
-[crates/anvil-syntax](crates/anvil-syntax) is a second implementation of every stage from source to C. Tests require it to give the same trees, types, IR and errors as the Python version, and the same C byte for byte. It has no command line driver yet, so it cannot build programs by itself, and you do not need Rust to use Anvil.
+[crates/anvil](crates/anvil) is a second implementation of the compiler, with no dependencies. It checks, builds and runs programs:
+
+```sh
+cargo build --release --manifest-path crates/anvil/Cargo.toml
+./crates/anvil/target/release/anvil run examples/primes.mend
+```
+
+It takes the same commands as the Python version, except `interpret`. Tests require it to give the same trees, types, IR and errors as the Python version, and the same C byte for byte. You do not need Rust to use Anvil: the Python version stays the reference, and Mend includes a copy of it.
 
 Time from source to C, including process start, on an Apple M2:
 
@@ -97,7 +104,7 @@ The system's C compiler then takes longer than either, about 500 ms for the larg
 
 ```sh
 python3 -m unittest discover -s tests
-cd crates/anvil-syntax && cargo test && cargo clippy -- -D warnings
+cd crates/anvil && cargo test && cargo clippy -- -D warnings
 ```
 
 The tests that compare the two versions are skipped if `cargo` is not installed. In VS Code, **Run Build Task** runs `main.mend`, and **Run Task** offers **Anvil: check current file** and **Anvil: test**.

@@ -2,8 +2,8 @@
 //!
 //! This is the start of the production frontend. It must accept, reject and
 //! describe exactly the same programs as the Python bootstrap, and
-//! tests/test_differential.py compares the two. The driver and the
-//! interpreter still live only in the bootstrap.
+//! tests/test_differential.py compares the two. The interpreter lives only
+//! in the bootstrap, as an independent reference.
 
 pub mod ast;
 pub mod checker;
@@ -30,10 +30,6 @@ pub enum Stage {
 
 /// Run source bytes up to a stage and describe the result, or the first
 /// diagnostic, as JSON. The flag reports whether the program was accepted.
-///
-/// # Panics
-///
-/// If lowering produces invalid IR, which is a bug in this crate.
 pub fn describe(file: &str, data: &[u8], stage: Stage) -> (bool, String) {
     let text = match source::decode(data) {
         Ok(text) => text,
@@ -52,7 +48,11 @@ pub fn describe(file: &str, data: &[u8], stage: Stage) -> (bool, String) {
 }
 
 /// Check and lower a program.
-fn module(file: &str, program: &ast::Program) -> Result<ir::Module, Box<source::Diagnostic>> {
+///
+/// # Panics
+///
+/// If lowering produces invalid IR, which is a bug in this crate.
+pub fn module(file: &str, program: &ast::Program) -> Result<ir::Module, Box<source::Diagnostic>> {
     let module = lowering::lower(program, &checker::check(program)?);
     if let Err(bug) = ir::validate(&module) {
         panic!("invalid IR for {file}, please report this: {bug}");

@@ -59,6 +59,29 @@ impl<'a> Lines<'a> {
     }
 }
 
+/// Show a diagnostic and its notes with excerpts of the source.
+pub fn render(file: &str, text: &str, error: &Diagnostic) -> String {
+    let lines = Lines::new(text);
+    let mut parts = vec![quote(file, &lines, error.span, &format!("error[{}]: {}", error.code, error.message))];
+    parts.extend(error.notes.iter().map(|(span, note)| quote(file, &lines, *span, &format!("note: {note}"))));
+    parts.join("\n")
+}
+
+fn quote(file: &str, lines: &Lines, span: Span, message: &str) -> String {
+    let (line, column) = lines.position(span.start);
+    let begin = lines.starts[line - 1];
+    let shown = lines.text[begin..].split('\n').next().unwrap_or("").trim_end_matches('\r');
+    let end = begin + shown.len();
+    // At least one caret, and none past the end of the line.
+    let width = lines.text.get(span.start..span.end.min(end)).map_or(0, |marked| marked.chars().count()).max(1);
+    // Reuse tabs so the caret lines up in a terminal.
+    let before = &lines.text[begin..span.start.min(end)];
+    let pad: String = before.chars().map(|c| if c == '\t' { '\t' } else { ' ' }).collect();
+    let gutter = format!("{line:>3} | ");
+    let margin = " ".repeat(gutter.len() - 2);
+    format!("{file}:{line}:{column}: {message}\n{gutter}{shown}\n{margin}| {pad}{}", "^".repeat(width))
+}
+
 /// Decode source bytes. On failure the valid prefix is returned for positions.
 pub fn decode(data: &[u8]) -> Result<&str, (&str, Box<Diagnostic>)> {
     std::str::from_utf8(data).map_err(|error| {

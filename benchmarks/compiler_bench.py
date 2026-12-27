@@ -103,7 +103,7 @@ def main():
     args = cli.parse_args()
     if args.out and args.out.exists():
         cli.error(f'{args.out} exists, choose a new name')
-    rust = ROOT / 'crates/anvil-syntax/target/release/anvil-syntax'
+    rust = ROOT / 'crates/anvil/target/release/anvil-dump'
     if shutil.which('cargo'):
         subprocess.run(['cargo', 'build', '--release', '--quiet', '--offline'],
                        cwd=rust.parents[2], check=True)
