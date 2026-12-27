@@ -155,7 +155,13 @@ fn native(args: &Args, module: &Module, text: &str) -> Result<u8, Failure> {
     let folder = Temporary::new().map_err(|error| failed("temporary folder", error))?;
     let program = folder.path.join("program");
     let cc = args.cc.to_string_lossy();
-    let status = compile(&args.cc, &emit_c::emit(module, text), &program).map_err(|error| failed(&cc, error))?;
+    let status = compile(&args.cc, &emit_c::emit(module, text), &program).map_err(|error| match error.kind() {
+        io::ErrorKind::NotFound => Failure::Other(format!(
+            "cannot find the C compiler {cc}. Install one (macOS: xcode-select --install, \
+             Debian or Ubuntu: sudo apt install gcc) or choose one with --cc"
+        )),
+        _ => failed(&cc, error),
+    })?;
     if !status.success() {
         return Err(Failure::Other(format!("{cc} failed: {status}")));
     }
