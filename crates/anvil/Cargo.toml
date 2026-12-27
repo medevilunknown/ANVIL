@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.74"
 description = "The Rust version of the compiler for Mend, kept equivalent to the Anvil bootstrap"
+license = "Apache-2.0 WITH LLVM-exception"
 publish = false
 
 [lints.rust]

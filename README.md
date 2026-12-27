@@ -115,6 +115,8 @@ Start with the [architecture](docs/architecture.md), then [next steps](docs/NEXT
 
 Known problems and open work are in the [issues](https://github.com/medevilunknown/ANVIL/issues). To start small, look for [good first issue](https://github.com/medevilunknown/ANVIL/labels/good%20first%20issue) or [help wanted](https://github.com/medevilunknown/ANVIL/labels/help%20wanted). If Anvil gives you a wrong result or a confusing error, [report it](https://github.com/medevilunknown/ANVIL/issues/new?template=bug.md) with the smallest program that shows it. Questions about the language itself belong in [Mend](https://github.com/medevilunknown/Mend/issues).
 
-No license has been chosen yet, so there is no general permission to reuse the code. [That decision is open](https://github.com/medevilunknown/Mend/issues/3).
+## License
+
+[Apache License 2.0](LICENSE) with the [LLVM exception](EXCEPTION.txt). You can use, change and share the code, also commercially, if you keep the license and notices. Programs you compile are yours: the exception covers the small runtime that Anvil puts into them. Unless you say otherwise, contributions you send in are under the same terms.
 
 <sub>The compiler began in Mend at [aeeb45f](https://github.com/medevilunknown/Mend/commit/aeeb45f306d1fa6c0cb8e764667b70b8c40b6977ea1104872d1adb4c42241224) and is developed here. [Build notes](https://mend-build-notes.rohitkumargond129.chatgpt.site)</sub>
