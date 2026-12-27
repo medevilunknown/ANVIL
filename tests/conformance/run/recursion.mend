@@ -1,0 +1,17 @@
+fn even(n: i64) -> bool {
+    if n == 0 { return true }
+    return odd(n - 1)
+}
+fn odd(n: i64) -> bool {
+    if n == 0 { return false }
+    return even(n - 1)
+}
+fn fib(n: i64) -> i64 {
+    if n < 2 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+fn main() {
+    print(even(10))
+    print(odd(10))
+    print(fib(15))
+}

@@ -1,0 +1,10 @@
+// Type names are ordinary identifiers outside type positions.
+fn print_it(str: i64) { print(str) }
+fn main() {
+    let i64 = 3
+    let bool = i64
+    print_it(bool)
+    let int64_t = 4
+    let main = int64_t
+    print(main)
+}

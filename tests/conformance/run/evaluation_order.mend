@@ -1,0 +1,7 @@
+fn show(n: i64) -> i64 { print(n) return n }
+fn three(a: i64, b: i64, c: i64) -> i64 { return a * 100 + b * 10 + c }
+fn main() {
+    print(show(1) - show(2) * show(3))
+    print(three(show(4), show(5), show(6)))
+    show(7)
+}

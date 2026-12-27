@@ -1,14 +1,52 @@
-# Compiler boundaries
+# Architecture
 
-1. The driver reads a UTF-8 .mend file. The parser preserves source offsets for diagnostics and checks declarations before any native command.
-2. The current intermediate representation is a tuple of byte strings in print order. Binding resolution is complete by this point. No variable storage is needed at runtime.
-3. The emitter produces C11 using numeric byte escapes and explicit lengths. This preserves embedded zero bytes and prevents source strings from becoming C syntax.
-4. Build and run pass C to the host compiler through standard input. Run uses a temporary executable. Build retains the binary under build/.
+```text
+source.py     bytes → text, line index, spans, diagnostics
+lexer.py      text → tokens with spans
+parsing.py    tokens → syntax tree (syntax.py)
+checker.py    names, types, mutability, return paths; annotates the tree
+   ├─ interpreter.py   reference execution of the checked tree
+lowering.py   checked tree → typed IR (ir.py)
+ir.validate   structural and type checks on every module before use
+emit_c.py     IR → C11
+anvil.py      command line driver; the host C compiler builds the executable
+```
 
-## Next experiment
+All files are in [compiler](../compiler). The language they implement is specified in the
+[Mend specification](https://github.com/medevilunknown/Mend/blob/main/docs/SPEC.md).
 
-Preserve the source range of each print in a typed instruction. Produce a dump showing which instruction causes I/O. Keep output identical across the old and new representations. Test syntax errors and empty bodies before adding another instruction.
+## Boundaries
 
-## Longer term
+1. **Spans.** Every token, tree node and IR instruction has a half-open source range. Positions shown to people are one-based lines and columns counted in Unicode scalar values. JSON uses UTF-8 byte offsets.
+2. **Tree.** The parser limits nesting and expression depth to 128, so later recursive passes are bounded. The checker stops at the first error.
+3. **IR.** A function is a control flow graph. A *slot* holds a named binding and may be stored repeatedly. A *register* is assigned once. Operands are evaluated left to right. `&&` and `||` become branches.
+4. **Validation.** `ir.validate` checks operand types, call signatures, branch targets, and that a register is defined on every path that uses it. A failure is a compiler bug, not a source error.
+5. **Effects.** Each IR instruction lists its own effects: `io` for print, `trap` for checked arithmetic. A call does not yet summarize its callee. No contract is enforced.
+6. **C backend.** Strings are emitted as fixed-width octal escapes, so source text cannot become C syntax. Signed overflow and division are checked before the operation, so the generated arithmetic avoids C undefined behaviour. Loops are emitted with `goto`, because C11 lets a compiler assume some `while` loops terminate.
+7. **Driver.** `check`, `interpret` and the `emit` actions never start a C compiler. `run` uses a temporary executable. Generated programs are compiled at `-O2`.
 
-Measure the C route before adding a direct LLVM backend. Compare correctness, compilation time, binary size and peak memory. Keep backend-specific details outside the language grammar. Unknown foreign effects must stay visible. Language adapters require a documented ABI and lifetime policy. No resource safety or device support is claimed by this bootstrap.
+## Interfaces for tools
+
+| Command | Schema |
+| --- | --- |
+| `emit-ast FILE` | `anvil-ast/0` |
+| `emit-ir FILE --json` | `anvil-ir/0` |
+| any action with `--json`, on stderr | `anvil-diagnostic/0` |
+
+Version 0 schemas can change without notice.
+
+## Rust frontend
+
+[crates/anvil-syntax](../crates/anvil-syntax) reimplements the lexer and parser. It is not a second compiler: it has no checker or backend, and `tests/test_differential.py` requires byte-identical spans, equal trees and equal diagnostics on the corpus, damaged programs and depth limits. Any grammar change lands in both, in one commit. The Python version stays authoritative until the Rust pipeline can replace it.
+
+## How correctness is tested
+
+- `tests/conformance/run`: programs with expected output and traps, executed by the interpreter and by native code at `-O0`, `-O2` and `-O2` with the portable arithmetic fallback.
+- `tests/conformance/reject`: programs with the expected diagnostic code and position.
+- `tests/generate.py`: seeded random programs comparing the interpreter with native code. Set `ANVIL_FUZZ=150` for a longer run.
+
+The interpreter shares the lexer, parser and checker with the native path, so differential tests cannot find mistakes in those. The corpus covers them.
+
+## Known gaps
+
+Call depth is not bounded in native code: unlimited recursion overflows the stack and the operating system ends the process. The interpreter reports a limit of 1000 calls instead.

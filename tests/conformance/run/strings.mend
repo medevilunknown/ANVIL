@@ -1,0 +1,15 @@
+fn pick(first: bool, a: str, b: str) -> str {
+    if first { return a }
+    return b
+}
+fn main() {
+    let s = "// not a comment"
+    print(s) // a comment
+    print("100% \"quoted\" \\ \/ \u0041\ud83d\ude00")
+    print("हाय\u0000!")
+    print("")
+    print(pick(false, "a", "tab\there"))
+    let mut t = "one"
+    t = "two"
+    print(t)
+}

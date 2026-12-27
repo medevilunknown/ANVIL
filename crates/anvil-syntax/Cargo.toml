@@ -1,0 +1,10 @@
+[package]
+name = "anvil-syntax"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.74"
+description = "Rust lexer and parser for Mend, kept equivalent to the Anvil bootstrap"
+publish = false
+
+[lints.rust]
+unsafe_code = "forbid"
