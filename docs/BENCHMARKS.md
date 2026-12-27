@@ -26,6 +26,20 @@ A whole process that parses the file and prints its tree as JSON:
 | 2,502 | 81.9 | 11.1 |
 | 10,002 | 176.4 | 39.7 |
 
+### Checking a file
+
+Recorded later the same day, after the checker was ported to Rust. Whole processes, median of five runs in milliseconds. [Raw data](../benchmarks/results/2026-12-27-m2-checker.json).
+
+| Lines | Python `check` | Rust `--check` |
+| ---: | ---: | ---: |
+| 252 | 48.8 | 2.7 |
+| 2,502 | 67.7 | 4.4 |
+| 10,002 | 136.5 | 9.9 |
+
+Both parse and check the file. The Rust process also prints every type and use as JSON, which the Python one does not.
+
+### Reading the numbers
+
 What this supports: on this input, the C compiler takes longer than all of Anvil's stages together, and lexing is over half of the bootstrap's parse time. The Rust process is faster in part because it avoids starting Python.
 
 Limits: one laptop that was not isolated, repetitive generated source, no linking time, and no memory measurement. The previous bootstrap accepted too little of the language for a comparison.

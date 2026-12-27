@@ -5,6 +5,7 @@ Updated 2026-12-27. The compiler is an experimental bootstrap. No version has be
 | Area | State |
 | --- | --- |
 | Lexer, parser, syntax tree, spans | Implemented in Python. Rust version tested for equivalence |
+| Names, types, mutability, return paths | Implemented in Python. Rust version tested for equivalence, not yet used to build programs |
 | `i64`, `bool`, `str` values | Implemented. Strings are constants, with no operations besides passing and printing |
 | `let`, `let mut`, assignment, block scope | Implemented |
 | Functions, recursion, `if`, `while`, `return` | Implemented |

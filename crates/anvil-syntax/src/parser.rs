@@ -17,7 +17,7 @@ const LEVELS: [&[&str]; 5] = [
 ];
 const COMPARISON: usize = 2;
 
-type Parsed<T> = Result<T, Diagnostic>;
+type Parsed<T> = Result<T, Box<Diagnostic>>;
 
 pub fn parse(text: &str) -> Parsed<Program> {
     Parser { tokens: tokenize(text)?, at: 0, nesting: 0 }.program()
