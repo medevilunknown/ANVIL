@@ -2,6 +2,8 @@
 
 This repository owns compiler development. Mend owns the language project and public experiments. Preserve the .mend extension and the check, emit-c, build and run commands.
 
-Read README.md and docs/architecture.md first. From the repository root run python3 -m unittest discover -s tests -v and python3 compiler/anvil.py run examples/greeting.mend. Include a failing input and an executable example with each language change. Keep check and emit-c independent of native tools. Treat input as data and avoid shell evaluation.
+Read docs/NEXT-STEPS.md, docs/STATUS.md and docs/architecture.md first. From the repository root run python3 -m unittest discover -s tests -v. With cargo installed also run cargo test and cargo clippy in crates/anvil-syntax.
 
-Suggested next task: add source ranges to the intermediate representation and test the I/O attribution described in docs/architecture.md. Distinguish measurements from inferred effects. Keep the existing C path available for comparison.
+Each language change needs a program in tests/conformance/run or reject, the same change in the Rust parser when syntax is affected, and an update to docs/SPEC.md in Mend. Keep check, interpret and the emit actions independent of native tools. Treat input as data and avoid shell evaluation. The bootstrap supports Python 3.9 and uses only the standard library.
+
+Distinguish measurements from inferred effects. Do not overwrite files in benchmarks/results.

@@ -1,0 +1,12 @@
+fn yes(label: str) -> bool {
+    print(label)
+    return true
+}
+fn main() {
+    print(false && yes("never"))
+    print(true || yes("never"))
+    print(true && yes("and"))
+    print(false || yes("or"))
+    let x = 0
+    print(x != 0 && 10 / x > 1)
+}

@@ -1,0 +1,15 @@
+# Decisions
+
+**001 · Split the bootstrap into modules, keep it in Python.** The single-file version had no place for a tree or IR. It still uses only the standard library, so Mend's pinned copy works offline.
+
+**002 · Integer overflow traps.** Wrapping hides bugs and C leaves signed overflow undefined. Every build traps, so behaviour does not depend on build mode. Rust, for comparison, [panics in debug builds](https://doc.rust-lang.org/reference/expressions/operator-expr.html) and lets flags control the check. The cost is measured in [Mend's benchmark](https://github.com/medevilunknown/Mend/tree/main/bench).
+
+**003 · Slots plus single-assignment registers.** Full SSA needs phi nodes or block arguments, and no pass here would use them yet. The C compiler already promotes slots to registers. Revisit when Anvil gains its own optimizations.
+
+**004 · Interpret the tree, not the IR.** An IR interpreter would repeat any lowering mistake. Interpreting the checked tree lets differential tests cover lowering and C emission.
+
+**005 · No semicolons, and a statement starts with a keyword or a name.** An expression can therefore continue across a line break without ambiguity. A bare `1 + 2` is rejected.
+
+**006 · No shadowing.** The first bootstrap rejected duplicate names in `main`. Nested scopes follow the same rule. Sibling blocks can reuse a name.
+
+**007 · One parser at a time.** The Rust frontend covers only what is tested for equality with Python. See [architecture](architecture.md#rust-frontend).

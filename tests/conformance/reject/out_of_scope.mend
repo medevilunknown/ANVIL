@@ -1,0 +1,1 @@
+fn main() { if true { let a = 1 } print(a) }

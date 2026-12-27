@@ -1,0 +1,341 @@
+//! Recursive descent parser, mirroring compiler/parsing.py.
+
+use crate::ast::{Block, Expr, ExprKind, Function, Name, Param, Program, Stmt, StmtKind};
+use crate::lexer::{tokenize, Kind, Token};
+use crate::source::{Diagnostic, Span};
+
+/// Bounds recursion here and in every later pass over the tree.
+pub const MAX_DEPTH: usize = 128;
+
+/// Weakest first. Comparisons do not chain.
+const LEVELS: [&[&str]; 5] = [
+    &["||"],
+    &["&&"],
+    &["==", "!=", "<", "<=", ">", ">="],
+    &["+", "-"],
+    &["*", "/", "%"],
+];
+const COMPARISON: usize = 2;
+
+type Parsed<T> = Result<T, Diagnostic>;
+
+pub fn parse(text: &str) -> Parsed<Program> {
+    Parser { tokens: tokenize(text)?, at: 0, nesting: 0 }.program()
+}
+
+struct Parser {
+    tokens: Vec<Token>,
+    at: usize,
+    nesting: usize,
+}
+
+impl Parser {
+    fn span(&self) -> Span {
+        self.tokens[self.at].span
+    }
+
+    fn fail<T>(&self, message: impl Into<String>) -> Parsed<T> {
+        Err(Diagnostic::new("E0100", self.span(), message))
+    }
+
+    fn too_deep<T>(&self, span: Span) -> Parsed<T> {
+        Err(Diagnostic::new("E0101", span, format!("nesting exceeds {MAX_DEPTH} levels")))
+    }
+
+    fn at(&self, fixed: &str) -> bool {
+        matches!(self.tokens[self.at].kind, Kind::Fixed(found) if found == fixed)
+    }
+
+    fn at_end(&self) -> bool {
+        self.tokens[self.at].kind == Kind::End
+    }
+
+    fn accept(&mut self, fixed: &str) -> bool {
+        let found = self.at(fixed);
+        self.at += usize::from(found);
+        found
+    }
+
+    fn expect(&mut self, fixed: &str) -> Parsed<Span> {
+        let span = self.span();
+        if self.accept(fixed) {
+            Ok(span)
+        } else {
+            self.fail(format!("expected {fixed}"))
+        }
+    }
+
+    fn accept_name(&mut self) -> Option<Name> {
+        let Token { kind: Kind::Name(text), span } = &self.tokens[self.at] else { return None };
+        let name = Name { text: text.clone(), span: *span };
+        self.at += 1;
+        Some(name)
+    }
+
+    fn name(&mut self) -> Parsed<Name> {
+        match self.accept_name() {
+            Some(name) => Ok(name),
+            None => self.fail("expected identifier"),
+        }
+    }
+
+    fn enter(&mut self) -> Parsed<()> {
+        self.nesting += 1;
+        if self.nesting > MAX_DEPTH {
+            return self.too_deep(self.span());
+        }
+        Ok(())
+    }
+
+    fn leave(&mut self) {
+        self.nesting -= 1;
+    }
+
+    fn program(&mut self) -> Parsed<Program> {
+        let mut functions = Vec::new();
+        while !self.at_end() {
+            functions.push(self.function()?);
+        }
+        Ok(Program { span: Span::new(0, self.span().end), functions })
+    }
+
+    fn function(&mut self) -> Parsed<Function> {
+        let start = self.expect("fn")?;
+        let name = self.name()?;
+        self.expect("(")?;
+        let mut params = Vec::new();
+        while !self.at(")") {
+            let param = self.name()?;
+            self.expect(":")?;
+            let ty = self.name()?;
+            params.push(Param { span: param.span.to(ty.span), name: param.text, ty });
+            if !self.accept(",") {
+                break;
+            }
+        }
+        self.expect(")")?;
+        let result = if self.accept("->") { Some(self.name()?) } else { None };
+        let body = self.block()?;
+        Ok(Function { span: start.to(body.span), name, params, result, body })
+    }
+
+    fn block(&mut self) -> Parsed<Block> {
+        self.enter()?;
+        let start = self.expect("{")?;
+        let mut statements = Vec::new();
+        while !self.at("}") && !self.at_end() {
+            statements.push(self.statement()?);
+        }
+        let end = self.expect("}")?;
+        self.leave();
+        Ok(Block { span: start.to(end), statements })
+    }
+
+    fn statement(&mut self) -> Parsed<Stmt> {
+        let start = self.span();
+        if self.accept("let") {
+            let mutable = self.accept("mut");
+            let name = self.name()?;
+            let ty = if self.accept(":") { Some(self.name()?) } else { None };
+            self.expect("=")?;
+            let value = self.expression()?;
+            let span = start.to(value.span);
+            return Ok(Stmt { span, kind: StmtKind::Let { name, mutable, ty, value } });
+        }
+        if self.accept("print") {
+            self.expect("(")?;
+            let value = self.expression()?;
+            let end = self.expect(")")?;
+            return Ok(Stmt { span: start.to(end), kind: StmtKind::Print(value) });
+        }
+        if self.at("if") {
+            return self.conditional();
+        }
+        if self.accept("while") {
+            let condition = self.expression()?;
+            let body = self.block()?;
+            let span = start.to(body.span);
+            return Ok(Stmt { span, kind: StmtKind::While { condition, body } });
+        }
+        if self.accept("return") {
+            if self.at("}") {
+                return Ok(Stmt { span: start, kind: StmtKind::Return(None) });
+            }
+            let value = self.expression()?;
+            return Ok(Stmt { span: start.to(value.span), kind: StmtKind::Return(Some(value)) });
+        }
+        if let Some(name) = self.accept_name() {
+            if self.at("(") {
+                let (call, _) = self.call(name)?;
+                return Ok(Stmt { span: call.span, kind: StmtKind::Call(call) });
+            }
+            if !self.accept("=") {
+                return self.fail("expected = or ( after identifier");
+            }
+            let value = self.expression()?;
+            return Ok(Stmt { span: start.to(value.span), kind: StmtKind::Assign { name, value } });
+        }
+        self.fail("expected a statement or }")
+    }
+
+    fn conditional(&mut self) -> Parsed<Stmt> {
+        let start = self.expect("if")?;
+        let condition = self.expression()?;
+        let then = self.block()?;
+        let otherwise = if !self.accept("else") {
+            None
+        } else if self.at("if") {
+            self.enter()?;
+            let nested = self.conditional()?;
+            self.leave();
+            Some(Block { span: nested.span, statements: vec![nested] })
+        } else {
+            Some(self.block()?)
+        };
+        let span = start.to(otherwise.as_ref().map_or(then.span, |block| block.span));
+        Ok(Stmt { span, kind: StmtKind::If { condition, then, otherwise } })
+    }
+
+    // Expression methods return the node and its tree depth. Operator chains build
+    // deep trees without recursion, so nesting alone does not bound later passes.
+    fn expression(&mut self) -> Parsed<Expr> {
+        Ok(self.binary(0)?.0)
+    }
+
+    fn operator(&mut self, level: usize) -> Option<&'static str> {
+        match self.tokens[self.at].kind {
+            Kind::Fixed(op) if LEVELS[level].contains(&op) => Some(op),
+            _ => None,
+        }
+    }
+
+    fn binary(&mut self, level: usize) -> Parsed<(Expr, usize)> {
+        if level == LEVELS.len() {
+            return self.unary();
+        }
+        let (mut left, mut depth) = self.binary(level + 1)?;
+        while let Some(op) = self.operator(level) {
+            self.at += 1;
+            let (right, right_depth) = self.binary(level + 1)?;
+            let span = left.span.to(right.span);
+            let kind = ExprKind::Binary { op, left: Box::new(left), right: Box::new(right) };
+            left = Expr { span, kind };
+            depth = depth.max(right_depth) + 1;
+            if depth > MAX_DEPTH {
+                return self.too_deep(span);
+            }
+            if level == COMPARISON {
+                if self.operator(level).is_some() {
+                    return self.fail("comparisons cannot be chained, use && or parentheses");
+                }
+                break;
+            }
+        }
+        Ok((left, depth))
+    }
+
+    fn unary(&mut self) -> Parsed<(Expr, usize)> {
+        let start = self.span();
+        let op = match self.tokens[self.at].kind {
+            Kind::Fixed(op @ ("-" | "!")) => op,
+            _ => return self.primary(),
+        };
+        self.at += 1;
+        if op == "-" {
+            if let Token { kind: Kind::Int(value), span } = self.tokens[self.at] {
+                self.at += 1;
+                let kind = ExprKind::Int(0i64.wrapping_sub_unsigned(value));
+                return Ok((Expr { span: start.to(span), kind }, 1));
+            }
+        }
+        self.enter()?;
+        let (operand, depth) = self.unary()?;
+        self.leave();
+        if depth >= MAX_DEPTH {
+            return self.too_deep(start);
+        }
+        let span = start.to(operand.span);
+        Ok((Expr { span, kind: ExprKind::Unary { op, operand: Box::new(operand) } }, depth + 1))
+    }
+
+    fn primary(&mut self) -> Parsed<(Expr, usize)> {
+        let span = self.span();
+        if let Some(name) = self.accept_name() {
+            if self.at("(") {
+                return self.call(name);
+            }
+            return Ok((Expr { span, kind: ExprKind::Name(name.text) }, 1));
+        }
+        let kind = match &self.tokens[self.at].kind {
+            Kind::Int(value) => match i64::try_from(*value) {
+                Ok(value) => ExprKind::Int(value),
+                Err(_) => {
+                    let message = "integer literal does not fit in i64";
+                    return Err(Diagnostic::new("E0003", span, message));
+                }
+            },
+            Kind::Str(value) => ExprKind::Str(value.clone()),
+            Kind::Fixed("true") => ExprKind::Bool(true),
+            Kind::Fixed("false") => ExprKind::Bool(false),
+            Kind::Fixed("(") => {
+                self.at += 1;
+                self.enter()?;
+                let result = self.binary(0)?;
+                self.leave();
+                self.expect(")")?;
+                return Ok(result);
+            }
+            _ => return self.fail("expected an expression"),
+        };
+        self.at += 1;
+        Ok((Expr { span, kind }, 1))
+    }
+
+    fn call(&mut self, name: Name) -> Parsed<(Expr, usize)> {
+        self.enter()?;
+        self.expect("(")?;
+        let (mut args, mut depth) = (Vec::new(), 0);
+        while !self.at(")") {
+            let (value, value_depth) = self.binary(0)?;
+            args.push(value);
+            depth = depth.max(value_depth);
+            if !self.accept(",") {
+                break;
+            }
+        }
+        let end = self.expect(")")?;
+        self.leave();
+        if depth >= MAX_DEPTH {
+            return self.too_deep(name.span);
+        }
+        let span = name.span.to(end);
+        Ok((Expr { span, kind: ExprKind::Call { name, args } }, depth + 1))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn precedence_and_spans() {
+        let text = "fn main() { print(1 + 2 * 3) }";
+        let program = parse(text).unwrap();
+        let StmtKind::Print(value) = &program.functions[0].body.statements[0].kind else { panic!() };
+        assert_eq!(&text[value.span.start..value.span.end], "1 + 2 * 3");
+        let ExprKind::Binary { op: "+", right, .. } = &value.kind else { panic!() };
+        assert!(matches!(right.kind, ExprKind::Binary { op: "*", .. }));
+    }
+
+    #[test]
+    fn minimum_integer_needs_its_sign() {
+        assert!(parse("fn main() { print(-9223372036854775808) }").is_ok());
+        assert_eq!(parse("fn main() { print(9223372036854775808) }").unwrap_err().code, "E0003");
+    }
+
+    #[test]
+    fn deep_input_is_rejected() {
+        let text = format!("fn main() {{ print({}1{}) }}", "(".repeat(100_000), ")".repeat(100_000));
+        assert_eq!(parse(&text).unwrap_err().code, "E0101");
+    }
+}
