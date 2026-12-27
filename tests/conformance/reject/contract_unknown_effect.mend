@@ -1,0 +1,4 @@
+// Contracts are not checked while there are other errors.
+@deny(alloc, io, io) fn main() {
+    print(1 +true)
+}

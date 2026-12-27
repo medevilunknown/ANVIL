@@ -1,0 +1,14 @@
+@deny(io)
+fn update(n: i64) {
+    step(n)
+}
+
+fn step(n: i64) {
+    if false {
+        print(n)
+    }
+}
+
+fn main() {
+    update(1)
+}

@@ -7,7 +7,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from compiler import checker, emit_c, interpreter, ir, lowering, parsing
+from compiler import anvil, checker, emit_c, interpreter, lowering, parsing
 from compiler.source import Diagnostic, Source
 
 CORPUS = Path(__file__).parent / 'conformance'
@@ -35,8 +35,7 @@ def interpret(program):
 
 
 def native(program, flags=()):
-    module = lowering.lower(program)
-    ir.validate(module)
+    module = anvil.to_module(program)
     with tempfile.TemporaryDirectory() as tmp:
         exe = Path(tmp) / 'program'
         subprocess.run([CC, *STRICT, *flags, '-x', 'c', '-', '-o', str(exe)],
@@ -77,7 +76,7 @@ class Conformance(unittest.TestCase):
             expected = path.with_suffix('.expect').read_text().splitlines()
             with self.subTest(path.name):
                 with self.assertRaises(Diagnostic) as caught:
-                    frontend(load(path))
+                    anvil.to_module(frontend(load(path)))
                 found = ['%s %d:%d' % (e.code, *e.position) for e in caught.exception.errors]
                 self.assertEqual(found, expected, caught.exception.render())
 

@@ -1,0 +1,7 @@
+@deny(io, arithmetic, recursion)
+fn all(n: i64) {
+    print(-n)
+    all(n)
+}
+
+fn main() {}

@@ -1,14 +1,15 @@
 """Effects through calls: the claims, the paths behind them, and that no run contradicts a claim."""
 import json
 import random
+import re
 import shutil
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
-from compiler import effects, interpreter, lowering
-from compiler.source import Source
+from compiler import anvil, effects, interpreter, lowering
+from compiler.source import Diagnostic, Source
 from tests import generate, test_differential
 from tests.test_conformance import frontend, load
 from tests.test_differential import corpus, python_ir
@@ -23,6 +24,17 @@ def summary(text):
 
 def claims(found):
     return {name: set(paths) for name, paths in found.items()}
+
+
+def deny(text, seed):
+    """Put random contracts on the functions. Returns the text and what each function denies."""
+    rng, denied = random.Random(seed), {}
+
+    def contract(match):
+        denied[match[1]] = rng.sample(sorted(ALL), rng.randint(1, 3)) if rng.random() < 0.2 else []
+        return f'@deny({", ".join(denied[match[1]])}) {match[0]}' if denied[match[1]] else match[0]
+
+    return re.sub(r'fn (\w+)', contract, text), denied
 
 
 def shape(path):
@@ -134,6 +146,42 @@ class Effects(unittest.TestCase):
                 self.assertEqual(found.pop('main'), expected['f0'])
                 self.assertEqual(found, expected, text)
 
+    def test_contracts_reject_exactly_the_programs_that_break_them(self):
+        rejected = 0
+        for seed in range(400):
+            text, denied = deny(call_graph(seed)[0], seed)
+            program = frontend(Source('test.mend', text.encode()))
+            claimed = claims(effects.summarize(lowering.lower(program)))
+            broken = {(name, effect) for name in denied for effect in denied[name] if effect in claimed[name]}
+            reported = set()
+            with self.subTest(seed=seed):
+                try:
+                    anvil.to_module(program)
+                except Diagnostic as error:
+                    reported = {tuple(e.message.split(' but ')[0].split(' denies ')) for e in error.errors}
+                self.assertEqual(bool(reported), bool(broken), text)
+                self.assertLessEqual(reported, broken, text)
+                # What is left out is a consequence: the path to it goes through a reported function.
+                for name, effect in broken - reported:
+                    path = effects.summarize(lowering.lower(program))[name][effect]
+                    self.assertTrue(any(effect in denied[s.function] for s in effects.path(path.next)), text)
+            rejected += bool(broken)
+        self.assertTrue(100 < rejected < 300, 'most programs give the same answer')
+
+    def test_a_broken_contract_shows_the_way_to_the_cause(self):
+        text = """@deny(io, recursion, arithmetic)
+fn update(n: i64) { step(n) }
+fn step(n: i64) { print(n + 1) update(n) }
+fn main() {}
+"""
+        with self.assertRaises(Diagnostic) as caught:
+            anvil.to_module(frontend(Source('test.mend', text.encode())))
+        self.assertEqual([(e.message, [note for _, note in e.notes]) for e in caught.exception.errors], [
+            ('update denies io but can reach it', ['update calls step', 'step prints']),
+            ('update denies recursion but can reach it', ['update calls step, which leads back to update']),
+            ('update denies arithmetic but can reach it', ['update calls step', 'step uses +, which may trap'])])
+        self.assertEqual(caught.exception.notes[1][0], (text.index('print'), text.index(' update(n) }')))
+
     def test_long_call_chains(self):
         n = 5000
         chain = ''.join(f'fn f{i}() {{ f{i + 1}() }} ' for i in range(n))
@@ -160,10 +208,12 @@ class RustEffects(test_differential.RustParity):
     test_same_ir = test_same_c = None
 
     def test_same_effects(self):
-        extra = {f'graph{seed}': call_graph(seed)[0].encode() for seed in range(400)}
+        extra = {f'graph{seed}': deny(call_graph(seed)[0], seed)[0].encode() for seed in range(400)}
+        extra.update({f'free{seed}': call_graph(seed)[0].encode() for seed in range(200)})
         extra.update({f'valid{seed}': generate.program(seed).encode() for seed in range(200)})
         results = self.compare(extra, lambda path: python_ir(path, effects.to_json), '--effects')
-        self.assertEqual({r['schema'] for r in results[-600:]}, {'anvil-effects/0'})
+        self.assertEqual({r['schema'] for r in results[-400:]}, {'anvil-effects/0'})
+        self.assertEqual({r['schema'] for r in results[-800:-400]}, {'anvil-effects/0', 'anvil-diagnostic/1'})
 
     def test_command(self):
         text = '''fn show(n: i64) {
@@ -196,6 +246,13 @@ main
                     self.assertEqual(main['effects'][0], {'effect': 'io', 'path': [
                         {'function': 'main', 'op': 'call', 'callee': 'show', 'span': [call, call + 11]},
                         {'function': 'show', 'op': 'print', 'callee': None, 'span': [shown, shown + 8]}]})
+                    # Checking and interpreting enforce contracts too.
+                    bad = Path(tmp) / 'bad.mend'
+                    bad.write_text('@deny(io) fn main() { print(1) }')
+                    for action in ('check', 'run', 'effects') + (() if command == [ANVIL] else ('interpret',)):
+                        done = subprocess.run([*command, action, str(bad)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                        self.assertEqual((done.returncode, done.stdout), (1, b''), action)
+                        self.assertIn(b'main denies io but can reach it', done.stderr)
             path.write_text('fn main() {}')
             done = subprocess.run([ANVIL, 'effects', str(path)], stdout=subprocess.PIPE, check=True)
             self.assertEqual(done.stdout, b'main\n  none\n')

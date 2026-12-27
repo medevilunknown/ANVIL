@@ -47,7 +47,32 @@ fn is_prime(n: i64) -> bool {
 }
 ```
 
-Mend has functions, recursion, `let` and `let mut`, `if`, `while`, `return`, and the types `i64`, `bool` and `str`. Integer overflow, division by zero and recursion that is too deep stop the program with a message. The [specification](https://github.com/medevilunknown/Mend/blob/main/docs/SPEC.md) has the rules. There are no arrays, structures, modules, heap allocation or resource checks yet.
+Mend has functions, recursion, `let` and `let mut`, `if`, `while`, `return`, and the types `i64`, `bool` and `str`. Integer overflow, division by zero and recursion that is too deep stop the program with a message. The [specification](https://github.com/medevilunknown/Mend/blob/main/docs/SPEC.md) has the rules. There are no arrays, structures, modules or heap allocation yet.
+
+## Promises the compiler checks
+
+```rust
+@deny(io)
+fn update(n: i64) {
+    step(n)
+}
+```
+
+`@deny` says what a function must never do, itself or through anything it calls: `io` (print), `arithmetic` (operators that can stop the program) or `recursion`. The program is rejected if it could happen, and the error shows the way there:
+
+```text
+update.mend:1:7: error[E0400]: update denies io but can reach it
+  1 | @deny(io)
+    |       ^^
+update.mend:3:5: note: update calls step
+  3 |     step(n)
+    |     ^^^^^^^
+update.mend:8:9: note: step prints
+  8 |         print(n)
+    |         ^^^^^^^^
+```
+
+`anvil effects` shows the same information for every function, without a contract.
 
 ## Look inside
 

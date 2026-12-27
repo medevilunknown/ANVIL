@@ -9,7 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anvil::ir::{self, Module};
 use anvil::source::{self, Diagnostic};
-use anvil::{checker, effects, emit_c, json, parser};
+use anvil::{effects, emit_c, json, parser};
 
 const HELP: &str = "\
 usage: anvil ACTION FILE.mend [--json] [--cc CC]
@@ -134,13 +134,12 @@ fn execute(args: &Args) -> Result<u8, Failure> {
     };
     let text = source::decode(&data).map_err(|(prefix, error)| reject(prefix, &[*error]))?;
     let program = parser::parse(text).map_err(|error| reject(text, &[*error]))?;
-    match args.action {
-        Action::EmitAst => return print(&(json::program(&program) + "\n")).map(|()| 0),
-        Action::Check => return checker::check(&program).map(|_| 0).map_err(|errors| reject(text, &errors)),
-        _ => {}
+    if args.action == Action::EmitAst {
+        return print(&(json::program(&program) + "\n")).map(|()| 0);
     }
     let module = anvil::module(&file, &program).map_err(|errors| reject(text, &errors))?;
     match args.action {
+        Action::Check => Ok(0),
         Action::Effects if args.json => print(&(json::effects(&module) + "\n")).map(|()| 0),
         Action::Effects => print(&(effects::to_text(&module, text) + "\n")).map(|()| 0),
         Action::EmitIr if args.json => print(&(json::module(&module) + "\n")).map(|()| 0),

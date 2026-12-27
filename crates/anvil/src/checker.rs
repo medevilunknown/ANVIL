@@ -5,6 +5,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::{Block, Expr, ExprKind, Function, Name, Program, Stmt, StmtKind};
+use crate::effects::Effect;
 use crate::source::{Diagnostic, Span};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -87,6 +88,15 @@ pub fn check(program: &Program) -> Result<Facts, Vec<Diagnostic>> {
             result: function.result.as_ref().map_or(Some(Type::Unit), |ty| report.annotation(ty)),
         })
         .collect();
+    for function in &program.functions {
+        for (at, Name { text, span }) in function.deny.iter().enumerate() {
+            if Effect::parse(text).is_none() {
+                report.fail("E0206", *span, format!("unknown effect {text}, expected io, arithmetic or recursion"));
+            } else if function.deny[..at].iter().any(|earlier| earlier.text == *text) {
+                report.fail("E0206", *span, format!("{text} is denied twice"));
+            }
+        }
+    }
     let mut checker = Checker {
         signature: None,
         functions: &functions,

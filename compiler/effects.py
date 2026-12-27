@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from . import ir
+from .source import Diagnostic
 
 EFFECTS = ('io', 'arithmetic', 'recursion')
 SIGNS = {'neg': '-', 'add': '+', 'sub': '-', 'mul': '*', 'div': '/', 'rem': '%'}
@@ -64,6 +65,34 @@ def summarize(module):
                     further[name] = Step(name, item, nearest[item.imm])
             nearest = further
     return found
+
+
+def enforce(program, module):
+    """Raise a Diagnostic with every broken contract of a program and its IR."""
+    denied = {f.name: {effect.name for effect in f.deny} for f in program.functions}
+    if not any(denied.values()):
+        return
+    found, errors = summarize(module), []
+    for function in program.functions:
+        for effect in function.deny:
+            first = found[function.name].get(effect.name)
+            # A function on the way that denies it too has its own error, and this one follows from it.
+            if first and not any(effect.name in denied[step.function] for step in path(first.next)):
+                errors.append(Diagnostic(program.source, 'E0400', effect.span,
+                                         f'{function.name} denies {effect.name} but can reach it',
+                                         [(step.item.span, _reason(step)) for step in path(first)]))
+    if errors:
+        errors[0].others = errors[1:]
+        raise errors[0]
+
+
+def _reason(step):
+    item = step.item
+    if item.op == 'print':
+        return f'{step.function} prints'
+    if item.op != 'call':
+        return f'{step.function} uses {SIGNS[item.op]}, which may trap'
+    return f'{step.function} calls {item.imm}' + ('' if step.next else f', which leads back to {step.function}')
 
 
 def _circles(calls, callers):

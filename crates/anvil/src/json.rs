@@ -174,7 +174,8 @@ fn function(f: &Function) -> String {
     });
     let result = optional(f.result.as_ref(), ty);
     let body = block(&f.body);
-    node("Function", f.span, &[name, name_span, ("params", params), ("result", result), ("body", body)])
+    let deny = list(&f.deny, |effect| node("Effect", effect.span, &[("name", quote(&effect.text))]));
+    node("Function", f.span, &[("deny", deny), name, name_span, ("params", params), ("result", result), ("body", body)])
 }
 
 fn block(b: &Block) -> String {

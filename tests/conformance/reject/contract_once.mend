@@ -1,0 +1,10 @@
+// Only inner is reported: outer keeps its promise once inner does.
+@deny(io) fn outer() {
+    inner()
+}
+
+@deny(io) fn inner() {
+    print(1)
+}
+
+fn main() {}

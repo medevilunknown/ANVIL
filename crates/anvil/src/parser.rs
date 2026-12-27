@@ -100,7 +100,9 @@ impl Parser {
     }
 
     fn function(&mut self) -> Parsed<Function> {
-        let start = self.expect("fn")?;
+        let start = self.span();
+        let deny = if self.accept("@") { self.contract()? } else { Vec::new() };
+        self.expect("fn")?;
         let name = self.name()?;
         self.expect("(")?;
         let mut params = Vec::new();
@@ -116,7 +118,24 @@ impl Parser {
         self.expect(")")?;
         let result = if self.accept("->") { Some(self.name()?) } else { None };
         let body = self.block()?;
-        Ok(Function { span: start.to(body.span), name, params, result, body })
+        Ok(Function { span: start.to(body.span), deny, name, params, result, body })
+    }
+
+    fn contract(&mut self) -> Parsed<Vec<Name>> {
+        if !matches!(&self.tokens[self.at].kind, Kind::Name(name) if name == "deny") {
+            return self.fail("expected deny after @");
+        }
+        self.at += 1;
+        self.expect("(")?;
+        let mut effects = Vec::new();
+        while effects.is_empty() || !self.at(")") {
+            effects.push(self.name()?);
+            if !self.accept(",") {
+                break;
+            }
+        }
+        self.expect(")")?;
+        Ok(effects)
     }
 
     fn block(&mut self) -> Parsed<Block> {

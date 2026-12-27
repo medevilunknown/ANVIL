@@ -11,7 +11,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from compiler import checker, emit_c, ir, lowering, parsing, syntax
+from compiler import anvil, checker, emit_c, ir, parsing, syntax
 from compiler.source import Diagnostic, Source
 from tests import generate
 from tests.test_conformance import CORPUS, frontend, interpret, native
@@ -73,11 +73,9 @@ def python_check(path):
 
 def python_ir(path, emit=ir.to_json):
     try:
-        module = lowering.lower(checker.check(parsing.parse(Source(str(path), path.read_bytes()))))
+        return emit(anvil.to_module(checker.check(parsing.parse(Source(str(path), path.read_bytes())))))
     except Diagnostic as error:
         return error.to_json()
-    ir.validate(module)
-    return emit(module)
 
 
 def python_c(path):
