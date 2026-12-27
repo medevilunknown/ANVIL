@@ -1,6 +1,6 @@
 //! For tests and benchmarks. Print one JSON line per source file: its syntax tree, with --check its
-//! types and resolved names, with --ir its IR, with --c its C11,
-//! or its errors.
+//! types and resolved names, with --ir its IR, with --effects what each function
+//! can do, with --c its C11, or its errors.
 
 use std::io::Write;
 use std::process::ExitCode;
@@ -12,6 +12,7 @@ fn main() -> ExitCode {
     let stage = match files.first().map(String::as_str) {
         Some("--check") => Stage::Check,
         Some("--ir") => Stage::Ir,
+        Some("--effects") => Stage::Effects,
         Some("--c") => Stage::C,
         _ => Stage::Parse,
     };
@@ -19,7 +20,7 @@ fn main() -> ExitCode {
         files.remove(0);
     }
     if files.is_empty() {
-        eprintln!("usage: anvil-dump [--check | --ir | --c] FILE.mend...");
+        eprintln!("usage: anvil-dump [--check | --ir | --effects | --c] FILE.mend...");
         return ExitCode::from(2);
     }
     let mut out = std::io::BufWriter::new(std::io::stdout().lock());

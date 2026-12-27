@@ -9,6 +9,7 @@ checker.py    names, types, mutability, return paths; annotates the tree
 lowering.py   checked tree → typed IR (ir.py)
 ir.validate   structural and type checks on every module before use
 emit_c.py     IR → C11
+effects.py    what each function can do, through its calls
 anvil.py      command line driver; the host C compiler builds the executable
 ```
 
@@ -21,7 +22,7 @@ All files are in [compiler](../compiler). The language they implement is specifi
 2. **Tree.** The parser limits nesting and expression depth to 128, so later recursive passes are bounded. A syntax error ends compilation.
 3. **IR.** A function is a control flow graph. A *slot* holds a named binding and may be stored repeatedly. A *register* is assigned once. Operands are evaluated left to right. `&&` and `||` become branches.
 4. **Validation.** `ir.validate` checks operand types, call signatures, branch targets, and that a register is defined on every path that uses it. A failure is a compiler bug, not a source error.
-5. **Effects.** Each IR instruction lists its own effects: `io` for print, `trap` for checked arithmetic and for calls, which stop when the stack is used up. A call does not yet summarize its callee. No contract is enforced.
+5. **Effects.** Each IR instruction lists its own effects: `io` for print, `trap` for checked arithmetic and for calls, which stop when the stack is used up. `effects.py` adds up what a function can do through all its calls: `io`, `arithmetic` (a checked operator) and `recursion` (it can reach a function that leads back to itself). Conditions are not evaluated, so a claim covers more than any run does, and a missing effect is a promise. Each effect comes with a shortest path to its cause. No contract is enforced yet.
 6. **C backend.** Strings are emitted as fixed-width octal escapes, so source text cannot become C syntax. Signed overflow and division are checked before the operation, so the generated arithmetic avoids C undefined behaviour. Loops are emitted with `goto`, because C11 lets a compiler assume some `while` loops terminate.
 7. **Driver.** `check`, `interpret` and the `emit` actions never start a C compiler. `run` uses a temporary executable. Generated programs are compiled at `-O2`.
 
@@ -31,9 +32,11 @@ All files are in [compiler](../compiler). The language they implement is specifi
 | --- | --- |
 | `emit-ast FILE` | `anvil-ast/0` |
 | `emit-ir FILE --json` | `anvil-ir/0` |
+| `effects FILE --json` | `anvil-effects/0` |
 | any action with `--json`, on stderr | `anvil-diagnostic/1` |
 | `anvil-dump --check FILE...`, one line per file | `anvil-types/0` or `anvil-diagnostic/1` |
 | `anvil-dump --ir FILE...`, one line per file | `anvil-ir/0` or `anvil-diagnostic/1` |
+| `anvil-dump --effects FILE...`, one line per file | `anvil-effects/0` or `anvil-diagnostic/1` |
 | `anvil-dump --c FILE...`, one line per file | `anvil-c/0` or `anvil-diagnostic/1` |
 
 Version 0 schemas can change without notice.
@@ -53,6 +56,7 @@ The Rust checker does not annotate the tree. It returns `Facts`: the type of eac
 - `tests/conformance/run`: programs with expected output and traps, executed by the interpreter and by native code at `-O0`, `-O2` and `-O2` with the portable arithmetic fallback.
 - `tests/conformance/reject`: programs with the code and position of every expected error. An extra follow-on error fails the test.
 - `tests/generate.py`: seeded random programs comparing the interpreter with native code. Set `ANVIL_FUZZ=150` for a longer run.
+- `tests/test_effects.py`: the interpreter records what every function really does while the corpus and generated programs run. Anything the compiler did not claim fails the test. On random call graphs the claims must also be exact.
 
 The interpreter shares the lexer, parser and checker with the native path, so differential tests cannot find mistakes in those. The corpus covers them.
 

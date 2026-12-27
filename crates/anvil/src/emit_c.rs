@@ -140,29 +140,13 @@ impl Helper {
                     BinaryOp::Mul => OVERFLOW.replace("CONDITION", MUL_OVERFLOWS),
                     _ => DIVIDE.into(),
                 };
-                template.replace("NAME", op.name()).replace("SYMBOL", symbol(op))
+                template.replace("NAME", op.name()).replace("SYMBOL", op.symbol())
             }
             Helper::Neg => NEG.into(),
             Helper::Print(Type::I64) => PRINT_I64.into(),
             Helper::Print(Type::Bool) => PRINT_BOOL.into(),
             Helper::Print(_) => PRINT_STR.into(),
         }
-    }
-}
-
-fn symbol(op: BinaryOp) -> &'static str {
-    match op {
-        BinaryOp::Add => "+",
-        BinaryOp::Sub => "-",
-        BinaryOp::Mul => "*",
-        BinaryOp::Div => "/",
-        BinaryOp::Rem => "%",
-        BinaryOp::Lt => "<",
-        BinaryOp::Le => "<=",
-        BinaryOp::Gt => ">",
-        BinaryOp::Ge => ">=",
-        BinaryOp::Eq => "==",
-        BinaryOp::Ne => "!=",
     }
 }
 
@@ -299,7 +283,7 @@ fn instruction(item: &Instruction, types: &Types, lines: &Lines) -> String {
             let (line, column) = lines.position(item.span.start);
             format!("anvil_{}(r{left}, r{right}, {line}, {column})", op.name())
         }
-        Op::Binary(op, left, right) => format!("r{left} {} r{right}", symbol(*op)),
+        Op::Binary(op, left, right) => format!("r{left} {} r{right}", op.symbol()),
     };
     match item.result {
         Some((register, _)) => format!("r{register} = {value}"),
