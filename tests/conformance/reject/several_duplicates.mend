@@ -1,0 +1,12 @@
+fn main() {
+    let a = 1
+    let a = true
+    print(a + 1)
+    print(!a)
+    let b = 1
+    let mut b = 2
+    b = true
+    if true {
+        let b = 3
+    }
+}

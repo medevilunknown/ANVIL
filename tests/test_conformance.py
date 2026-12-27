@@ -74,12 +74,12 @@ class Conformance(unittest.TestCase):
         cases = sorted((CORPUS / 'reject').glob('*.mend'))
         self.assertGreater(len(cases), 40)
         for path in cases:
-            code, position = path.with_suffix('.expect').read_text().split()
+            expected = path.with_suffix('.expect').read_text().splitlines()
             with self.subTest(path.name):
                 with self.assertRaises(Diagnostic) as caught:
                     frontend(load(path))
-                self.assertEqual((caught.exception.code, '%d:%d' % caught.exception.position),
-                                 (code, position), str(caught.exception))
+                found = ['%s %d:%d' % (e.code, *e.position) for e in caught.exception.errors]
+                self.assertEqual(found, expected, caught.exception.render())
 
     def test_empty_infinite_loop_is_not_removed(self):
         program = frontend(Source('loop.mend', b'fn main() { let mut x = 1 while x > 0 {} print(x) }'))

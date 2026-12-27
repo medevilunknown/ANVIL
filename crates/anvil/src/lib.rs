@@ -28,14 +28,14 @@ pub enum Stage {
     C,
 }
 
-/// Run source bytes up to a stage and describe the result, or the first
-/// diagnostic, as JSON. The flag reports whether the program was accepted.
+/// Run source bytes up to a stage and describe the result, or its errors,
+/// as JSON. The flag reports whether the program was accepted.
 pub fn describe(file: &str, data: &[u8], stage: Stage) -> (bool, String) {
     let text = match source::decode(data) {
         Ok(text) => text,
-        Err((prefix, error)) => return (false, json::diagnostic(file, prefix, &error)),
+        Err((prefix, error)) => return (false, json::diagnostics(file, prefix, &[*error])),
     };
-    let result = parser::parse(text).and_then(|program| match stage {
+    let result = parser::parse(text).map_err(|error| vec![*error]).and_then(|program| match stage {
         Stage::Parse => Ok(json::program(&program)),
         Stage::Check => checker::check(&program).map(|facts| json::facts(&facts)),
         Stage::Ir => module(file, &program).map(|module| json::module(&module)),
@@ -43,7 +43,7 @@ pub fn describe(file: &str, data: &[u8], stage: Stage) -> (bool, String) {
     });
     match result {
         Ok(line) => (true, line),
-        Err(error) => (false, json::diagnostic(file, text, &error)),
+        Err(errors) => (false, json::diagnostics(file, text, &errors)),
     }
 }
 
@@ -52,7 +52,7 @@ pub fn describe(file: &str, data: &[u8], stage: Stage) -> (bool, String) {
 /// # Panics
 ///
 /// If lowering produces invalid IR, which is a bug in this crate.
-pub fn module(file: &str, program: &ast::Program) -> Result<ir::Module, Box<source::Diagnostic>> {
+pub fn module(file: &str, program: &ast::Program) -> Result<ir::Module, Vec<source::Diagnostic>> {
     let module = lowering::lower(program, &checker::check(program)?);
     if let Err(bug) = ir::validate(&module) {
         panic!("invalid IR for {file}, please report this: {bug}");

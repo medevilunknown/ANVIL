@@ -59,11 +59,24 @@ impl<'a> Lines<'a> {
     }
 }
 
-/// Show a diagnostic and its notes with excerpts of the source.
-pub fn render(file: &str, text: &str, error: &Diagnostic) -> String {
+/// More would scroll the first ones away. JSON output lists every error.
+const MAX_SHOWN: usize = 20;
+
+/// Show errors with excerpts of the source, up to a limit.
+pub fn render(file: &str, text: &str, errors: &[Diagnostic]) -> String {
     let lines = Lines::new(text);
-    let mut parts = vec![quote(file, &lines, error.span, &format!("error[{}]: {}", error.code, error.message))];
-    parts.extend(error.notes.iter().map(|(span, note)| quote(file, &lines, *span, &format!("note: {note}"))));
+    let mut parts: Vec<_> = errors.iter().take(MAX_SHOWN).map(|error| show(file, &lines, error)).collect();
+    match errors.len() - parts.len() {
+        0 => {}
+        1 => parts.push("1 more error".into()),
+        hidden => parts.push(format!("{hidden} more errors")),
+    }
+    parts.join("\n\n")
+}
+
+fn show(file: &str, lines: &Lines, error: &Diagnostic) -> String {
+    let mut parts = vec![quote(file, lines, error.span, &format!("error[{}]: {}", error.code, error.message))];
+    parts.extend(error.notes.iter().map(|(span, note)| quote(file, lines, *span, &format!("note: {note}"))));
     parts.join("\n")
 }
 

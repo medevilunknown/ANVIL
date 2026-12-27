@@ -1,0 +1,6 @@
+fn main() {
+    let a: i64 = true
+    let b: bool = 1
+    print(a + 1)
+    print(b && true)
+}

@@ -1,0 +1,6 @@
+// A binding without a value is reported where it is made, not where it is used.
+fn main() {
+    let a = main()
+    print(a)
+    print(a + 1)
+}

@@ -46,7 +46,8 @@ class RustDriver(unittest.TestCase):
         extra = {'tabs': '\tfn main() {\n\t\tprint("é", x)\t}', 'crlf': 'fn main() {\r\n  print(x)\r\n}\r\n',
                  'wide': 'fn main() { print("日本") print(xyz) }', 'end': 'fn main() {', 'empty': '',
                  'late': '\n' * 1200 + 'fn main() { x = 1 }', 'over_lines': 'fn main() { print(!(1 +\n  2)) }',
-                 'utf8': b'fn main() {\n  \xff }', 'unclosed': 'fn main() { print("abc\r\n) }'}
+                 'utf8': b'fn main() {\n  \xff }', 'unclosed': 'fn main() { print("abc\r\n) }',
+                 **{f'many{n}': 'fn main() {' + ' print(-true)' * n + ' }' for n in (19, 20, 21, 22)}}
         paths = sorted((CORPUS / 'reject').glob('*.mend')) + [self.write(t, n + '.mend') for n, t in extra.items()]
         for path in paths:
             with self.subTest(path.name):

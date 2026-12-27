@@ -1,0 +1,9 @@
+// One missing mut is one error. Values are still checked.
+fn main() {
+    let a = 1
+    a = 2
+    a = true
+    if true {
+        a = 3
+    }
+}

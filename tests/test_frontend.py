@@ -71,6 +71,40 @@ t.mend:2:7: note: declare it with let mut to allow assignment
   2 |   let total = 1
     |       ^^^^^''')
 
+    def rejection(self, text):
+        with self.assertRaises(Diagnostic) as caught:
+            checker.check(parsing.parse(src(text)))
+        return caught.exception
+
+    def test_render_separates_errors(self):
+        self.assertEqual(self.rejection('fn main() {\n  let a = b\n  a = 1\n}').render(), '''\
+t.mend:2:11: error[E0200]: unknown binding b
+  2 |   let a = b
+    |           ^
+
+t.mend:3:3: error[E0302]: cannot assign to immutable binding a
+  3 |   a = 1
+    |   ^
+t.mend:2:7: note: declare it with let mut to allow assignment
+  2 |   let a = b
+    |       ^''')
+
+    def test_long_reports_are_cut(self):
+        def lines(count):
+            return self.rejection('fn main() {' + ' print(-true)' * count + ' }').render().split('\n')
+        self.assertEqual(len(lines(20)), 20 * 4 - 1)
+        self.assertEqual(lines(21)[-2:], ['', '1 more error'])
+        self.assertEqual(lines(500)[-2:], ['', '480 more errors'])
+        self.assertEqual(len(lines(500)), 20 * 4 + 1)
+
+    def test_json_lists_every_error(self):
+        found = self.rejection('fn main() { let a = 1 a = true' + ' print(-true)' * 30 + ' }').to_json()
+        self.assertEqual((found['schema'], found['file'], len(found['errors'])), ('anvil-diagnostic/1', 't.mend', 32))
+        self.assertEqual(found['errors'][0], {
+            'severity': 'error', 'code': 'E0302', 'message': 'cannot assign to immutable binding a',
+            'line': 1, 'column': 23, 'span': [22, 23],
+            'notes': [{'message': 'declare it with let mut to allow assignment', 'line': 1, 'column': 17, 'span': [16, 17]}]})
+
     def test_semicolon_is_explained(self):
         with self.assertRaises(Diagnostic) as caught:
             parsing.parse(src('fn main() {\n  let a = 1;\n}'))

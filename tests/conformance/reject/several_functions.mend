@@ -1,0 +1,11 @@
+// Errors in signatures and bodies, listed by position.
+fn f(a: int) -> i64 {
+    print(a + 1)
+    return true
+}
+
+fn f() {}
+
+fn main(n: i64) {
+    f(g(missing))
+}

@@ -122,21 +122,21 @@ fn execute(args: &Args) -> Result<u8, Failure> {
         return Err(Failure::Other(format!("{file}: expected a .mend file")));
     }
     let data = fs::read(&args.file).map_err(|error| Failure::Other(format!("{file}: {error}")))?;
-    let reject = |text: &str, error: &Diagnostic| {
+    let reject = |text: &str, errors: &[Diagnostic]| {
         Failure::Rejected(if args.json {
-            json::diagnostic(&file, text, error)
+            json::diagnostics(&file, text, errors)
         } else {
-            source::render(&file, text, error)
+            source::render(&file, text, errors)
         })
     };
-    let text = source::decode(&data).map_err(|(prefix, error)| reject(prefix, &error))?;
-    let program = parser::parse(text).map_err(|error| reject(text, &error))?;
+    let text = source::decode(&data).map_err(|(prefix, error)| reject(prefix, &[*error]))?;
+    let program = parser::parse(text).map_err(|error| reject(text, &[*error]))?;
     match args.action {
         Action::EmitAst => return print(&(json::program(&program) + "\n")).map(|()| 0),
-        Action::Check => return checker::check(&program).map(|_| 0).map_err(|error| reject(text, &error)),
+        Action::Check => return checker::check(&program).map(|_| 0).map_err(|errors| reject(text, &errors)),
         _ => {}
     }
-    let module = anvil::module(&file, &program).map_err(|error| reject(text, &error))?;
+    let module = anvil::module(&file, &program).map_err(|errors| reject(text, &errors))?;
     match args.action {
         Action::EmitIr if args.json => print(&(json::module(&module) + "\n")).map(|()| 0),
         Action::EmitIr => print(&(ir::to_text(&module, text) + "\n")).map(|()| 0),
