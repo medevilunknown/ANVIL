@@ -1,9 +1,10 @@
-//! JSON output for the anvil-ast/0, anvil-types/0 and anvil-diagnostic/0 schemas.
+//! JSON output for the anvil-ast/0, anvil-types/0, anvil-ir/0 and anvil-diagnostic/0 schemas.
 
 use std::fmt::Write;
 
 use crate::ast::{Block, Expr, ExprKind, Function, Name, Program, Stmt, StmtKind};
-use crate::checker::Facts;
+use crate::checker::{Facts, Type};
+use crate::ir::{self, Constant, Module, Op, Terminator};
 use crate::source::{position, Diagnostic, Span};
 
 pub fn program(program: &Program) -> String {
@@ -43,6 +44,56 @@ pub fn facts(facts: &Facts) -> String {
         ("schema", quote("anvil-types/0")),
         ("types", list(&types, |(start, end, ty)| format!("[{start},{end},{}]", quote(ty)))),
         ("uses", list(&uses, |[a, b, c, d]| format!("[{a},{b},{c},{d}]"))),
+    ])
+}
+
+pub fn module(module: &Module) -> String {
+    let functions = list(&module.functions, |f| {
+        object(&[
+            ("name", quote(&f.name)),
+            ("params", f.params.to_string()),
+            ("result", result_type(f.result)),
+            ("span", span(f.span)),
+            ("slots", list(&f.slots, |s| object(&[("name", quote(&s.name)), ("type", quote(s.ty.name()))]))),
+            ("blocks", list(&f.blocks, ir_block)),
+        ])
+    });
+    object(&[("schema", quote("anvil-ir/0")), ("functions", functions)])
+}
+
+fn result_type(ty: Type) -> String {
+    if ty == Type::Unit { "null".into() } else { quote(ty.name()) }
+}
+
+fn ir_block(block: &ir::Block) -> String {
+    let instructions = list(&block.instructions, |item| {
+        let imm = match &item.op {
+            Op::Const(Constant::I64(value)) => value.to_string(),
+            Op::Const(Constant::Bool(value)) => value.to_string(),
+            Op::Const(Constant::Str(value)) => quote(value),
+            Op::Load(slot) | Op::Store(slot, _) => slot.to_string(),
+            Op::Call(name, _) => quote(name),
+            Op::Binary(..) | Op::Neg(_) | Op::Not(_) | Op::Print(_) => "null".into(),
+        };
+        object(&[
+            ("op", quote(item.op.name())),
+            ("type", optional(item.result.as_ref(), |(_, ty)| quote(ty.name()))),
+            ("dst", optional(item.result.as_ref(), |(register, _)| register.to_string())),
+            ("args", list(&item.op.args(), usize::to_string)),
+            ("imm", imm),
+            ("span", span(item.span)),
+            ("effects", list(item.op.effects(), |effect| quote(effect))),
+        ])
+    });
+    object(&[("instructions", instructions), ("terminator", terminator(&block.terminator))])
+}
+
+fn terminator(end: &Terminator) -> String {
+    object(&[
+        ("kind", quote(end.name())),
+        ("args", list(&end.args(), usize::to_string)),
+        ("targets", list(&end.targets(), usize::to_string)),
+        ("span", span(end.span)),
     ])
 }
 

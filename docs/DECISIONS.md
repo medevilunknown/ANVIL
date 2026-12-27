@@ -15,3 +15,5 @@
 **007 · Port one stage at a time.** The Rust frontend covers only what is tested for equality with Python. See [architecture](architecture.md#rust-frontend).
 
 **008 · Box diagnostics in Rust.** Recursive passes keep a `Result` in every stack frame. Storing notes inline made frames larger, and the depth test overflowed a 2 MiB test thread in a debug build. With boxed errors it passes with 1.75 MiB, less than before notes were added.
+
+**009 · Key checker results by span.** Every expression has its own span, because parentheses make no node and an operator always covers more than its operands. That keeps the Rust tree immutable without giving nodes numbers. If a later change creates nodes with equal spans, the comparison of types with the bootstrap fails.

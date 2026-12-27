@@ -2,10 +2,11 @@
 
 Start here in a new session, after `python3 -m unittest discover -s tests -v`.
 
-1. Port `compiler/ir.py` and `lowering.py` to `crates/anvil-syntax`, compared through `emit-ir --json`. `checker::Facts` lists types and uses by source span. Lowering may need them attached to tree nodes instead, so settle that first. Rename the crate when it covers more than the frontend.
+1. Port `compiler/emit_c.py` to `crates/anvil-syntax` and require byte-identical C. Then port the text IR dump and add a driver with the commands of `compiler/anvil.py`. Rename the crate in that change, because it will no longer be only a frontend.
 2. Report more than one semantic error per run.
 3. Decide in a Mend RFC whether a discarded function result should be an error. It is accepted now.
 4. Bound native call depth or document the platform behaviour more precisely.
+5. `ir.validate` in Python copies the set of defined registers along every path, so it is slow for one long function with many branches. The Rust version follows only registers used outside their own block. Port that back if it starts to matter.
 
 Practical notes
 
