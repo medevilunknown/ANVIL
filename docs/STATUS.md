@@ -5,14 +5,14 @@ Updated 2026-12-27. The compiler is an experimental bootstrap. No version has be
 | Area | State |
 | --- | --- |
 | Lexer, parser, syntax tree, spans | Implemented in Python. Rust version tested for equivalence |
-| Names, types, mutability, return paths | Implemented in Python. Rust version tested for equivalence, not yet used to build programs |
+| Names, types, mutability, return paths | Implemented in Python. Rust version tested for equivalence, with no driver yet |
 | `i64`, `bool`, `str` values | Implemented. Strings are constants, with no operations besides passing and printing |
 | `let`, `let mut`, assignment, block scope | Implemented |
 | Functions, recursion, `if`, `while`, `return` | Implemented |
 | Overflow and division checks | Implemented as runtime traps with source positions |
 | Typed IR, validator, text and JSON dumps | Implemented in Python. Rust version tested for equivalence, without the text dump |
 | Reference interpreter | Implemented |
-| C11 backend | Implemented, macOS and Linux |
+| C11 backend | Implemented in Python, macOS and Linux. Rust version tested for byte-identical output |
 | Diagnostics with codes, source excerpts and JSON | Implemented, first error only |
 | Per-instruction effects in IR | `io` and `trap` only, not propagated or enforced |
 | Optimization passes | None. The C compiler optimizes |

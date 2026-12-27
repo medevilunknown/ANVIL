@@ -2,7 +2,7 @@
 
 Start here in a new session, after `python3 -m unittest discover -s tests -v`.
 
-1. Port `compiler/emit_c.py` to `crates/anvil-syntax` and require byte-identical C. Then port the text IR dump and add a driver with the commands of `compiler/anvil.py`. Rename the crate in that change, because it will no longer be only a frontend.
+1. Give the Rust version a driver with the commands of `compiler/anvil.py`: `check`, `run`, `build`, `emit-ast`, `emit-ir` and `emit-c`. This needs rendered diagnostics with source excerpts and the text IR dump. Run the conformance corpus through it. Rename the crate in that change. Decide whether `interpret` is ported or stays in Python as the independent reference.
 2. Report more than one semantic error per run.
 3. Decide in a Mend RFC whether a discarded function result should be an error. It is accepted now.
 4. Bound native call depth or document the platform behaviour more precisely.

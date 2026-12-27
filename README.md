@@ -51,7 +51,7 @@ Mend has functions, recursion, `let` and `let mut`, `if`, `while`, `return`, and
 
 ## Look inside
 
-<img src="brand/pipeline.svg" alt="Source becomes a syntax tree, checked types, IR and C11. The interpreter runs the checked tree, the C becomes a native program, and both must print the same bytes. The first four stages exist in Python and Rust." width="100%">
+<img src="brand/pipeline.svg" alt="Source becomes a syntax tree, checked types, IR and C11. The interpreter runs the checked tree, the C becomes a native program, and both must print the same bytes. Every stage exists in Python and Rust." width="100%">
 
 Run any of these as `python3 compiler/anvil.py COMMAND examples/primes.mend`.
 
@@ -82,16 +82,16 @@ A rejected program exits with status 1. A program stopped by overflow or divisio
 
 ## The Rust version
 
-[crates/anvil-syntax](crates/anvil-syntax) is a second implementation of every stage up to the typed IR. Tests require it to give the same trees, types, IR and errors as the Python version, down to each source position. It will replace the Python version once it can also write C. Until then it does not build programs, and you do not need Rust to use Anvil.
+[crates/anvil-syntax](crates/anvil-syntax) is a second implementation of every stage from source to C. Tests require it to give the same trees, types, IR and errors as the Python version, and the same C byte for byte. It has no command line driver yet, so it cannot build programs by itself, and you do not need Rust to use Anvil.
 
-Time to check a whole file, including process start, on an Apple M2:
+Time from source to C, including process start, on an Apple M2:
 
 | Lines | Python | Rust |
 | ---: | ---: | ---: |
-| 252 | 48.8 ms | 2.7 ms |
-| 10,002 | 136.5 ms | 9.9 ms |
+| 252 | 49.3 ms | 3.2 ms |
+| 10,002 | 196.1 ms | 25.8 ms |
 
-[Method, raw runs and limits](docs/BENCHMARKS.md)
+The system's C compiler then takes longer than either, about 500 ms for the larger file. [Method, raw runs and limits](docs/BENCHMARKS.md)
 
 ## Develop
 

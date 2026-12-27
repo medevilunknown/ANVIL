@@ -1,11 +1,12 @@
-//! JSON output for the anvil-ast/0, anvil-types/0, anvil-ir/0 and anvil-diagnostic/0 schemas.
+//! JSON output for the anvil-ast/0, anvil-types/0, anvil-ir/0, anvil-c/0 and
+//! anvil-diagnostic/0 schemas.
 
 use std::fmt::Write;
 
 use crate::ast::{Block, Expr, ExprKind, Function, Name, Program, Stmt, StmtKind};
 use crate::checker::{Facts, Type};
 use crate::ir::{self, Constant, Module, Op, Terminator};
-use crate::source::{position, Diagnostic, Span};
+use crate::source::{Diagnostic, Lines, Span};
 
 pub fn program(program: &Program) -> String {
     let functions = list(&program.functions, function);
@@ -13,19 +14,20 @@ pub fn program(program: &Program) -> String {
 }
 
 pub fn diagnostic(file: &str, text: &str, error: &Diagnostic) -> String {
+    let lines = Lines::new(text);
     let mut fields = vec![
         ("schema", quote("anvil-diagnostic/0")),
         ("severity", quote("error")),
         ("code", quote(error.code)),
         ("file", quote(file)),
     ];
-    fields.extend(place(text, error.span, &error.message));
-    fields.push(("notes", list(&error.notes, |(at, note)| object(&place(text, *at, note)))));
+    fields.extend(place(&lines, error.span, &error.message));
+    fields.push(("notes", list(&error.notes, |(at, note)| object(&place(&lines, *at, note)))));
     object(&fields)
 }
 
-fn place(text: &str, at: Span, message: &str) -> [(&'static str, String); 4] {
-    let (line, column) = position(text, at.start);
+fn place(lines: &Lines, at: Span, message: &str) -> [(&'static str, String); 4] {
+    let (line, column) = lines.position(at.start);
     [
         ("message", quote(message)),
         ("line", line.to_string()),
@@ -59,6 +61,10 @@ pub fn module(module: &Module) -> String {
         ])
     });
     object(&[("schema", quote("anvil-ir/0")), ("functions", functions)])
+}
+
+pub fn c(code: &str) -> String {
+    object(&[("schema", quote("anvil-c/0")), ("code", quote(code))])
 }
 
 fn result_type(ty: Type) -> String {

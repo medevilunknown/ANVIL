@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use crate::ast::{Block, Expr, ExprKind, Function, Name, Program, Stmt, StmtKind};
 use crate::source::{Diagnostic, Span};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Type {
     I64,
     Bool,
