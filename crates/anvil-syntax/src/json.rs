@@ -1,8 +1,9 @@
-//! JSON output for the anvil-ast/0 and anvil-diagnostic/0 schemas.
+//! JSON output for the anvil-ast/0, anvil-types/0 and anvil-diagnostic/0 schemas.
 
 use std::fmt::Write;
 
 use crate::ast::{Block, Expr, ExprKind, Function, Name, Program, Stmt, StmtKind};
+use crate::checker::Facts;
 use crate::source::{position, Diagnostic, Span};
 
 pub fn program(program: &Program) -> String {
@@ -11,17 +12,37 @@ pub fn program(program: &Program) -> String {
 }
 
 pub fn diagnostic(file: &str, text: &str, error: &Diagnostic) -> String {
-    let (line, column) = position(text, error.span.start);
-    object(&[
+    let mut fields = vec![
         ("schema", quote("anvil-diagnostic/0")),
         ("severity", quote("error")),
         ("code", quote(error.code)),
         ("file", quote(file)),
-        ("message", quote(&error.message)),
+    ];
+    fields.extend(place(text, error.span, &error.message));
+    fields.push(("notes", list(&error.notes, |(at, note)| object(&place(text, *at, note)))));
+    object(&fields)
+}
+
+fn place(text: &str, at: Span, message: &str) -> [(&'static str, String); 4] {
+    let (line, column) = position(text, at.start);
+    [
+        ("message", quote(message)),
         ("line", line.to_string()),
         ("column", column.to_string()),
-        ("span", span(error.span)),
-        ("notes", "[]".into()),
+        ("span", span(at)),
+    ]
+}
+
+/// Entries are sorted by position, so the order of checking is not part of the schema.
+pub fn facts(facts: &Facts) -> String {
+    let mut types: Vec<_> = facts.types.iter().map(|(s, ty)| (s.start, s.end, ty.name())).collect();
+    types.sort_unstable();
+    let mut uses: Vec<_> = facts.uses.iter().map(|(s, d)| [s.start, s.end, d.start, d.end]).collect();
+    uses.sort_unstable();
+    object(&[
+        ("schema", quote("anvil-types/0")),
+        ("types", list(&types, |(start, end, ty)| format!("[{start},{end},{}]", quote(ty)))),
+        ("uses", list(&uses, |[a, b, c, d]| format!("[{a},{b},{c},{d}]"))),
     ])
 }
 

@@ -11,7 +11,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from compiler import parsing, syntax
+from compiler import checker, parsing, syntax
 from compiler.source import Diagnostic, Source
 from tests import generate
 from tests.test_conformance import CORPUS, frontend, interpret, native
@@ -45,46 +45,112 @@ def python_syntax(path):
         return error.to_json()
 
 
+def python_check(path):
+    """The first diagnostic, or the type of every expression and the binding behind every use."""
+    source = types = uses = None
+
+    def visit(node):
+        if isinstance(node, (list, tuple)):
+            for item in node:
+                visit(item)
+        elif isinstance(node, syntax.Node):
+            if getattr(node, 'ty', None):
+                types.append([*source.byte_span(node.span), node.ty])
+            if isinstance(node, (syntax.Name, syntax.Assign)):
+                span = node.name_span if isinstance(node, syntax.Assign) else node.span
+                uses.append([*source.byte_span(span), *source.byte_span(node.binding.span)])
+            for key, value in vars(node).items():
+                if key not in ('span', 'name_span', 'binding'):
+                    visit(value)
+
+    try:
+        source, types, uses = Source(str(path), path.read_bytes()), [], []
+        visit(checker.check(parsing.parse(source)).functions)
+        return {'schema': 'anvil-types/0', 'types': sorted(types), 'uses': sorted(uses)}
+    except Diagnostic as error:
+        return error.to_json()
+
+
+def corpus():
+    return sorted(CORPUS.rglob('*.mend')) + sorted(Path('examples').glob('*.mend'))
+
+
 @unittest.skipUnless(shutil.which('cargo'), 'cargo is not installed')
 class RustParity(unittest.TestCase):
-    def test_same_trees_and_diagnostics(self):
+    @classmethod
+    def setUpClass(cls):
         subprocess.run(['cargo', 'build', '--release', '--quiet', '--offline'], cwd=CRATE, check=True)
+
+    def compare(self, extra, python, *flags):
+        """Give both implementations the corpus and extra sources. Returns the agreed results."""
         with tempfile.TemporaryDirectory() as tmp:
-            paths = sorted(CORPUS.rglob('*.mend')) + sorted(Path('examples').glob('*.mend'))
-            extra = {'invalid_utf8': b'fn main() {\n\xff', 'bom': b'\xef\xbb\xbffn main() {}',
-                     'crlf': b'fn main() {\r\n  print("a")\r\n}', 'nothing': b''}
-            deep = [('parens', '(', '1', ')'), ('nots', '!', 'true', ''), ('sum', '', '1', ' + 1'),
-                    ('calls', 'f(', '1', ')')]
-            for name, before, middle, after in deep:
-                for n in (126, 127, 128, 129, 5000):
-                    extra[f'{name}{n}'] = f'fn main() {{ print({before * n}{middle}{after * n}) }}'.encode()
-            for n in range(124, 130):
-                # A long chain is deep without nesting, so these reach the tree depth checks.
-                chain = '1' + ' + 1' * n
-                extra[f'notchain{n}'] = f'fn main() {{ print(!({chain} > 1)) }}'.encode()
-                extra[f'callchain{n}'] = f'fn main() {{ print(f({chain})) }}'.encode()
-            for n in (126, 127, 128, 5000):
-                extra[f'blocks{n}'] = ('fn main() {' + 'if true {' * n + '}' * n + '}').encode()
-                extra[f'elseif{n}'] = ('fn main() { if true {} ' + 'else if true {} ' * n + '}').encode()
-            for seed in range(400):
-                text = generate.program(seed)
-                extra[f'valid{seed}'] = text.encode()
-                extra[f'damaged{seed}'] = generate.mutate(text, seed).encode()
+            paths = corpus()
             for name, data in extra.items():
                 paths.append(Path(tmp) / f'{name}.mend')
                 paths[-1].write_bytes(data)
-            done = subprocess.run([str(CRATE / 'target/release/anvil-syntax'), *map(str, paths)],
+            done = subprocess.run([str(CRATE / 'target/release/anvil-syntax'), *flags, *map(str, paths)],
                                   stdout=subprocess.PIPE, check=False)
             self.assertIn(done.returncode, (0, 1))
             lines = done.stdout.decode().splitlines()
             self.assertEqual(len(lines), len(paths))
-            schemas = set()
+            results = []
             for path, line in zip(paths, lines):
-                expected = python_syntax(path)
-                schemas.add(expected['schema'])
+                results.append(python(path))
                 with self.subTest(path.name):
-                    self.assertEqual(json.loads(line), expected)
-            self.assertEqual(schemas, {'anvil-ast/0', 'anvil-diagnostic/0'})
+                    self.assertEqual(json.loads(line), results[-1], path.read_bytes()[:2000])
+            return results
+
+    def test_same_trees_and_diagnostics(self):
+        extra = {'invalid_utf8': b'fn main() {\n\xff', 'bom': b'\xef\xbb\xbffn main() {}',
+                 'crlf': b'fn main() {\r\n  print("a")\r\n}', 'nothing': b''}
+        deep = [('parens', '(', '1', ')'), ('nots', '!', 'true', ''), ('sum', '', '1', ' + 1'),
+                ('calls', 'f(', '1', ')')]
+        for name, before, middle, after in deep:
+            for n in (126, 127, 128, 129, 5000):
+                extra[f'{name}{n}'] = f'fn main() {{ print({before * n}{middle}{after * n}) }}'.encode()
+        for n in range(124, 130):
+            # A long chain is deep without nesting, so these reach the tree depth checks.
+            chain = '1' + ' + 1' * n
+            extra[f'notchain{n}'] = f'fn main() {{ print(!({chain} > 1)) }}'.encode()
+            extra[f'callchain{n}'] = f'fn main() {{ print(f({chain})) }}'.encode()
+        for n in (126, 127, 128, 5000):
+            extra[f'blocks{n}'] = ('fn main() {' + 'if true {' * n + '}' * n + '}').encode()
+            extra[f'elseif{n}'] = ('fn main() { if true {} ' + 'else if true {} ' * n + '}').encode()
+        for seed in range(400):
+            text = generate.program(seed)
+            extra[f'valid{seed}'] = text.encode()
+            extra[f'damaged{seed}'] = generate.mutate(text, seed).encode()
+        results = self.compare(extra, python_syntax)
+        self.assertEqual({r['schema'] for r in results}, {'anvil-ast/0', 'anvil-diagnostic/0'})
+
+    def test_same_types_names_and_semantic_errors(self):
+        extra = {
+            # Several errors at once, so the order of the checks matters.
+            'order1': b'fn f(a: x) {} fn f() {}',
+            'order2': b'fn f(a: x, a: y) -> z {} fn main(q: w) {}',
+            'order3': b'fn main() { let a: x = b }',
+            'order4': b'fn main() { let a = 1 a = b }',
+            'order5': b'fn f(a: i64) {} fn main() { f(b, c) }',
+            'order6': b'fn f(a: i64, b: bool) {} fn main() { f(true, 1) }',
+            'order7': b'fn main() { return 1 print(a) }',
+            'order8': b'fn f(a: bool, a: x) -> i64 {} fn main() {}',
+            'order9': b'fn main() { print(f() == g()) } fn f() {}',
+            'columns': 'fn main() { print("é") let a = "é" let a = 1 }'.encode(),
+            'unit': b'fn main() { print(-main()) }',
+            'branches': b'fn f() -> i64 { if true { return 1 } else if false { return 2 } } fn main() {}',
+        }
+        for seed in range(1500):
+            text = generate.program(seed)
+            extra[f'mistyped{seed}'] = generate.mistype(text, seed).encode()
+        for seed in range(200):
+            extra[f'valid{seed}'] = generate.program(seed).encode()
+        results = self.compare(extra, python_check, '--check')
+        codes = {r.get('code') for r in results}
+        semantic = {'E0200', 'E0201', 'E0202', 'E0203', 'E0204', 'E0205',
+                    'E0300', 'E0301', 'E0302', 'E0303', 'E0304'}
+        self.assertLessEqual(semantic, codes)
+        generated = [r.get('code') for r in results[-1700:-200]]
+        self.assertGreater(len(semantic & set(generated)), 7, 'mistype reaches too few errors')
 
 
 if __name__ == '__main__':

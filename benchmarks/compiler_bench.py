@@ -136,14 +136,17 @@ def main():
                 'syntax_tree_process': {
                     'python': process([sys.executable, 'compiler/anvil.py', 'emit-ast', str(path)], 5, cwd=ROOT),
                     'rust': process([str(rust), str(path)], 5) if rust.exists() else None},
+                'check_process': {
+                    'python': process([sys.executable, 'compiler/anvil.py', 'check', str(path)], 5, cwd=ROOT),
+                    'rust': process([str(rust), '--check', str(path)], 5) if rust.exists() else None},
             }
         report['cases'].append(case)
         total = sum(case['stages'][s]['median'] for s in STAGES[1:])
         print(f"{case['lines']} lines: frontend {total:.1f} ms", end=' (')
         print(', '.join(f"{s} {case['stages'][s]['median']:.1f}" for s in STAGES), end='); ')
         print(', '.join(f"cc {o} {v['median']:.0f}" for o, v in case['cc_to_object'].items()), end='; ')
-        print('tree as JSON: ' + ', '.join(f"{k} {v['median']:.1f}" for k, v in
-                                           case['syntax_tree_process'].items() if v))
+        print('; '.join(f'{label} ' + ', '.join(f"{k} {v['median']:.1f}" for k, v in case[key].items() if v)
+                        for label, key in (('tree as JSON:', 'syntax_tree_process'), ('check:', 'check_process'))))
     if args.out:
         args.out.write_text(json.dumps(report, indent=1) + '\n')
 

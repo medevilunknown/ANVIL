@@ -1,5 +1,6 @@
 """Deterministic generator of well-typed, terminating Mend programs."""
 import random
+import re
 
 EDGE = [0, 1, 2, 3, 7, -1, -2, 2 ** 31, 2 ** 62, 2 ** 63 - 1, -2 ** 63]
 
@@ -101,4 +102,21 @@ def mutate(text, seed):
     for _ in range(pick.randint(1, 3)):
         at, size = pick.randrange(len(text) + 1), pick.choice([0, 0, 1, 5])
         text = text[:at] + pick.choice(junk) + text[at + size:]
+    return text
+
+
+SWAPS = [('i64', 'bool', 'str', 'unit'), ('true', '1', '"a"'), ('mut ', ''), ('return ', 'print'),
+         ('+', '-', '*', '<', '>=', '==', '!=', '&&', '||'), ('main', 'f0', 'f1', 'f2', 'f9')]
+
+
+def mistype(text, seed):
+    """Replace a few tokens with others that usually still parse, so the checkers must agree."""
+    pick = random.Random(seed)
+    for _ in range(pick.randint(1, 2)):
+        names = sorted(set(re.findall(r'\bv\d+\b', text))) + ['v0', '7', 'true']
+        group = pick.choice([*SWAPS, names, names])
+        found = [m for word in group if word for m in re.finditer(re.escape(word), text)]
+        if found:
+            at = pick.choice(found)
+            text = text[:at.start()] + pick.choice(group) + text[at.end():]
     return text

@@ -27,7 +27,7 @@ const SYMBOLS: [&str; 22] = [
     "{", "}", ",", ":",
 ];
 
-pub fn tokenize(text: &str) -> Result<Vec<Token>, Diagnostic> {
+pub fn tokenize(text: &str) -> Result<Vec<Token>, Box<Diagnostic>> {
     let bytes = text.as_bytes();
     let mut tokens = Vec::new();
     let mut at = 0;
@@ -79,7 +79,7 @@ fn word<'a>(text: &'a str, at: &mut usize) -> &'a str {
     &text[start..*at]
 }
 
-fn integer(word: &str, span: Span) -> Result<u64, Diagnostic> {
+fn integer(word: &str, span: Span) -> Result<u64, Box<Diagnostic>> {
     let fail = |message: &str| Err(Diagnostic::new("E0003", span, message));
     if !word.bytes().all(|b| b.is_ascii_digit()) {
         return fail("invalid integer literal");
@@ -93,7 +93,7 @@ fn integer(word: &str, span: Span) -> Result<u64, Diagnostic> {
     }
 }
 
-fn string(text: &str, at: &mut usize) -> Result<String, Diagnostic> {
+fn string(text: &str, at: &mut usize) -> Result<String, Box<Diagnostic>> {
     let bytes = text.as_bytes();
     let open = *at;
     let mut out = String::new();

@@ -22,11 +22,20 @@ pub struct Diagnostic {
     pub code: &'static str,
     pub span: Span,
     pub message: String,
+    /// Related places in the source, in the order they are shown.
+    pub notes: Vec<(Span, &'static str)>,
 }
 
+/// Diagnostics are boxed: recursive passes hold a result in every stack frame,
+/// so an error stored inline would limit how deeply they can recurse.
 impl Diagnostic {
-    pub fn new(code: &'static str, span: Span, message: impl Into<String>) -> Self {
-        Diagnostic { code, span, message: message.into() }
+    pub fn new(code: &'static str, span: Span, message: impl Into<String>) -> Box<Self> {
+        Box::new(Diagnostic { code, span, message: message.into(), notes: Vec::new() })
+    }
+
+    pub fn note(mut self: Box<Self>, span: Span, text: &'static str) -> Box<Self> {
+        self.notes.push((span, text));
+        self
     }
 }
 
@@ -39,7 +48,7 @@ pub fn position(text: &str, offset: usize) -> (usize, usize) {
 }
 
 /// Decode source bytes. On failure the valid prefix is returned for positions.
-pub fn decode(data: &[u8]) -> Result<&str, (&str, Diagnostic)> {
+pub fn decode(data: &[u8]) -> Result<&str, (&str, Box<Diagnostic>)> {
     std::str::from_utf8(data).map_err(|error| {
         let at = error.valid_up_to();
         let prefix = std::str::from_utf8(&data[..at]).unwrap_or("");
