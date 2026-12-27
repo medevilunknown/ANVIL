@@ -1,12 +1,13 @@
-//! Mend lexer, parser, type checker and typed IR.
+//! Mend compiler stages from source text to C.
 //!
 //! This is the start of the production frontend. It must accept, reject and
 //! describe exactly the same programs as the Python bootstrap, and
-//! tests/test_differential.py compares the two. Code generation still
-//! lives only in the bootstrap.
+//! tests/test_differential.py compares the two. The driver and the
+//! interpreter still live only in the bootstrap.
 
 pub mod ast;
 pub mod checker;
+pub mod emit_c;
 pub mod ir;
 pub mod json;
 pub mod lexer;
@@ -23,6 +24,8 @@ pub enum Stage {
     Check,
     /// The validated IR.
     Ir,
+    /// Portable C11.
+    C,
 }
 
 /// Run source bytes up to a stage and describe the result, or the first
@@ -39,16 +42,20 @@ pub fn describe(file: &str, data: &[u8], stage: Stage) -> (bool, String) {
     let result = parser::parse(text).and_then(|program| match stage {
         Stage::Parse => Ok(json::program(&program)),
         Stage::Check => checker::check(&program).map(|facts| json::facts(&facts)),
-        Stage::Ir => checker::check(&program).map(|facts| {
-            let module = lowering::lower(&program, &facts);
-            if let Err(bug) = ir::validate(&module) {
-                panic!("invalid IR for {file}, please report this: {bug}");
-            }
-            json::module(&module)
-        }),
+        Stage::Ir => module(file, &program).map(|module| json::module(&module)),
+        Stage::C => module(file, &program).map(|module| json::c(&emit_c::emit(&module, text))),
     });
     match result {
         Ok(line) => (true, line),
         Err(error) => (false, json::diagnostic(file, text, &error)),
     }
+}
+
+/// Check and lower a program.
+fn module(file: &str, program: &ast::Program) -> Result<ir::Module, Box<source::Diagnostic>> {
+    let module = lowering::lower(program, &checker::check(program)?);
+    if let Err(bug) = ir::validate(&module) {
+        panic!("invalid IR for {file}, please report this: {bug}");
+    }
+    Ok(module)
 }

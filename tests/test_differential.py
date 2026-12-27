@@ -11,7 +11,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from compiler import checker, ir, lowering, parsing, syntax
+from compiler import checker, emit_c, ir, lowering, parsing, syntax
 from compiler.source import Diagnostic, Source
 from tests import generate
 from tests.test_conformance import CORPUS, frontend, interpret, native
@@ -71,13 +71,17 @@ def python_check(path):
         return error.to_json()
 
 
-def python_ir(path):
+def python_ir(path, emit=ir.to_json):
     try:
         module = lowering.lower(checker.check(parsing.parse(Source(str(path), path.read_bytes()))))
     except Diagnostic as error:
         return error.to_json()
     ir.validate(module)
-    return ir.to_json(module)
+    return emit(module)
+
+
+def python_c(path):
+    return python_ir(path, lambda module: {'schema': 'anvil-c/0', 'code': emit_c.emit(module)})
 
 
 def corpus():
@@ -183,6 +187,27 @@ class RustParity(unittest.TestCase):
             extra[f'valid{seed}'] = generate.program(seed).encode()
         results = self.compare(extra, python_ir, '--ir')
         self.assertEqual({r['schema'] for r in results[-408:]}, {'anvil-ir/0'})
+
+    def test_same_c(self):
+        extra = {
+            # Each runtime helper alone, so a missing or extra one shows.
+            'helper_none': b'fn main() {}',
+            'helper_neg': b'fn main() { let a = 1 let b = -a }',
+            **{f'helper_{n}': f'fn main() {{ let a = 1 {op} 2 }}'.encode()
+               for n, op in enumerate(('+', '-', '*', '/', '%', '==', '<'))},
+            **{f'print_{n}': f'fn main() {{ print({value}) }}'.encode()
+               for n, value in enumerate(('1', 'true', '"a"'))},
+            'constants': 'fn main() { print(-9223372036854775808) print(-1) print("") print("\\"?é\\\\\\n") }'.encode(),
+            'positions': 'fn main() {\r\n\tprint("é") print(1 +\n 2) print("日本" ) print(3 * 4)\n\n}'.encode(),
+            'signatures': b'fn f() {} fn g(a: i64, b: bool, c: str) -> str { f() return c } '
+                          b'fn main() { g(1, true, "x") print(g(1, true, "x")) }',
+            # Registers are declared in block order, which is not their numeric order here.
+            'block_order': b'fn main() { let mut a = 0 while a < 3 { if a == 1 { print(a) } a = a + 1 } print(a) }',
+        }
+        for seed in range(400):
+            extra[f'valid{seed}'] = generate.program(seed).encode()
+        results = self.compare(extra, python_c, '--c')
+        self.assertEqual({r['schema'] for r in results[-416:]}, {'anvil-c/0'})
 
 
 if __name__ == '__main__':
