@@ -34,13 +34,15 @@ def interpret(program):
     return bytes(out), 0, ''
 
 
-def native(program, flags=()):
+def native(program, flags=(), stack=None):
+    """stack is a limit in KiB. Without one, the size depends on the system."""
     module = anvil.to_module(program)
     with tempfile.TemporaryDirectory() as tmp:
         exe = Path(tmp) / 'program'
         subprocess.run([CC, *STRICT, *flags, '-x', 'c', '-', '-o', str(exe)],
                        input=emit_c.emit(module).encode(), check=True)
-        done = subprocess.run([str(exe)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20)
+        limit = ['sh', '-c', f'ulimit -s {stack} && exec "$0"'] if stack else []
+        done = subprocess.run([*limit, str(exe)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20)
     return done.stdout, done.returncode, done.stderr.decode().strip()
 
 
@@ -127,7 +129,7 @@ class Conformance(unittest.TestCase):
         reasons = {'arrays': 'arrays do not fit on the stack', 'calls': 'too many nested calls'}
         jobs = [(name, flag) for name in cases for flag in ('-O0', '-O2')]
         with ThreadPoolExecutor(4) as pool:
-            results = pool.map(lambda job: native(frontend(Source('t', cases[job[0]][0].encode())), [job[1]]), jobs)
+            results = pool.map(lambda job: native(frontend(Source('t', cases[job[0]][0].encode())), [job[1]], 8176), jobs)
             for (name, flag), found in zip(jobs, results):
                 text, out, reason, place = cases[name]
                 position = '%d:%d' % Source('t', text.encode()).position(text.index(place))
