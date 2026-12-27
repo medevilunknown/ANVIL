@@ -1,10 +1,11 @@
-//! JSON output for the anvil-ast/0, anvil-types/0, anvil-ir/0, anvil-c/0 and
-//! anvil-diagnostic/1 schemas.
+//! JSON output for the anvil-ast/0, anvil-types/0, anvil-ir/0, anvil-effects/0,
+//! anvil-c/0 and anvil-diagnostic/1 schemas.
 
 use std::fmt::Write;
 
 use crate::ast::{Block, Expr, ExprKind, Function, Name, Program, Stmt, StmtKind};
 use crate::checker::{Facts, Type};
+use crate::effects;
 use crate::ir::{self, Constant, Module, Op, Terminator};
 use crate::source::{Diagnostic, Lines, Span};
 
@@ -59,6 +60,27 @@ pub fn module(module: &Module) -> String {
         ])
     });
     object(&[("schema", quote("anvil-ir/0")), ("functions", functions)])
+}
+
+pub fn effects(module: &Module) -> String {
+    let summary = effects::summarize(module);
+    let numbered: Vec<_> = module.functions.iter().enumerate().collect();
+    let functions = list(&numbered, |(n, function)| {
+        let effects = list(&summary.of(*n), |(effect, path)| {
+            let path = list(path, |step| {
+                let callee = if let Op::Call(name, _) = &step.item.op { quote(name) } else { "null".into() };
+                object(&[
+                    ("function", quote(step.function)),
+                    ("op", quote(step.item.op.name())),
+                    ("callee", callee),
+                    ("span", span(step.item.span)),
+                ])
+            });
+            object(&[("effect", quote(effect.name())), ("path", path)])
+        });
+        object(&[("name", quote(&function.name)), ("effects", effects)])
+    });
+    object(&[("schema", quote("anvil-effects/0")), ("functions", functions)])
 }
 
 pub fn c(code: &str) -> String {

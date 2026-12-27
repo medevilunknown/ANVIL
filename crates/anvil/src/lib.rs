@@ -7,6 +7,7 @@
 
 pub mod ast;
 pub mod checker;
+pub mod effects;
 pub mod emit_c;
 pub mod ir;
 pub mod json;
@@ -24,6 +25,8 @@ pub enum Stage {
     Check,
     /// The validated IR.
     Ir,
+    /// What each function can do.
+    Effects,
     /// Portable C11.
     C,
 }
@@ -39,6 +42,7 @@ pub fn describe(file: &str, data: &[u8], stage: Stage) -> (bool, String) {
         Stage::Parse => Ok(json::program(&program)),
         Stage::Check => checker::check(&program).map(|facts| json::facts(&facts)),
         Stage::Ir => module(file, &program).map(|module| json::module(&module)),
+        Stage::Effects => module(file, &program).map(|module| json::effects(&module)),
         Stage::C => module(file, &program).map(|module| json::c(&emit_c::emit(&module, text))),
     });
     match result {

@@ -9,7 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anvil::ir::{self, Module};
 use anvil::source::{self, Diagnostic};
-use anvil::{checker, emit_c, json, parser};
+use anvil::{checker, effects, emit_c, json, parser};
 
 const HELP: &str = "\
 usage: anvil ACTION FILE.mend [--json] [--cc CC]
@@ -18,12 +18,13 @@ actions:
   check     validate without running anything
   run       compile and run
   build     write a native executable to build/
+  effects   show what each function can do, and through which calls
   emit-ast  print the syntax tree as JSON
   emit-ir   print the typed intermediate representation
   emit-c    print the generated C11
 
 options:
-  --json    machine-readable diagnostics, and JSON for emit-ir
+  --json    machine-readable diagnostics, and JSON for effects and emit-ir
   --cc CC   C11 compiler executable, defaults to the CC variable or cc
 ";
 
@@ -32,6 +33,7 @@ enum Action {
     Check,
     Run,
     Build,
+    Effects,
     EmitAst,
     EmitIr,
     EmitC,
@@ -104,6 +106,7 @@ fn parse(mut words: impl Iterator<Item = OsString>) -> Result<Option<Args>, Stri
         Some("check") => Action::Check,
         Some("run") => Action::Run,
         Some("build") => Action::Build,
+        Some("effects") => Action::Effects,
         Some("emit-ast") => Action::EmitAst,
         Some("emit-ir") => Action::EmitIr,
         Some("emit-c") => Action::EmitC,
@@ -138,6 +141,8 @@ fn execute(args: &Args) -> Result<u8, Failure> {
     }
     let module = anvil::module(&file, &program).map_err(|errors| reject(text, &errors))?;
     match args.action {
+        Action::Effects if args.json => print(&(json::effects(&module) + "\n")).map(|()| 0),
+        Action::Effects => print(&(effects::to_text(&module, text) + "\n")).map(|()| 0),
         Action::EmitIr if args.json => print(&(json::module(&module) + "\n")).map(|()| 0),
         Action::EmitIr => print(&(ir::to_text(&module, text) + "\n")).map(|()| 0),
         Action::EmitC => print(&emit_c::emit(&module, text)).map(|()| 0),
