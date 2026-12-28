@@ -23,7 +23,7 @@ All files are in [compiler](../compiler). The language they implement is specifi
 2. **Tree.** The parser limits nesting and expression depth to 128, so later recursive passes are bounded. The checker limits types in the same way, because `let b = [a]` can make them deeper with every line. A value can have at most 2^28 bytes. A syntax error ends compilation.
 3. **IR.** A function is a control flow graph. A *slot* holds a named binding and may be stored repeatedly. A *register* is assigned once. An array or structure lives only in a slot. A register refers to it or to a part of it: `index` and `part` go from a value to one inside it, `read` and `write` work on an `i64`, `bool` or `str`. Operands are evaluated left to right. `&&` and `||` become branches. An assignment makes the new value directly in its place, unless the value uses the variable that is assigned. Then it is finished in an unnamed slot and copied.
 4. **Validation.** `ir.validate` checks operand types, call signatures, branch targets, and that a register is defined on every path that uses it. A failure is a compiler bug, not a source error.
-5. **Effects.** Each IR instruction lists its own effects: `io` for print, `trap` for checked arithmetic, for `index`, and for calls, which stop when the stack is used up. `effects.py` adds up what a function can do through all its calls: `io`, `arithmetic` (a checked operator), `recursion` (it can reach a function that leads back to itself) and `copy` (a `copy` instruction, or a `fill` with an array or structure that exists already), with the size from `layout.py`. Conditions are not evaluated, so a claim covers more than any run does, and a missing effect is a promise. A wrong index is not an effect: a function that denies `arithmetic` can still stop because of one. Each effect comes with a shortest path to its cause. `@deny(...)` before a function is a contract. `effects.enforce` runs after validation for every action except `emit-ast`, and only once the program has no other errors.
+5. **Effects.** Each IR instruction lists its own effects: `io` for print, `trap` for checked arithmetic, for `index`, and for calls, which stop when the stack is used up. `effects.py` adds up what a function can do through all its calls: `io`, `arithmetic` (a checked operator), `recursion` (it can reach a function that leads back to itself) and `copy` (a `copy` instruction, or a `fill` with an array or structure that exists already), with the size from `layout.py`. Conditions are not evaluated, so a claim covers more than any run does, and a missing effect is a promise. A wrong index is not an effect: a function that denies `arithmetic` can still stop because of one. Each effect comes with a shortest path to its cause. `@deny(...)` before a function is a contract. `effects.enforce` runs after validation for every action except `emit-ast` and `graph`, and only once the program has no other errors. `graph` reports broken contracts instead of failing.
 6. **C backend.** Strings are emitted as fixed-width octal escapes, so source text cannot become C syntax. Signed overflow, division and array indexes are checked before the operation, so the generated arithmetic avoids C undefined behaviour. Loops are emitted with `goto`, because C11 lets a compiler assume some `while` loops terminate.
 7. **Driver.** `check`, `interpret` and the `emit` actions never start a C compiler. `run` uses a temporary executable. Generated programs are compiled at `-O2`.
 
@@ -34,13 +34,25 @@ All files are in [compiler](../compiler). The language they implement is specifi
 | `emit-ast FILE` | `anvil-ast/0` |
 | `emit-ir FILE --json` | `anvil-ir/0` |
 | `effects FILE --json` | `anvil-effects/0` |
+| `graph FILE` | `anvil-graph/0` |
 | any action with `--json`, on stderr | `anvil-diagnostic/1` |
 | `anvil-dump --check FILE...`, one line per file | `anvil-types/0` or `anvil-diagnostic/1` |
 | `anvil-dump --ir FILE...`, one line per file | `anvil-ir/0` or `anvil-diagnostic/1` |
 | `anvil-dump --effects FILE...`, one line per file | `anvil-effects/0` or `anvil-diagnostic/1` |
+| `anvil-dump --graph FILE...`, one line per file | `anvil-graph/0` or `anvil-diagnostic/1` |
 | `anvil-dump --c FILE...`, one line per file | `anvil-c/0` or `anvil-diagnostic/1` |
 
 Version 0 schemas can change without notice.
+
+`graph` is for tools that draw a program, such as [Revim](https://github.com/medevilunknown/revim). It answers even when a contract is broken, because that is when a picture helps most:
+
+- `functions` holds one entry for each function: `name`, `line`, `column` and `span` of the name, `body` with the span of the whole function, `params` and `result`.
+- `calls` names each function called once, with every place that calls it in `sites`.
+- `denies` lists the contract. `kept` is false if the function can reach that effect.
+- `effects` lists what the function can do. `path` leads from it to a cause, with a sentence for each step in `reason`.
+- `errors` holds the broken contracts, written as in `anvil-diagnostic/1`. It can be shorter than the list of contracts with `kept: false`, because only the function closest to the cause gets an error.
+
+A program with any other error has no graph. The command then fails with the usual diagnostic.
 
 ## Rust version
 
