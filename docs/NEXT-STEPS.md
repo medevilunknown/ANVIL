@@ -2,7 +2,7 @@
 
 Start here in a new session, after `python3 -m tests.parallel`.
 
-1. The first programs in Mend that use C functions, `wc` and a zlib round trip, needed an adapter in C, because Mend has no bytes. Decide how bytes and text reach C. The gaps in calling C are in [STATUS](STATUS.md).
+1. Bytes reach C as arrays of `u8`. Decide how text does: C wants `char *` with a zero at the end, and a `str` is a constant without operations. A C function that changes a number of its caller, as in `unsigned long *size`, also still needs an adapter. The gaps in calling C are in [STATUS](STATUS.md).
 2. `ranges.py` leaves out checks. It does not see that a counter cannot pass the number of rounds of its loop, it forgets what the left side of `&&` says after the condition, and it looks at one function at a time. Counters matter most: in `wc` they are most of what checks cost.
 3. ([issue 9](https://github.com/medevilunknown/ANVIL/issues/9)) Decide how people get the Rust version: prebuilt executables from CI, and whether Mend pins a binary, a crate or keeps the Python copy. The Python version works offline without a build, so it stays pinned until this is settled.
 4. ([Mend issue 4](https://github.com/medevilunknown/Mend/issues/4)) Decide in a Mend RFC whether a discarded function result should be an error. It is accepted now.

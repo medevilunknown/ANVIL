@@ -146,6 +146,7 @@ class Foreign(unittest.TestCase):
 
     def test_the_message_names_the_line_in_mend(self):
         for text, message in (('is_true(a: i64) -> i64', b'i64_given_to_a_C_bool'),
+                              ('is_true(a: u8) -> i64', b'u8_given_to_a_C_bool'),
                               ('unknown() -> i64', b'unknown is declared without its parameters'),
                               ('hidden(n: i64) -> bool', b'hidden does not give a C bool')):
             name = self.write(f'// One line above.\nextern "stats.h" fn {text}\nfn main() {{ }}\n')
@@ -252,6 +253,63 @@ fn main() {
         self.assertEqual(*(self.anvil(driver, 'emit-c', name).stdout for driver in ('python', list(self.drivers)[-1])))
         for action in (('emit-ir', name, '--json'), ('emit-ast', name), ('effects', name, '--json')):
             self.assertEqual(*(json.loads(self.anvil(d, *action).stdout) for d in ('python', list(self.drivers)[-1])))
+
+    BYTES = '''#include <stdbool.h>
+#include <stdint.h>
+static inline uint8_t next(uint8_t b) { return (uint8_t)(b + 1); }
+static inline int64_t wide(int64_t n) { return n; }
+static inline int as_int(int n) { return n; }
+static inline unsigned as_unsigned(unsigned n) { return n; }
+static inline bool flag(bool b) { return b; }
+static inline signed char with_sign(signed char c) { return c; }
+static inline int64_t sum(const uint8_t *list, int64_t n) { int64_t s = 0; for (int64_t i = 0; i < n; i++) s += list[i]; return s; }
+static inline void fill(unsigned char *list, int64_t n) { for (int64_t i = 0; i < n; i++) list[i] = (unsigned char)(250 + i); }
+static inline int64_t any(const void *memory) { return memory != 0; }
+static inline int64_t signs(const signed char *list) { return list[0]; }
+static inline int64_t numbers(const int64_t *list) { return list[0]; }
+'''
+
+    def test_bytes(self):
+        (self.tmp / 'bytes.h').write_text(self.BYTES)
+        name = self.write('''extern "bytes.h" fn next(b: u8) -> u8
+extern "bytes.h" fn wide(b: u8) -> i64
+extern "bytes.h" fn as_int(b: u8) -> i64
+extern "bytes.h" fn as_unsigned(b: u8) -> i64
+extern "bytes.h" fn flag(b: bool) -> u8
+extern "bytes.h" fn sum(list: [6 of u8], n: i64) -> i64
+extern "bytes.h" fn fill(mut list: [6 of u8], n: i64)
+extern "bytes.h" fn any(list: [6 of u8]) -> i64
+fn main() {
+    print(next(u8(254))) print(next(u8(255)))
+    print(wide(u8(200)) + as_int(u8(200)) + as_unsigned(u8(200))) print(flag(true))
+    let mut list = [6 of u8(255)]
+    print(sum(list, list.len)) fill(mut list, 6) print(sum(list, 6)) print(list[5]) print(any(list))
+}
+''')
+        for driver in self.drivers:
+            for flags in ((), ('--test-claims',)):
+                with self.subTest(driver, flags=flags):
+                    done = self.anvil(driver, 'run', name, *flags)
+                    self.assertEqual((done.returncode, done.stdout, done.stderr), (0, b'255\n0\n600\n1\n1530\n1515\n255\n1\n', b''))
+        self.assertEqual(*(self.anvil(driver, 'emit-c', name).stdout for driver in ('python', list(self.drivers)[-1])))
+        for action in (('emit-ir', name, '--json'), ('emit-ast', name), ('effects', name, '--json')):
+            self.assertEqual(*(json.loads(self.anvil(d, *action).stdout) for d in ('python', list(self.drivers)[-1])))
+
+    def test_wrong_bytes_are_refused(self):
+        (self.tmp / 'bytes.h').write_text(self.BYTES)
+        for what, text in {'a larger number for a byte': 'next(n: i64) -> u8', 'a larger number as a byte': 'wide(n: i64) -> u8',
+                           'an int as a byte': 'as_int(b: u8) -> u8', 'a byte for a bool': 'flag(b: u8) -> bool',
+                           'a byte for a signed char': 'with_sign(b: u8) -> i64', 'signed elements': 'signs(a: [2 of u8]) -> i64',
+                           'a signed char as a byte': 'with_sign(b: bool) -> u8',
+                           'bytes for numbers': 'numbers(a: [16 of u8]) -> i64', 'numbers for bytes': 'sum(a: [2 of i64], n: i64) -> i64',
+                           'an array for a bool': 'flag(a: [2 of u8]) -> bool',
+                           'C may change what is not lent': 'fill(a: [2 of u8], n: i64)', 'an array for a byte': 'next(a: [2 of u8]) -> u8'}.items():
+            name = self.write(f'extern "bytes.h" fn {text}\nfn main() {{ }}')
+            for driver in self.drivers:
+                with self.subTest(what, driver=driver):
+                    done = self.anvil(driver, 'run', name)
+                    self.assertEqual((done.returncode, done.stdout), (1, b''))
+                    self.assertIn(b' did not accept the program. Compare its extern declarations', done.stderr)
 
     def test_wrong_arrays_are_refused(self):
         (self.tmp / 'arrays.h').write_text(self.ARRAYS)

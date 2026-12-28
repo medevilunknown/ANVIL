@@ -191,6 +191,11 @@ const INDEX: &str = r#"static inline size_t anvil_index(int64_t index, int64_t s
   return (size_t)index;
 }"#;
 
+const NARROW: &str = r#"static inline uint8_t anvil_narrow(int64_t value, int line, int column) {
+  if (value < 0 || value > 255) anvil_trap("number does not fit in u8", line, column);
+  return (uint8_t)value;
+}"#;
+
 const PRINT_I64: &str = r#"static void anvil_print_i64(int64_t value) {
   if (printf("%" PRId64 "\n", value) < 0) exit(1);
 }"#;
@@ -210,11 +215,12 @@ enum Helper {
     Binary(BinaryOp),
     Neg,
     Index,
+    Narrow,
     /// Of a value of this type.
     Print(&'static str),
 }
 
-const HELPERS: [Helper; 10] = [
+const HELPERS: [Helper; 11] = [
     Helper::Binary(BinaryOp::Add),
     Helper::Binary(BinaryOp::Sub),
     Helper::Binary(BinaryOp::Mul),
@@ -222,6 +228,7 @@ const HELPERS: [Helper; 10] = [
     Helper::Binary(BinaryOp::Rem),
     Helper::Neg,
     Helper::Index,
+    Helper::Narrow,
     Helper::Print("i64"),
     Helper::Print("bool"),
     Helper::Print("str"),
@@ -233,11 +240,8 @@ impl Helper {
             Op::Binary(op, ..) if op.is_arithmetic() => Some(Helper::Binary(*op)),
             Op::Neg(_) => Some(Helper::Neg),
             Op::Index(..) => Some(Helper::Index),
-            Op::Print(value) => Some(Helper::Print(match types.of[value] {
-                Type::I64 => "i64",
-                Type::Bool => "bool",
-                _ => "str",
-            })),
+            Op::Narrow(_) => Some(Helper::Narrow),
+            Op::Print(value) => Some(Helper::Print(printed(&types.of[value]))),
             _ => None,
         }
     }
@@ -259,6 +263,7 @@ impl Helper {
             }
             Helper::Neg => NEG.into(),
             Helper::Index => INDEX.into(),
+            Helper::Narrow => NARROW.into(),
             Helper::Print("i64") => PRINT_I64.into(),
             Helper::Print("bool") => PRINT_BOOL.into(),
             Helper::Print(_) => PRINT_STR.into(),
@@ -362,6 +367,14 @@ pub fn emit(module: &Module, text: &str, test_claims: bool, keep_checks: bool) -
     parts.join("\n\n") + "\n"
 }
 
+/// The arguments of calls that look for a C bool. The name appears in the error.
+const GIVEN: [(&str, &str); 4] = [
+    ("int64_t", "i64_given_to_a_C_bool"),
+    ("uint8_t", "u8_given_to_a_C_bool"),
+    ("int64_t", "array_given_to_a_C_bool"),
+    ("uint8_t", "bytes_given_to_a_C_bool"),
+];
+
 /// A function around each C function. Only these use the header.
 fn foreign(externs: &[Extern], lines: &Lines, watched: &HashSet<&str>) -> String {
     let mut seen = HashSet::new();
@@ -375,12 +388,16 @@ fn foreign(externs: &[Extern], lines: &Lines, watched: &HashSet<&str>) -> String
         if params.iter().any(|ty| *ty != Type::Bool) {
             let args = params.iter().map(|ty| match ty {
                 Type::I64 => "&i64_given_to_a_C_bool",
+                Type::U8 => "&u8_given_to_a_C_bool",
                 Type::Bool => "true",
+                Type::Ref(array) if array.array().is_some_and(|array| array.element == Type::U8) => {
+                    "&bytes_given_to_a_C_bool"
+                }
                 _ => "&array_given_to_a_C_bool",
             });
             let args = args.collect::<Vec<_>>().join(", ");
-            let given = ["i64_given_to_a_C_bool", "array_given_to_a_C_bool"].into_iter().filter(|name| args.contains(name));
-            let given: String = given.map(|name| format!("int64_t {name} = 0; ")).collect();
+            let given = GIVEN.iter().filter(|(_, name)| args.contains(name));
+            let given: String = given.map(|(ty, name)| format!("{ty} {name} = 0; ")).collect();
             probes.push(line.clone());
             probes.push(format!(
                 "static inline void anvil_i64_{name}(void) {{ {given}(void)({name})({args}); }}"
@@ -531,6 +548,7 @@ fn array_bytes(f: &Function, sizes: &Sizes) -> u64 {
 fn c_type(ty: &Type) -> String {
     match ty {
         Type::I64 => "int64_t".into(),
+        Type::U8 => "uint8_t".into(),
         Type::Bool => "bool".into(),
         Type::Str => "anvil_str".into(),
         Type::Unit => "void".into(),
@@ -662,7 +680,13 @@ fn instruction(item: &Instruction, f: &Function, types: &Types, lines: &Lines, s
             format!("anvil_c_{name}({})", args.join(", "))
         }
         Op::Not(value) => format!("!r{value}"),
-        Op::Print(value) => format!("anvil_print_{}(r{value})", types.of[value]),
+        Op::Widen(value) => format!("r{value}"),
+        Op::Narrow(value) if !types.needs_check(item) => format!("(uint8_t)r{value}"),
+        Op::Narrow(value) => {
+            let (line, column) = lines.position(item.span.start);
+            format!("anvil_narrow(r{value}, {line}, {column})")
+        }
+        Op::Print(value) => format!("anvil_print_{}(r{value})", printed(&types.of[value])),
         Op::Neg(value) if !types.needs_check(item) => format!("-r{value}"),
         Op::Neg(value) => {
             let (line, column) = lines.position(item.span.start);
@@ -677,6 +701,15 @@ fn instruction(item: &Instruction, f: &Function, types: &Types, lines: &Lines, s
     match &item.result {
         Some((register, _)) => format!("r{register} = {value}"),
         None => value,
+    }
+}
+
+/// The helper that prints a value. C turns a byte into the same number.
+fn printed(ty: &Type) -> &'static str {
+    match ty {
+        Type::I64 | Type::U8 => "i64",
+        Type::Bool => "bool",
+        _ => "str",
     }
 }
 

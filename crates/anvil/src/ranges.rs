@@ -97,7 +97,7 @@ type Types<'a> = HashMap<Register, &'a Type>;
 struct Walk<'a> {
     types: &'a Types<'a>,
     state: State,
-    /// Of i64 registers.
+    /// Of i64 registers, and of u8 registers made from one.
     ranges: HashMap<Register, Range>,
     /// How often each slot was changed.
     stores: HashMap<SlotId, usize>,
@@ -228,6 +228,19 @@ impl<'a> Walk<'a> {
                     self.unneeded.insert(register);
                 }
                 return self.narrow(*index, 0, length - 1);
+            }
+            Op::Narrow(value) => {
+                let (low, high) = self.range(*value);
+                if 0 <= low && high <= 255 {
+                    self.unneeded.insert(register);
+                }
+                self.ranges.insert(register, (low.max(0), high.min(255)));
+                return self.narrow(*value, 0, 255);
+            }
+            Op::Widen(value) => {
+                let (low, high) = self.range(*value);
+                self.ranges.insert(register, (low.max(0), high.min(255)));
+                return true;
             }
             Op::Neg(value) => {
                 let (low, high) = self.range(*value);

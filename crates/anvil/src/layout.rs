@@ -12,6 +12,7 @@ pub const LIMIT: u64 = 1 << 28;
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Type {
     I64,
+    U8,
     Bool,
     Str,
     /// The result of a function that returns nothing. It has no name in source.
@@ -66,8 +67,23 @@ impl Type {
     pub fn scalar(name: &str) -> Option<Type> {
         match name {
             "i64" => Some(Type::I64),
+            "u8" => Some(Type::U8),
             "bool" => Some(Type::Bool),
             "str" => Some(Type::Str),
+            _ => None,
+        }
+    }
+
+    /// The type that a call with this name converts to, as in u8(n) and i64(b).
+    pub fn conversion(name: &str) -> Option<Type> {
+        Type::scalar(name).filter(|ty| ty.convertible().is_some())
+    }
+
+    /// The type that can be converted to this one.
+    pub fn convertible(&self) -> Option<Type> {
+        match self {
+            Type::I64 => Some(Type::U8),
+            Type::U8 => Some(Type::I64),
             _ => None,
         }
     }
@@ -87,6 +103,7 @@ impl fmt::Display for Type {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Type::I64 => f.write_str("i64"),
+            Type::U8 => f.write_str("u8"),
             Type::Bool => f.write_str("bool"),
             Type::Str => f.write_str("str"),
             Type::Unit => f.write_str("unit"),
@@ -112,7 +129,7 @@ pub type Sizes = HashMap<Rc<str>, Measure>;
 pub fn measure(ty: &Type, structs: &Sizes) -> Measure {
     let (size, align) = match ty {
         Type::I64 => (8, 8),
-        Type::Bool => (1, 1),
+        Type::U8 | Type::Bool => (1, 1),
         // An address and a size.
         Type::Str => (16, 8),
         Type::Array(array) => {
