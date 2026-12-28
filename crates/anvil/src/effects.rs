@@ -193,12 +193,18 @@ fn circles(calls: &[Vec<(&Instruction, usize)>], callers: &[Vec<usize>]) -> Vec<
 
 /// Check the contracts of a program that was accepted, given its IR.
 pub fn enforce(program: &Program, module: &Module) -> Result<(), Vec<Diagnostic>> {
-    let contracts = program.functions.iter().flat_map(|f| f.deny.iter().map(|d| (f.name.text.as_str(), d.text.as_str())));
-    let denied_by: HashSet<_> = contracts.collect();
-    if denied_by.is_empty() {
+    if program.functions.iter().all(|function| function.deny.is_empty()) {
         return Ok(());
     }
-    let (summary, mut errors) = (summarize(module), Vec::new());
+    let errors = broken(program, &summarize(module));
+    if errors.is_empty() { Ok(()) } else { Err(errors) }
+}
+
+/// An error for every broken contract.
+pub fn broken(program: &Program, summary: &Summary<'_>) -> Vec<Diagnostic> {
+    let contracts = program.functions.iter().flat_map(|f| f.deny.iter().map(|d| (f.name.text.as_str(), d.text.as_str())));
+    let denied_by: HashSet<_> = contracts.collect();
+    let mut errors = Vec::new();
     for (n, function) in program.functions.iter().enumerate().filter(|(_, function)| !function.deny.is_empty()) {
         let found = summary.of(n);
         for denied in &function.deny {
@@ -214,10 +220,11 @@ pub fn enforce(program: &Program, module: &Module) -> Result<(), Vec<Diagnostic>
             errors.push(*error);
         }
     }
-    if errors.is_empty() { Ok(()) } else { Err(errors) }
+    errors
 }
 
-fn reason(step: &Step<'_>, last: bool) -> String {
+/// What a step does, in words. The last step of a path causes the effect.
+pub fn reason(step: &Step<'_>, last: bool) -> String {
     let name = step.function;
     if let Some(Copied { bytes, rebuilt }) = step.copied {
         let why = if rebuilt { ", because the new value uses the old one" } else { "" };

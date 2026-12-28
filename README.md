@@ -152,6 +152,7 @@ Run any of these as `python3 compiler/anvil.py COMMAND examples/primes.mend`.
 | `interpret` | Run with the reference interpreter |
 | `effects` | Show whether each function can print, use checked arithmetic or recurse, and through which calls |
 | `emit-ast` | Print the syntax tree as JSON |
+| `graph` | Print functions, calls, effects and contracts as JSON for tools that draw a program. Works even if a contract is broken |
 | `emit-ir` | Print the typed IR with source positions and effects. Add `--json` for tools |
 | `emit-c` | Print the C11 program |
 | `run` | Compile and run |

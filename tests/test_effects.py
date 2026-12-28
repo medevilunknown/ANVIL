@@ -26,6 +26,10 @@ def claims(found):
     return {name: set(paths) for name, paths in found.items()}
 
 
+def check(text):
+    return anvil.to_module(frontend(Source('test.mend', text.encode())))
+
+
 def deny(text, seed):
     """Put random contracts on the functions. Returns the text and what each function denies."""
     rng, denied = random.Random(seed), {}
@@ -266,6 +270,63 @@ fn main() {}
         self.assertEqual(total, ALL, 'the programs do not show every effect')
 
 
+class Graph(unittest.TestCase):
+    TEXT = '''@deny(io, copy)
+fn area(w: i64, h: i64) -> i64 {
+    log(w)
+    log(h)
+    return w * h
+}
+fn log(n: i64) { print(n) }
+fn main() { print(area(3, 4)) }
+'''
+
+    def graph(self, text):
+        return effects.to_graph(*anvil.unchecked(frontend(Source('test.mend', text.encode()))))
+
+    def test_broken_contract(self):
+        graph = self.graph(self.TEXT)
+        self.assertEqual((graph['schema'], graph['file']), ('anvil-graph/0', 'test.mend'))
+        area, log, main = graph['functions']
+        self.assertEqual((area['name'], area['line'], area['column'], area['result']), ('area', 2, 4, 'i64'))
+        self.assertEqual(area['params'], [{'name': 'w', 'type': 'i64'}, {'name': 'h', 'type': 'i64'}])
+        self.assertEqual((log['result'], log['denies'], log['calls']), (None, [], []))
+        self.assertEqual([(d['effect'], d['line'], d['column'], d['kept']) for d in area['denies']],
+                         [('io', 1, 7, False), ('copy', 1, 11, True)])
+        # One entry for each function called, with every place that calls it.
+        self.assertEqual([(c['callee'], [(s['line'], s['column']) for s in c['sites']]) for c in area['calls']],
+                         [('log', [(3, 5), (4, 5)])])
+        self.assertEqual([c['callee'] for c in main['calls']], ['area'])
+        io = area['effects'][0]
+        self.assertEqual((io['effect'], [(s['function'], s['reason'], s['line']) for s in io['path']]),
+                         ('io', [('area', 'area calls log', 3), ('log', 'log prints', 7)]))
+        with self.assertRaises(Diagnostic) as caught:
+            check(self.TEXT)
+        self.assertEqual(graph['errors'], caught.exception.to_json()['errors'])
+
+    def test_contracts_agree_with_the_checker(self):
+        broken = 0
+        for seed in range(150):
+            text = deny(call_graph(seed)[0], seed)[0]
+            graph = self.graph(text)
+            try:
+                check(text)
+                errors = []
+            except Diagnostic as error:
+                errors = error.to_json()['errors']
+            self.assertEqual(graph['errors'], errors, text)
+            # A function on the way that denies the same effect has the error, so there can be fewer errors.
+            failed = [d for f in graph['functions'] for d in f['denies'] if not d['kept']]
+            self.assertEqual(bool(failed), bool(errors), text)
+            self.assertGreaterEqual(len(failed), len(errors), text)
+            for f in graph['functions']:
+                self.assertEqual({d['effect'] for d in f['denies'] if not d['kept']},
+                                 {d['effect'] for d in f['denies']} & {e['effect'] for e in f['effects']}, text)
+            broken += bool(errors)
+        self.assertGreater(broken, 20)
+        self.assertLess(broken, 150)
+
+
 @unittest.skipUnless(shutil.which('cargo'), 'cargo is not installed')
 class RustEffects(test_differential.RustParity):
     # Only the comparison helper is wanted, not the inherited tests.
@@ -279,6 +340,34 @@ class RustEffects(test_differential.RustParity):
         results = self.compare(extra, lambda path: python_ir(path, effects.to_json), '--effects')
         self.assertEqual({r['schema'] for r in results[-400:]}, {'anvil-effects/0'})
         self.assertEqual({r['schema'] for r in results[-800:-400]}, {'anvil-effects/0', 'anvil-diagnostic/1'})
+
+    def test_same_graphs(self):
+        extra = {f'graph{seed}': deny(call_graph(seed)[0], seed)[0].encode() for seed in range(400)}
+        extra.update({f'valid{seed}': generate.program(seed).encode() for seed in range(200)})
+        extra['wide'] = 'fn b() { print("é日本") } @deny(io) fn a() { print("日本") b() } fn main() { a() a() }'.encode()
+
+        def python(path):
+            try:
+                return effects.to_graph(*anvil.unchecked(frontend(Source(str(path), path.read_bytes()))))
+            except Diagnostic as error:
+                return error.to_json()
+
+        results = self.compare(extra, python, '--graph')
+        self.assertEqual({r['schema'] for r in results[-601:]}, {'anvil-graph/0'})
+
+    def test_graph_command(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'test.mend'
+            for command in ([ANVIL], ['python3', 'compiler/anvil.py']):
+                with self.subTest(command):
+                    path.write_text(Graph.TEXT)
+                    # A broken contract is part of the answer, not a reason to give none.
+                    done = subprocess.run([*command, 'graph', str(path)], stdout=subprocess.PIPE, check=True)
+                    graph = json.loads(done.stdout)
+                    self.assertEqual((graph['file'], len(graph['errors'])), (str(path), 1))
+                    path.write_text('fn main() { x }')
+                    done = subprocess.run([*command, 'graph', str(path)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                    self.assertEqual((done.returncode, done.stdout), (1, b''))
 
     def test_command(self):
         text = '''fn show(n: i64) {
