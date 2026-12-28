@@ -1,0 +1,32 @@
+// A matrix product, and arrays of different lengths inside each other.
+fn product(a: [2 of [3 of i64]], b: [3 of [2 of i64]]) -> [2 of [2 of i64]] {
+    let mut out = [2 of [2 of 0]]
+    let mut i = 0
+    while i < out.len {
+        let mut j = 0
+        while j < out[i].len {
+            let mut k = 0
+            while k < b.len {
+                out[i][j] = out[i][j] + a[i][k] * b[k][j]
+                k = k + 1
+            }
+            j = j + 1
+        }
+        i = i + 1
+    }
+    return out
+}
+
+fn sum(row: [2 of i64]) -> i64 {
+    return row[0] + row[1]
+}
+
+fn main() {
+    let c = product([[1, 2, 3], [4, 5, 6]], [[7, 8], [9, 10], [11, 12]])
+    print(c[0][0])
+    print(c[0][1])
+    print(sum(c[1]))
+    let words: [1 of [2 of [1 of str]]] = [[["a"], ["b"]]]
+    print(words[0][1][0])
+    print(words[0].len)
+}

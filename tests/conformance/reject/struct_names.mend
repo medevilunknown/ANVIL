@@ -1,0 +1,11 @@
+struct Point { x: i64, x: bool, y: What, z: [2 of main] }
+struct Point { x: i64 }
+struct f { x: i64 }
+struct str { x: i64 }
+struct unit { x: i64 }
+fn f(a: Point) -> str {
+    return a.x
+}
+fn main() {
+    let a: What = f(1)
+}

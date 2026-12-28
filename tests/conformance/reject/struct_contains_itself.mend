@@ -1,0 +1,9 @@
+struct A { a: A }
+struct B { n: i64, c: [2 of C] }
+struct C { d: D }
+struct D { b: [3 of [4 of B]], a: A }
+struct E { d: D }
+fn main() {
+    let mut e = 1
+    e = true
+}

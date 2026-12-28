@@ -39,11 +39,21 @@ pub enum ExprKind {
     Unary { op: &'static str, operand: Box<Expr> },
     Binary { op: &'static str, left: Box<Expr>, right: Box<Expr> },
     Call { name: Name, args: Vec<Expr> },
+    /// A new structure.
+    Make { name: Name, fields: Vec<Init> },
     Array(Vec<Expr>),
     /// An array with length copies of one value.
     Fill { length: u32, value: Box<Expr> },
     Index { base: Box<Expr>, index: Box<Expr> },
     Field { base: Box<Expr>, name: Name },
+}
+
+/// The value for one field of a new structure.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Init {
+    pub span: Span,
+    pub name: Name,
+    pub value: Expr,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -62,7 +72,8 @@ pub struct Stmt {
 pub enum StmtKind {
     Let { name: Name, mutable: bool, ty: Option<TypeNode>, value: Expr },
     Assign { name: Name, value: Expr },
-    AssignItem { name: Name, index: Expr, value: Expr },
+    /// To a part of a value. The place is an Index or Field that starts at a Name.
+    AssignPlace { place: Expr, value: Expr },
     Print(Expr),
     Call(Expr),
     /// An else-if is a block holding one If.
@@ -71,6 +82,7 @@ pub enum StmtKind {
     Return(Option<Expr>),
 }
 
+/// A parameter, or a field of a structure.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Param {
     pub span: Span,
@@ -83,6 +95,13 @@ impl Param {
     pub fn name_span(&self) -> Span {
         Span::new(self.span.start, self.span.start + self.name.len())
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Struct {
+    pub span: Span,
+    pub name: Name,
+    pub fields: Vec<Param>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -99,5 +118,6 @@ pub struct Function {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Program {
     pub span: Span,
+    pub structs: Vec<Struct>,
     pub functions: Vec<Function>,
 }

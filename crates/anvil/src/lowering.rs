@@ -4,21 +4,32 @@
 
 use std::collections::HashMap;
 
-use crate::ast::{self, Expr, ExprKind, Program, Stmt, StmtKind, TypeNode};
-use crate::checker::{Array, Facts, Type};
+use crate::ast::{self, Expr, ExprKind, Program, Stmt, StmtKind};
+use crate::checker::Facts;
+use crate::layout::Type;
 use crate::ir::{
-    BinaryOp, Block, BlockId, Constant, End, Function, Instruction, Module, Op, Register, Slot, SlotId, Terminator,
+    BinaryOp, Block, BlockId, Constant, End, Function, Instruction, Module, Op, Register, Slot, SlotId, Struct, Terminator,
 };
 use crate::source::Span;
 
 /// The program must be the one the facts came from.
 pub fn lower(program: &Program, facts: &Facts) -> Module {
-    Module { functions: program.functions.iter().map(|f| function(f, facts)).collect() }
+    let slots = |s: &ast::Struct| s.fields.iter().map(|f| Slot { name: f.name.clone(), ty: Type::parse(&f.ty) }).collect();
+    let structs: Vec<_> =
+        program.structs.iter().map(|s| Struct { name: s.name.text.clone(), fields: slots(s) }).collect();
+    let numbered = |s: &'_ Struct| s.fields.iter().enumerate().map(|(n, f)| (f.name.clone(), (n, f.ty.clone()))).collect();
+    let fields = structs.iter().map(|s| (s.name.clone(), numbered(s))).collect();
+    let functions = program.functions.iter().map(|f| function(f, facts, &fields)).collect();
+    Module { structs, functions }
 }
 
-fn function(source: &ast::Function, facts: &Facts) -> Function {
+/// The number and type of each field, by the names of the structure and the field.
+type Fields = HashMap<String, HashMap<String, (usize, Type)>>;
+
+fn function(source: &ast::Function, facts: &Facts, fields: &Fields) -> Function {
     let mut lowerer = Lowerer {
         facts,
+        fields,
         slots: Vec::new(),
         bindings: HashMap::new(),
         blocks: Vec::new(),
@@ -26,7 +37,7 @@ fn function(source: &ast::Function, facts: &Facts) -> Function {
         registers: 0,
     };
     for param in &source.params {
-        lowerer.bind(&param.name, param.name_span(), written(&param.ty));
+        lowerer.bind(&param.name, param.name_span(), Type::parse(&param.ty));
     }
     let entry = lowerer.new_block();
     lowerer.current = Some(entry);
@@ -41,16 +52,11 @@ fn function(source: &ast::Function, facts: &Facts) -> Function {
     Function {
         name: source.name.text.clone(),
         params: source.params.len(),
-        result: source.result.as_ref().map_or(Type::Unit, written),
+        result: source.result.as_ref().map_or(Type::Unit, Type::parse),
         slots: lowerer.slots,
         blocks: blocks.collect(),
         span: source.span,
     }
-}
-
-/// A type written in a program that was accepted.
-fn written(node: &TypeNode) -> Type {
-    Type::parse(node).expect("the checker accepts only known types")
 }
 
 #[derive(Default)]
@@ -61,6 +67,7 @@ struct OpenBlock {
 
 struct Lowerer<'a> {
     facts: &'a Facts,
+    fields: &'a Fields,
     slots: Vec<Slot>,
     /// Slots by the span that declares the binding.
     bindings: HashMap<Span, SlotId>,
@@ -127,33 +134,28 @@ impl Lowerer<'_> {
 
     fn statement(&mut self, node: &Stmt) {
         match &node.kind {
-            StmtKind::Let { name, value, .. } if self.array(value).is_some() => {
-                let slot = self.bind(&name.text, name.span, self.facts.types[&value.span]);
+            StmtKind::Let { name, value, .. } if self.is_composite(value) => {
+                let slot = self.bind(&name.text, name.span, self.facts.types[&value.span].clone());
                 let place = self.address(slot, name.span);
                 self.construct(value, place);
             }
             StmtKind::Let { name, value, .. } => {
                 let register = self.value(value);
-                let slot = self.bind(&name.text, name.span, self.facts.types[&value.span]);
+                let slot = self.bind(&name.text, name.span, self.facts.types[&value.span].clone());
                 self.push(Op::Store(slot, register), None, node.span);
             }
-            StmtKind::Assign { name, value } if self.array(value).is_some() => {
-                let slot = self.slot(name.span);
-                if matches!(value.kind, ExprKind::Name(_) | ExprKind::Fill { .. }) {
-                    let place = self.address(slot, name.span);
-                    self.construct(value, place);
-                } else {
-                    // A new array may be made from the elements of the old one, so it is finished first.
-                    let source = self.reference(value);
-                    let place = self.address(slot, name.span);
-                    self.push(Op::Copy(place, source), None, node.span);
-                }
-            }
-            StmtKind::AssignItem { name, index, value } => {
+            StmtKind::Assign { name, value } if self.is_composite(value) => {
                 let place = self.address(self.slot(name.span), name.span);
-                let index = self.value(index);
-                let value = self.value(value);
-                self.push(Op::Set(place, index, value), None, node.span);
+                self.replace(place, value, node.span);
+            }
+            StmtKind::AssignPlace { place, value } => {
+                let place = self.reference(place);
+                if self.is_composite(value) {
+                    self.replace(place, value, node.span);
+                } else {
+                    let value = self.value(value);
+                    self.push(Op::Write(place, value), None, node.span);
+                }
             }
             StmtKind::Assign { name, value } => {
                 let register = self.value(value);
@@ -181,10 +183,9 @@ impl Lowerer<'_> {
                 }
                 self.current = Some(after);
             }
-            StmtKind::Return(Some(value)) if self.array(value).is_some() => {
+            StmtKind::Return(Some(value)) if self.is_composite(value) => {
                 // The caller gives the place for the result.
-                let array = self.array(value).expect("checked above");
-                let place = self.compute(Op::Result, Type::Ref(array), node.span);
+                let place = self.compute(Op::Result, self.facts.types[&value.span].clone().reference(), node.span);
                 self.construct(value, place);
                 self.end(End::Return(None), node.span);
             }
@@ -226,42 +227,87 @@ impl Lowerer<'_> {
         }
     }
 
-    fn array(&self, node: &Expr) -> Option<Array> {
-        self.facts.types[&node.span].array()
+    fn is_composite(&self, node: &Expr) -> bool {
+        self.facts.types[&node.span].is_composite()
+    }
+
+    /// Assign an array or structure to a place that has a value.
+    fn replace(&mut self, place: Register, value: &Expr, span: Span) {
+        if matches!(value.kind, ExprKind::Fill { .. }) {
+            self.construct(value, place);
+        } else {
+            // A new value may be made from parts of the old one, so it is finished first.
+            let source = self.reference(value);
+            self.push(Op::Copy(place, source), None, span);
+        }
     }
 
     fn address(&mut self, slot: SlotId, span: Span) -> Register {
-        let array = self.slots[slot].ty.array().expect("only arrays have their address taken");
-        self.compute(Op::Address(slot), Type::Ref(array), span)
+        self.compute(Op::Address(slot), self.slots[slot].ty.clone().reference(), span)
     }
 
-    /// The value of an expression, or a reference to it if it is an array.
+    /// The value of an expression, or a reference to it if it has parts.
     fn operand(&mut self, node: &Expr) -> Register {
-        if self.array(node).is_some() { self.reference(node) } else { self.value(node) }
+        if self.is_composite(node) { self.reference(node) } else { self.value(node) }
     }
 
-    /// Where an array is. One without a name gets a slot.
+    /// Where an array, a structure or a part of one is. A new value gets a slot.
     fn reference(&mut self, node: &Expr) -> Register {
-        if matches!(node.kind, ExprKind::Name(_)) {
-            return self.address(self.slot(node.span), node.span);
+        match &node.kind {
+            ExprKind::Name(_) => return self.address(self.slot(node.span), node.span),
+            ExprKind::Index { base, index } => {
+                let base = self.reference(base);
+                let index = self.value(index);
+                return self.compute(Op::Index(base, index), self.facts.types[&node.span].clone().reference(), node.span);
+            }
+            ExprKind::Field { base, name } => {
+                let place = self.reference(base);
+                let Type::Struct(owner) = &self.facts.types[&base.span] else {
+                    unreachable!("the length of an array has no place")
+                };
+                return self.field(place, owner, &name.text, node.span);
+            }
+            _ => {}
         }
-        let slot = self.new_slot("[]", self.facts.types[&node.span]);
+        let slot = self.new_slot("[]", self.facts.types[&node.span].clone());
         let place = self.address(slot, node.span);
         self.construct(node, place);
         place
     }
 
-    /// Make the array that an expression describes in a place that it does not read.
+    fn field(&mut self, place: Register, owner: &str, name: &str, span: Span) -> Register {
+        let (number, ty) = &self.fields[owner][name];
+        self.compute(Op::Part(place, *number), ty.clone().reference(), span)
+    }
+
+    /// Give a part of a new value its first value.
+    fn initialize(&mut self, place: Register, node: &Expr) {
+        if self.is_composite(node) {
+            self.construct(node, place);
+        } else {
+            let value = self.value(node);
+            self.push(Op::Write(place, value), None, node.span);
+        }
+    }
+
+    /// Make the value that an expression describes in a place that it does not read.
     fn construct(&mut self, node: &Expr, place: Register) {
         match &node.kind {
             ExprKind::Array(items) => {
                 for (n, item) in items.iter().enumerate() {
-                    let value = self.value(item);
-                    self.push(Op::Put(place, value, n), None, item.span);
+                    let ty = self.facts.types[&item.span].clone().reference();
+                    let element = self.compute(Op::Part(place, n), ty, item.span);
+                    self.initialize(element, item);
+                }
+            }
+            ExprKind::Make { name, fields } => {
+                for init in fields {
+                    let part = self.field(place, &name.text, &init.name.text, init.span);
+                    self.initialize(part, &init.value);
                 }
             }
             ExprKind::Fill { value, .. } => {
-                let value = self.value(value);
+                let value = self.operand(value);
                 self.push(Op::Fill(place, value), None, node.span);
             }
             ExprKind::Call { name, args } => {
@@ -276,7 +322,7 @@ impl Lowerer<'_> {
         }
     }
 
-    /// Lower an expression that produces something other than an array, which the checker ensures
+    /// Lower an expression that produces something without parts, which the checker ensures
     /// everywhere except in a call statement.
     fn value(&mut self, node: &Expr) -> Register {
         let op = match &node.kind {
@@ -287,18 +333,17 @@ impl Lowerer<'_> {
             ExprKind::Call { name, args } => {
                 Op::Call(name.text.clone(), args.iter().map(|arg| self.operand(arg)).collect())
             }
-            ExprKind::Index { base, index } => {
-                let base = self.reference(base);
-                Op::Item(base, self.value(index))
-            }
-            ExprKind::Field { base, .. } => {
-                let array = self.array(base).expect("only arrays have a field");
+            ExprKind::Field { base, .. } if self.facts.types[&base.span].array().is_some() => {
                 if !matches!(base.kind, ExprKind::Name(_)) {
                     self.reference(base);
                 }
+                let array = self.facts.types[&base.span].array().expect("checked above");
                 Op::Const(Constant::I64(array.length.into()))
             }
-            ExprKind::Array(_) | ExprKind::Fill { .. } => unreachable!("an array is made in a place"),
+            ExprKind::Index { .. } | ExprKind::Field { .. } => Op::Read(self.reference(node)),
+            ExprKind::Array(_) | ExprKind::Make { .. } | ExprKind::Fill { .. } => {
+                unreachable!("a value with parts is made in a place")
+            }
             ExprKind::Unary { op, operand } => {
                 let operand = self.value(operand);
                 if *op == "-" { Op::Neg(operand) } else { Op::Not(operand) }
@@ -312,7 +357,7 @@ impl Lowerer<'_> {
                 Op::Binary(binary(op), left, right)
             }
         };
-        self.compute(op, self.facts.types[&node.span], node.span)
+        self.compute(op, self.facts.types[&node.span].clone(), node.span)
     }
 
     /// A call whose result, if any, is not used.

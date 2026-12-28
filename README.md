@@ -47,7 +47,7 @@ fn is_prime(n: i64) -> bool {
 }
 ```
 
-Mend has functions, recursion, `let` and `let mut`, `if`, `while`, `return`, the types `i64`, `bool` and `str`, and arrays of them. Integer overflow, division by zero, an index outside an array and recursion that is too deep stop the program with a message. The [specification](https://github.com/medevilunknown/Mend/blob/main/docs/SPEC.md) has the rules. There are no structures, modules or heap allocation yet.
+Mend has functions, recursion, `let` and `let mut`, `if`, `while`, `return`, the types `i64`, `bool` and `str`, arrays and structures. Integer overflow, division by zero, an index outside an array and recursion that is too deep stop the program with a message. The [specification](https://github.com/medevilunknown/Mend/blob/main/docs/SPEC.md) has the rules. There are no modules or heap allocation yet.
 
 ## Arrays
 
@@ -78,6 +78,23 @@ trap: index out of range at 5:12
 ```
 
 `let b = a` gives `b` its own elements. Passing an array to a function copies nothing, and no program can tell, because a function cannot change what it is given.
+
+## Structures
+
+```rust
+struct Point { x: i64, y: i64 }
+struct Player { name: str, at: Point }
+
+fn main() {
+    let start = Point(y: 2, x: 1)
+    let mut players = [3 of Player(name: "nobody", at: start)]
+    players[0].name = "Ada"
+    players[0].at.x = 10
+    print(players[0].at.x + players[1].at.x)
+}
+```
+
+This prints `11`. A new structure gives every field once, by name, in any order. Leaving one out is an error, and so is a name that does not exist. Arrays and structures can be inside each other, and like arrays they are values: changing `players[0]` changes nothing else. The [robot example](examples/robot.mend) is a longer program.
 
 ## Promises the compiler checks
 
@@ -159,7 +176,7 @@ The system's C compiler then takes longer than either, about 500 ms for the larg
 ## Develop
 
 ```sh
-python3 -m unittest discover -s tests
+python3 -m tests.parallel
 cd crates/anvil && cargo test && cargo clippy -- -D warnings
 ```
 

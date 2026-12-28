@@ -2,13 +2,13 @@
 //!
 //! A function is a control flow graph. A slot holds a named binding and may be
 //! stored many times. A register is assigned once. Every instruction keeps the
-//! span of the source it came from. Arrays live only in slots, and a register
-//! holds a reference to one.
+//! span of the source it came from. Arrays and structures live only in
+//! slots. A register refers to one, or to a part of one.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-use crate::checker::{Array, Type};
+use crate::layout::Type;
 use crate::source::{Lines, Span};
 
 /// Indexes into a function's registers, slots and blocks.
@@ -122,21 +122,22 @@ pub enum Op {
     Neg(Register),
     Not(Register),
     Print(Register),
-    /// A call that gives an array takes the place for it as an extra last argument.
+    /// A call that gives an array or structure takes the place for it as an extra last argument.
     Call(String, Vec<Register>),
-    /// Of the array in a slot. A parameter holds only the reference it was given.
+    /// Of the value in a slot. A parameter holds only the reference it was given.
     Address(SlotId),
     /// The place where the caller wants the result.
     Result,
-    /// Read an element after checking the index.
-    Item(Register, Register),
-    /// Write an element, given its index and value, after checking the index.
-    Set(Register, Register, Register),
-    /// Write the element at a constant index.
-    Put(Register, Register, usize),
-    /// Write one value to every element.
+    /// Of an element, after checking the index.
+    Index(Register, Register),
+    /// Of the element or field with a constant number.
+    Part(Register, usize),
+    /// The i64, bool or str that a register refers to.
+    Read(Register),
+    Write(Register, Register),
+    /// Write one value to every element. An array or structure is given by reference.
     Fill(Register, Register),
-    /// Write all elements of the second array to the first.
+    /// Write the array or structure of the second reference to the first.
     Copy(Register, Register),
 }
 
@@ -153,9 +154,10 @@ impl Op {
             Op::Call(..) => "call",
             Op::Address(_) => "address",
             Op::Result => "result",
-            Op::Item(..) => "item",
-            Op::Set(..) => "set",
-            Op::Put(..) => "put",
+            Op::Index(..) => "index",
+            Op::Part(..) => "part",
+            Op::Read(_) => "read",
+            Op::Write(..) => "write",
             Op::Fill(..) => "fill",
             Op::Copy(..) => "copy",
         }
@@ -166,11 +168,11 @@ impl Op {
         match self {
             Op::Const(_) | Op::Load(_) | Op::Address(_) | Op::Result => Vec::new(),
             Op::Store(_, arg) | Op::Neg(arg) | Op::Not(arg) | Op::Print(arg) => vec![*arg],
+            Op::Part(arg, _) | Op::Read(arg) => vec![*arg],
             Op::Binary(_, left, right) => vec![*left, *right],
-            Op::Item(first, second) | Op::Put(first, second, _) | Op::Fill(first, second) | Op::Copy(first, second) => {
+            Op::Index(first, second) | Op::Write(first, second) | Op::Fill(first, second) | Op::Copy(first, second) => {
                 vec![*first, *second]
             }
-            Op::Set(place, index, value) => vec![*place, *index, *value],
             Op::Call(_, args) => args.clone(),
         }
     }
@@ -180,7 +182,7 @@ impl Op {
     pub fn effects(&self) -> &'static [&'static str] {
         match self {
             Op::Print(_) => &["io"],
-            Op::Neg(_) | Op::Call(..) | Op::Item(..) | Op::Set(..) => &["trap"],
+            Op::Neg(_) | Op::Call(..) | Op::Index(..) => &["trap"],
             Op::Binary(op, ..) if op.is_arithmetic() => &["trap"],
             _ => &[],
         }
@@ -259,7 +261,14 @@ pub struct Function {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Struct {
+    pub name: String,
+    pub fields: Vec<Slot>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Module {
+    pub structs: Vec<Struct>,
     pub functions: Vec<Function>,
 }
 
@@ -267,6 +276,10 @@ pub struct Module {
 pub fn to_text(module: &Module, text: &str) -> String {
     let lines = Lines::new(text);
     let mut out = Vec::new();
+    for Struct { name, fields } in &module.structs {
+        let fields: Vec<_> = fields.iter().map(|field| format!("{}: {}", field.name, field.ty)).collect();
+        out.push(format!("struct {name} {{ {} }}", fields.join(", ")));
+    }
     for f in &module.functions {
         let slots: Vec<_> =
             f.slots.iter().enumerate().map(|(n, slot)| format!("${n} {}: {}", slot.name, slot.ty)).collect();
@@ -280,10 +293,10 @@ pub fn to_text(module: &Module, text: &str) -> String {
                     Op::Const(value) => value.to_string(),
                     Op::Load(slot) | Op::Store(slot, _) | Op::Address(slot) => format!("${slot}"),
                     Op::Call(name, _) => name.clone(),
-                    Op::Put(_, _, index) => index.to_string(),
+                    Op::Part(_, number) => number.to_string(),
                     _ => String::new(),
                 };
-                let result = item.result.map_or(String::new(), |(r, ty)| format!("%{r}: {ty} = "));
+                let result = item.result.as_ref().map_or(String::new(), |(r, ty)| format!("%{r}: {ty} = "));
                 let body = result + &words(&[item.op.name(), &imm, &registers(&item.op.args()).join(", ")]);
                 text_line(&body, item.span, item.op.effects(), &lines)
             }));
@@ -323,8 +336,9 @@ pub fn validate(module: &Module) -> Result<(), String> {
             return Err(format!("{} has {} parameters but fewer slots", function.name, function.params));
         }
     }
+    let structs = module.structs.iter().map(|s| (s.name.as_str(), &*s.fields)).collect();
     module.functions.iter().try_for_each(|function| {
-        Validator { function, functions: &functions, defined: HashMap::new() }
+        Validator { function, functions: &functions, structs: &structs, defined: HashMap::new() }
             .run()
             .map_err(|error| format!("{}: {error}", function.name))
     })
@@ -333,6 +347,7 @@ pub fn validate(module: &Module) -> Result<(), String> {
 struct Validator<'a> {
     function: &'a Function,
     functions: &'a HashMap<&'a str, &'a Function>,
+    structs: &'a HashMap<&'a str, &'a [Slot]>,
     /// The block that defines each register, and the register's type.
     defined: HashMap<Register, (BlockId, Type)>,
 }
@@ -344,7 +359,7 @@ impl Validator<'_> {
             return Err("no blocks".into());
         }
         for (n, block) in blocks.iter().enumerate() {
-            for (register, ty) in block.instructions.iter().filter_map(|item| item.result) {
+            for (register, ty) in block.instructions.iter().filter_map(|item| item.result.clone()) {
                 if self.defined.insert(register, (n, ty)).is_some() {
                     return Err(format!("b{n}: %{register} is defined twice"));
                 }
@@ -379,7 +394,7 @@ impl Validator<'_> {
             };
             for item in &block.instructions {
                 item.op.args().into_iter().try_for_each(|arg| check(arg, &earlier))?;
-                earlier.extend(item.result.map(|(register, _)| register));
+                earlier.extend(item.result.as_ref().map(|(register, _)| *register));
             }
             block.terminator.args().into_iter().try_for_each(|arg| check(arg, &earlier))?;
         }
@@ -414,16 +429,16 @@ impl Validator<'_> {
     }
 
     fn types(&self, args: &[Register]) -> Vec<Type> {
-        args.iter().map(|arg| self.defined[arg].1).collect()
+        args.iter().map(|arg| self.defined[arg].1.clone()).collect()
     }
 
     fn slot(&self, index: SlotId) -> Result<Type, String> {
-        self.function.slots.get(index).map(|slot| slot.ty).ok_or_else(|| format!("unknown slot ${index}"))
+        self.function.slots.get(index).map(|slot| slot.ty.clone()).ok_or_else(|| format!("unknown slot ${index}"))
     }
 
     fn scalar_slot(&self, op: &Op, index: SlotId) -> Result<Type, String> {
         match self.slot(index)? {
-            ty @ Type::Array(_) => Err(format!("{} of a slot that holds {ty}", op.name())),
+            ty if ty.is_composite() => Err(format!("{} of a slot that holds {ty}", op.name())),
             ty => Ok(ty),
         }
     }
@@ -444,60 +459,69 @@ impl Validator<'_> {
             Op::Print(_) if matches!(args[0], Type::Ref(_)) => return Err(format!("print of {}", args[0])),
             Op::Print(_) => (args.clone(), Type::Unit),
             Op::Address(slot) => match self.slot(*slot)? {
-                Type::Array(array) => (vec![], Type::Ref(array)),
+                ty if ty.is_composite() => (vec![], ty.reference()),
                 ty => return Err(format!("address of a slot that holds {ty}")),
             },
-            Op::Result => match self.function.result {
-                Type::Array(array) => (vec![], Type::Ref(array)),
+            Op::Result => match &self.function.result {
+                ty if ty.is_composite() => (vec![], ty.clone().reference()),
                 ty => return Err(format!("result place in a function that returns {ty}")),
             },
-            Op::Item(..) | Op::Set(..) | Op::Put(..) | Op::Fill(..) | Op::Copy(..) => {
-                let Type::Ref(Array { length, element }) = args[0] else {
-                    return Err(format!("{name} needs a reference to an array, found {}", args[0]));
-                };
-                match item.op {
-                    Op::Item(..) => (vec![args[0], Type::I64], element.ty()),
-                    Op::Set(..) => (vec![args[0], Type::I64, element.ty()], Type::Unit),
-                    Op::Copy(..) => (vec![args[0]; 2], Type::Unit),
-                    Op::Put(_, _, index) if index >= length as usize => {
-                        return Err(format!("put at {index} is outside an array of {length}"));
+            Op::Index(..) | Op::Part(..) | Op::Read(_) | Op::Write(..) | Op::Fill(..) | Op::Copy(..) => {
+                let place = args[0].clone();
+                let Type::Ref(ty) = &place else { return Err(format!("{name} needs a reference, found {place}")) };
+                match (&item.op, &**ty) {
+                    (Op::Index(..), Type::Array(array)) => {
+                        (vec![place.clone(), Type::I64], array.element.clone().reference())
                     }
-                    _ => (vec![args[0], element.ty()], Type::Unit),
+                    (Op::Fill(..), Type::Array(array)) => (vec![place.clone(), array.element.passed()], Type::Unit),
+                    (Op::Part(_, number), _) => (vec![place.clone()], self.part(ty, *number)?.reference()),
+                    (Op::Read(_), Type::I64 | Type::Bool | Type::Str) => (vec![place.clone()], (**ty).clone()),
+                    (Op::Write(..), Type::I64 | Type::Bool | Type::Str) => {
+                        (vec![place.clone(), (**ty).clone()], Type::Unit)
+                    }
+                    (Op::Copy(..), Type::Array(_) | Type::Struct(_)) => (vec![place.clone(); 2], Type::Unit),
+                    _ => return Err(format!("{name} of {ty}")),
                 }
             }
             Op::Call(callee, _) => {
                 let callee = self.functions.get(callee.as_str()).ok_or_else(|| format!("unknown function {callee}"))?;
-                let mut wanted: Vec<_> = callee.slots[..callee.params].iter().map(|slot| passed(slot.ty)).collect();
-                if callee.result.array().is_some() {
-                    wanted.push(passed(callee.result));
+                let mut wanted: Vec<_> = callee.slots[..callee.params].iter().map(|slot| slot.ty.passed()).collect();
+                if callee.result.is_composite() {
+                    wanted.push(callee.result.passed());
                     (wanted, Type::Unit)
                 } else {
-                    (wanted, callee.result)
+                    (wanted, callee.result.clone())
                 }
             }
         };
         expect(name, "operand", &args, &wanted)?;
         // An instruction without a result register has the type unit.
-        expect(name, "result", &item.result.map_or(Type::Unit, |(_, ty)| ty), &result)?;
+        expect(name, "result", &item.result.as_ref().map_or(Type::Unit, |(_, ty)| ty.clone()), &result)?;
         if item.result.is_some() && result == Type::Unit {
             return Err(format!("{name} result has no value to assign"));
         }
         Ok(())
     }
 
+    /// The type of the element or field with a constant number.
+    fn part(&self, ty: &Type, number: usize) -> Result<Type, String> {
+        let found = match ty {
+            Type::Array(array) => (number < array.length as usize).then(|| array.element.clone()),
+            Type::Struct(name) => self.structs.get(&**name).and_then(|fields| fields.get(number)).map(|f| f.ty.clone()),
+            _ => None,
+        };
+        found.ok_or_else(|| format!("part {number} is outside {ty}"))
+    }
+
     fn terminator(&self, item: &Terminator) -> Result<(), String> {
+        let result = &self.function.result;
         let wanted = match item.end {
-            End::Return(_) if !matches!(self.function.result, Type::Unit | Type::Array(_)) => vec![self.function.result],
+            End::Return(_) if *result != Type::Unit && !result.is_composite() => vec![result.clone()],
             End::Branch { .. } => vec![Type::Bool],
             End::Jump(_) | End::Return(_) => vec![],
         };
         expect(item.name(), "operand", &self.types(&item.args()), &wanted)
     }
-}
-
-/// The type of the register that passes a value to a function.
-fn passed(ty: Type) -> Type {
-    ty.array().map_or(ty, Type::Ref)
 }
 
 fn undefined(block: BlockId, register: Register) -> String {
@@ -553,7 +577,7 @@ mod tests {
         broken(
             |f| {
                 let add = find(f, "add");
-                add.result = Some((add.result.unwrap().0, Type::Bool));
+                add.result.as_mut().unwrap().1 = Type::Bool;
             },
             "add result",
         );
@@ -593,7 +617,7 @@ mod tests {
         let change = |name: &'static str, change: fn(&mut Op, Register)| {
             move |f: &mut Function| {
                 // A register of each kind that every later instruction can use.
-                let integer = find(f, "load").result.unwrap().0;
+                let integer = find(f, "load").result.as_ref().unwrap().0;
                 change(&mut find(f, name).op, integer);
             }
         };
@@ -601,19 +625,36 @@ mod tests {
         broken(&change("address", |op, _| *op = Op::Address(99)), "unknown slot $99");
         broken(&change("load", |op, _| *op = Op::Load(0)), "load of a slot that holds [2 of i64]");
         broken(&|f| find(f, "address").result = Some((0, Type::I64)), "address result");
-        broken(&change("set", |op, r| if let Op::Set(place, ..) = op { *place = r }), "set needs a reference to an array, found i64");
-        broken(&change("set", |op, _| if let Op::Set(place, index, _) = op { *index = *place }), "set operand");
-        broken(&change("set", |op, _| if let Op::Set(place, _, value) = op { *value = *place }), "set operand");
-        broken(&change("set", |op, _| if let Op::Set(place, ..) = op { *op = Op::Print(*place) }), "print of &[2 of i64]");
-        broken(&change("put", |op, _| if let Op::Put(_, _, index) = op { *index = 2 }), "put at 2 is outside");
+        broken(&change("index", |op, r| if let Op::Index(place, _) = op { *place = r }), "index needs a reference, found i64");
+        broken(&change("index", |op, _| if let Op::Index(place, index) = op { *index = *place }), "index operand");
+        broken(&change("index", |op, _| if let Op::Index(place, _) = op { *op = Op::Read(*place) }), "read of [2 of i64]");
+        broken(&change("index", |op, r| if let Op::Index(place, _) = op { *op = Op::Write(*place, r) }), "write of [2 of i64]");
+        broken(&change("write", |op, _| if let Op::Write(place, value) = op { *value = *place }), "write operand");
+        broken(&change("write", |op, _| if let Op::Write(place, _) = op { *op = Op::Print(*place) }), "print of &i64");
+        broken(&change("write", |op, _| if let Op::Write(place, value) = op { *op = Op::Fill(*place, *value) }), "fill of i64");
+        broken(&change("write", |op, _| if let Op::Write(place, _) = op { *op = Op::Copy(*place, *place) }), "copy of i64");
+        broken(&change("part", |op, _| if let Op::Part(_, number) = op { *number = 2 }), "part 2 is outside [2 of i64]");
         broken(&change("fill", |op, _| if let Op::Fill(place, value) = op { *value = *place }), "fill operand");
         broken(&change("copy", |op, r| if let Op::Copy(_, source) = op { *source = r }), "copy operand");
-        broken(&|f| find(f, "item").result.as_mut().unwrap().1 = Type::Bool, "item result");
+        broken(&|f| find(f, "read").result.as_mut().unwrap().1 = Type::Bool, "read result");
         broken(&|f| f.result = Type::I64, "result place in a function that returns i64");
         let mut module = module(ARRAYS);
         let Op::Call(_, args) = &mut find(&mut module.functions[1], "call").op else { panic!() };
         args.pop();
         assert!(validate(&module).unwrap_err().contains("call operand"));
+    }
+
+    #[test]
+    fn rejects_a_field_that_does_not_exist() {
+        let mut module = module("struct P { a: i64, b: bool } fn main() { let p = P(a: 1, b: true) print(p.b) }");
+        validate(&module).unwrap();
+        let part = find(&mut module.functions[0], "part");
+        let Op::Part(_, number) = &mut part.op else { panic!() };
+        *number = 1;
+        assert!(validate(&module).unwrap_err().contains("part result"));
+        let Op::Part(_, number) = &mut find(&mut module.functions[0], "part").op else { panic!() };
+        *number = 2;
+        assert!(validate(&module).unwrap_err().contains("part 2 is outside P"));
     }
 
     #[test]
@@ -627,7 +668,7 @@ mod tests {
         broken(
             |f| {
                 let End::Branch { then, .. } = f.blocks[0].terminator.end else { panic!() };
-                let skipped = f.blocks[then].instructions[0].result.unwrap().0;
+                let skipped = f.blocks[then].instructions[0].result.as_ref().unwrap().0;
                 f.blocks.last_mut().unwrap().terminator.end = End::Return(Some(skipped));
             },
             "undefined register",

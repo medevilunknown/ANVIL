@@ -1,0 +1,14 @@
+struct Point { x: i64, y: i64 }
+
+fn main() {
+    let p = Point(x: 1, y: 2)
+    print(p.z)
+    print(p.z + true)
+    print(p.x.y)
+    print(p[0])
+    print(p.len)
+    let mut q = p
+    q.z = 1
+    q.x = true
+    q.x.y = 1
+}

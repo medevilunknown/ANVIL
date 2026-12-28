@@ -4,12 +4,31 @@ import re
 
 EDGE = [0, 1, 2, 3, 7, -1, -2, 2 ** 31, 2 ** 62, 2 ** 63 - 1, -2 ** 63]
 SCALARS = ['i64', 'i64', 'bool', 'str']
-ARRAYS = ['[1 of i64]', '[2 of i64]', '[3 of i64]', '[3 of i64]', '[2 of bool]', '[200 of bool]', '[2 of str]']
+STRUCTS = {
+    'Pair': {'a': 'i64', 'b': 'bool'},
+    'Item': {'name': 'str', 'pair': 'Pair', 'len': 'i64'},
+    'Board': {'on': 'bool', 'rows': '[2 of [3 of i64]]', 'items': '[2 of Item]'},
+}
+COMPOSITES = ['[1 of i64]', '[2 of i64]', '[3 of i64]', '[2 of bool]', '[200 of bool]', '[2 of str]',
+              '[2 of [3 of i64]]', '[3 of Pair]', '[2 of Item]', 'Pair', 'Item', 'Board']
+# Those that parameters and results have.
+PASSED = ['[2 of i64]', '[3 of i64]', '[200 of bool]', '[2 of [3 of i64]]', '[2 of Item]', 'Pair', 'Item', 'Board']
 
 
 def split(ty):
-    length, element = ty[1:-1].split(' of ')
+    length, element = ty[1:-1].split(' of ', 1)
     return int(length), element
+
+
+def parts(ty):
+    """How to reach each kind of part of a type, and its type. An index is None."""
+    if ty in STRUCTS:
+        return list(STRUCTS[ty].items())
+    return [(None, split(ty)[1])] if ty[0] == '[' else []
+
+
+def composite(ty):
+    return bool(parts(ty))
 
 
 class Generator:
@@ -28,6 +47,8 @@ class Generator:
         if depth == 0 or pick.random() < .15:
             if known and pick.random() < .7:
                 return pick.choice(known)
+            if ty in STRUCTS:
+                return self.make(ty, scope, 0)
             if ty[0] == '[':
                 length, element = split(ty)
                 return f'[{length} of {self.expression(element, scope, 0)}]'
@@ -40,17 +61,20 @@ class Generator:
         if calls and pick.random() < .2:
             name, params, _ = pick.choice(calls)
             return f'{name}({", ".join(sub(t) for t in params)})'
+        if pick.random() < .15:
+            whole, name = pick.choice([(w, name) for w in COMPOSITES for name, t in parts(w) if t == ty] or [(None, None)])
+            if whole:
+                return sub(whole) + self.step(whole, name, scope, depth - 1)
+        if ty in STRUCTS:
+            return self.make(ty, scope, depth - 1)
         if ty[0] == '[':
             length, element = split(ty)
             if length > 9 or pick.random() < .3:
                 return f'[{length} of {sub(element)}]'
             return f'[{", ".join(sub(element) for _ in range(length))}]'
-        if pick.random() < .15:
-            array = pick.choice([a for a in ARRAYS if split(a)[1] == ty])
-            return f'{sub(array)}[{self.index(split(array)[0], scope, depth - 1)}]'
         if ty == 'i64':
             if pick.random() < .05:
-                return f'{sub(pick.choice(ARRAYS))}.len'
+                return f'{sub(pick.choice([c for c in COMPOSITES if c[0] == "["]))}.len'
             if pick.random() < .1:
                 return f'-({sub(ty)})'
             if pick.random() < .2:
@@ -67,6 +91,16 @@ class Generator:
             return f'({sub("i64")} {pick.choice(["<", "<=", ">", ">=", "==", "!="])} {sub("i64")})'
         return sub(ty)
 
+    def make(self, ty, scope, depth):
+        """A new structure, with the fields in any order."""
+        fields = list(STRUCTS[ty].items())
+        self.random.shuffle(fields)
+        return f'{ty}({", ".join(f"{name}: {self.expression(t, scope, depth)}" for name, t in fields)})'
+
+    def step(self, ty, name, scope, depth):
+        """From a value to one of its parts."""
+        return f'.{name}' if name else f'[{self.index(split(ty)[0], scope, depth)}]'
+
     def index(self, length, scope, depth):
         """Mostly inside the array. A literal always is, because the checker knows it."""
         inside = self.random.randrange(length)
@@ -81,7 +115,7 @@ class Generator:
         for _ in range(count):
             kind, ty = pick.randrange(8), pick.choice(SCALARS)
             if kind <= 1 and pick.random() < .4:
-                ty = pick.choice(ARRAYS)
+                ty = pick.choice(COMPOSITES)
             mutable = [n for n, (_, m) in scope.items() if m]
             if kind <= 1:
                 name, mut = self.fresh(), pick.random() < .6
@@ -90,10 +124,13 @@ class Generator:
             elif kind == 2 and mutable:
                 name = pick.choice(mutable)
                 lines.append(f'{name} = {self.expression(scope[name][0], scope, 3)}')
-            elif kind == 7 and any(scope[n][0][0] == '[' for n in mutable):
-                name = pick.choice([n for n in mutable if scope[n][0][0] == '['])
-                length, element = split(scope[name][0])
-                lines.append(f'{name}[{self.index(length, scope, 2)}] = {self.expression(element, scope, 3)}')
+            elif kind == 7 and any(composite(scope[n][0]) for n in mutable):
+                name = pick.choice([n for n in mutable if composite(scope[n][0])])
+                place, ty = name, scope[name][0]
+                while place == name or composite(ty) and pick.random() < .8:
+                    field, inner = pick.choice(parts(ty))
+                    place, ty = place + self.step(ty, field, scope, 2), inner
+                lines.append(f'{place} = {self.expression(ty, scope, 3)}')
             elif kind == 3 and depth:
                 lines.append(f'if {self.expression("bool", scope, 2)} {{')
                 lines += self.statements(scope, depth - 1, 2)
@@ -111,10 +148,12 @@ class Generator:
         return lines
 
     def program(self):
-        text = []
+        text = [f'struct {name} {{ {", ".join(f"{f}: {t}" for f, t in fields.items())} }}' for name, fields in STRUCTS.items()]
+        # The order of declarations does not matter.
+        self.random.shuffle(text)
         for n in range(3):
-            params = [self.random.choice(['i64', 'bool', *ARRAYS[1:5]]) for _ in range(self.random.randrange(3))]
-            result = self.random.choice(['i64', 'bool', 'str', *ARRAYS[1:5]])
+            params = [self.random.choice(['i64', 'bool', *PASSED]) for _ in range(self.random.randrange(3))]
+            result = self.random.choice(['i64', 'bool', 'str', *PASSED])
             scope = {self.fresh(): (t, False) for t in params}
             signature = ', '.join(f'{name}: {t}' for name, (t, _) in scope.items())
             text.append(f'fn f{n}({signature}) -> {result} {{')
@@ -134,7 +173,8 @@ def mutate(text, seed):
     pick = random.Random(seed)
     junk = ['(', ')', '{', '}', '"', '\\', '-', '<', '&', '9' * 19, '08', 'let', 'if', 'else', 'return',
             'é', '\t', '\n', '//', ',', '\\ud800', '->', 'fn', '=', '!', '\0', '\u00a0', '@', '@deny(io)', '@deny(',
-            '[', ']', '.', '.len', ' of ', '[0]', '[2 of ', '[]', '[0 of 1]']
+            '[', ']', '.', '.len', ' of ', '[0]', '[2 of ', '[]', '[0 of 1]',
+            'struct', 'struct S {', 'a:', ': ', 'Pair(', '.a', ' = ']
     for _ in range(pick.randint(1, 3)):
         at, size = pick.randrange(len(text) + 1), pick.choice([0, 0, 1, 5])
         text = text[:at] + pick.choice(junk) + text[at + size:]
@@ -143,7 +183,8 @@ def mutate(text, seed):
 
 SWAPS = [('i64', 'bool', 'str', 'unit'), ('true', '1', '"a"'), ('mut ', ''), ('return ', 'print'),
          ('[2 of i64]', '[3 of i64]', '[2 of bool]', '[2 of [1 of i64]]', 'i64'), ('.len', '.size', '[0]', '[7]', '[-1]'),
-         ('+', '-', '*', '<', '>=', '==', '!=', '&&', '||'), ('main', 'f0', 'f1', 'f2', 'f9')]
+         ('+', '-', '*', '<', '>=', '==', '!=', '&&', '||'), ('main', 'f0', 'f1', 'f2', 'f9'),
+         ('Pair', 'Item', 'Board', 'i64', 'f0', 'Pear'), ('a:', 'b:', 'on:', 'name:'), ('.a', '.b', '.pair', '.rows', '[0]', '.len')]
 
 
 def mistype(text, seed, most=2):

@@ -1,6 +1,6 @@
 //! Recursive descent parser, mirroring compiler/parsing.py.
 
-use crate::ast::{Block, Expr, ExprKind, Function, Name, Param, Program, Stmt, StmtKind, TypeNode};
+use crate::ast::{Block, Expr, ExprKind, Function, Init, Name, Param, Program, Stmt, StmtKind, Struct, TypeNode};
 use crate::lexer::{tokenize, Kind, Token};
 use crate::source::{Diagnostic, Span};
 
@@ -95,11 +95,44 @@ impl Parser {
     }
 
     fn program(&mut self) -> Parsed<Program> {
-        let mut functions = Vec::new();
+        let (mut structs, mut functions) = (Vec::new(), Vec::new());
         while !self.at_end() {
-            functions.push(self.function()?);
+            if self.at("struct") {
+                structs.push(self.structure()?);
+            } else if self.at("fn") || self.at("@") {
+                functions.push(self.function()?);
+            } else {
+                return self.fail("expected fn or struct");
+            }
         }
-        Ok(Program { span: Span::new(0, self.span().end), functions })
+        Ok(Program { span: Span::new(0, self.span().end), structs, functions })
+    }
+
+    fn structure(&mut self) -> Parsed<Struct> {
+        let start = self.expect("struct")?;
+        let name = self.name()?;
+        self.expect("{")?;
+        if self.at("}") {
+            return self.fail("a structure needs at least one field");
+        }
+        let fields = self.declarations("}")?;
+        let end = self.expect("}")?;
+        Ok(Struct { span: start.to(end), name, fields })
+    }
+
+    /// Names with their types, up to a closing token.
+    fn declarations(&mut self, end: &str) -> Parsed<Vec<Param>> {
+        let mut found = Vec::new();
+        while !self.at(end) {
+            let name = self.name()?;
+            self.expect(":")?;
+            let ty = self.ty()?;
+            found.push(Param { span: name.span.to(ty.span()), name: name.text, ty });
+            if !self.accept(",") {
+                break;
+            }
+        }
+        Ok(found)
     }
 
     fn function(&mut self) -> Parsed<Function> {
@@ -108,16 +141,7 @@ impl Parser {
         self.expect("fn")?;
         let name = self.name()?;
         self.expect("(")?;
-        let mut params = Vec::new();
-        while !self.at(")") {
-            let param = self.name()?;
-            self.expect(":")?;
-            let ty = self.ty()?;
-            params.push(Param { span: param.span.to(ty.span()), name: param.text, ty });
-            if !self.accept(",") {
-                break;
-            }
-        }
+        let params = self.declarations(")")?;
         self.expect(")")?;
         let result = if self.accept("->") { Some(self.ty()?) } else { None };
         let body = self.block()?;
@@ -221,16 +245,20 @@ impl Parser {
         if let Some(name) = self.accept_name() {
             if self.at("(") {
                 let (call, _) = self.call(name)?;
+                if matches!(call.kind, ExprKind::Make { .. }) {
+                    return Err(Diagnostic::new("E0100", call.span, "a value is not a statement"));
+                }
                 return Ok(Stmt { span: call.span, kind: StmtKind::Call(call) });
             }
-            if self.at("[") {
-                let (index, _, _) = self.subscript()?;
+            if self.at("[") || self.at(".") {
+                let root = Expr { span: name.span, kind: ExprKind::Name(name.text) };
+                let (place, _) = self.postfix(root, 1)?;
                 self.expect("=")?;
                 let value = self.expression()?;
-                return Ok(Stmt { span: start.to(value.span), kind: StmtKind::AssignItem { name, index, value } });
+                return Ok(Stmt { span: start.to(value.span), kind: StmtKind::AssignPlace { place, value } });
             }
             if !self.accept("=") {
-                return self.fail("expected =, [ or ( after identifier");
+                return self.fail("expected =, [, . or ( after identifier");
             }
             let value = self.expression()?;
             return Ok(Stmt { span: start.to(value.span), kind: StmtKind::Assign { name, value } });
@@ -298,7 +326,10 @@ impl Parser {
         let start = self.span();
         let op = match self.tokens[self.at].kind {
             Kind::Fixed(op @ ("-" | "!")) => op,
-            _ => return self.postfix(),
+            _ => {
+                let (node, depth) = self.primary()?;
+                return self.postfix(node, depth);
+            }
         };
         self.at += 1;
         if op == "-" {
@@ -318,8 +349,7 @@ impl Parser {
         Ok((Expr { span, kind: ExprKind::Unary { op, operand: Box::new(operand) } }, depth + 1))
     }
 
-    fn postfix(&mut self) -> Parsed<(Expr, usize)> {
-        let (mut node, mut depth) = self.primary()?;
+    fn postfix(&mut self, mut node: Expr, mut depth: usize) -> Parsed<(Expr, usize)> {
         loop {
             let base = node.span;
             if self.at("[") {
@@ -422,10 +452,19 @@ impl Parser {
     fn call(&mut self, name: Name) -> Parsed<(Expr, usize)> {
         self.enter()?;
         self.expect("(")?;
-        let (mut args, mut depth) = (Vec::new(), 0);
+        let named = matches!(self.tokens[self.at].kind, Kind::Name(_))
+            && matches!(self.tokens[self.at + 1].kind, Kind::Fixed(":"));
+        let (mut args, mut fields, mut depth) = (Vec::new(), Vec::new(), 0);
         while !self.at(")") {
+            let field = if named { Some(self.name()?) } else { None };
+            if named {
+                self.expect(":")?;
+            }
             let (value, value_depth) = self.binary(0)?;
-            args.push(value);
+            match field {
+                Some(name) => fields.push(Init { span: name.span.to(value.span), name, value }),
+                None => args.push(value),
+            }
             depth = depth.max(value_depth);
             if !self.accept(",") {
                 break;
@@ -437,7 +476,8 @@ impl Parser {
             return self.too_deep(name.span);
         }
         let span = name.span.to(end);
-        Ok((Expr { span, kind: ExprKind::Call { name, args } }, depth + 1))
+        let kind = if named { ExprKind::Make { name, fields } } else { ExprKind::Call { name, args } };
+        Ok((Expr { span, kind }, depth + 1))
     }
 }
 

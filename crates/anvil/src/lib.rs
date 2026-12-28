@@ -11,6 +11,7 @@ pub mod effects;
 pub mod emit_c;
 pub mod ir;
 pub mod json;
+pub mod layout;
 pub mod lexer;
 pub mod lowering;
 pub mod parser;

@@ -1,0 +1,55 @@
+// Every name has its own data, at every depth.
+struct Cell { value: i64, seen: bool }
+struct Row { cells: [2 of Cell], total: i64 }
+
+fn show(row: Row) {
+    print(row.cells[0].value * 100 + row.cells[1].value * 10 + row.total)
+}
+
+fn same(row: Row) -> Row {
+    return row
+}
+
+fn second(row: Row) -> Cell {
+    return row.cells[1]
+}
+
+fn main() {
+    let cell = Cell(value: 1, seen: false)
+    let mut a = Row(cells: [cell, cell], total: 3)
+    a.cells[0].value = 2
+    show(a)
+    let mut rows = [3 of a]
+    rows[1].cells[1].value = 9
+    rows[2] = rows[1]
+    rows[2].total = 0
+    show(rows[0])
+    show(rows[1])
+    show(rows[2])
+    show(a)
+    // The new value is finished before the old one is replaced.
+    a.cells = [a.cells[1], a.cells[0]]
+    show(a)
+    a = Row(cells: [second(a), second(a)], total: a.cells[0].value)
+    show(a)
+    a.cells[0] = Cell(value: a.cells[0].value + 5, seen: a.cells[0].seen)
+    a.cells = [2 of a.cells[0]]
+    show(a)
+    a = same(a)
+    a = a
+    a.cells = a.cells
+    a.cells[0] = a.cells[1]
+    a.cells[1] = second(same(rows[1]))
+    show(a)
+    rows = [rows[2], a, rows[0]]
+    show(rows[0])
+    show(rows[1])
+    show(rows[2])
+    let mut i = 0
+    while i < 2 {
+        let mut fresh = Row(cells: [2 of Cell(value: 0, seen: false)], total: i)
+        fresh.cells[i].value = fresh.cells[i].value + 1
+        show(fresh)
+        i = i + 1
+    }
+}

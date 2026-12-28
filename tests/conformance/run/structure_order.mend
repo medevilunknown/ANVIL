@@ -1,0 +1,22 @@
+// Fields are evaluated in the order written. In an assignment the place comes first, with its checks.
+struct Pair { a: i64, b: i64 }
+
+fn show(n: i64) -> i64 {
+    print(n)
+    return n
+}
+
+fn pair(n: i64) -> Pair {
+    return Pair(b: show(n), a: show(n + 1))
+}
+
+fn main() {
+    let p = Pair(b: show(1), a: show(2))
+    print(p.a - p.b)
+    let mut grid = [2 of [2 of p]]
+    grid[show(0)][show(1)].b = show(5)
+    print(grid[show(0)][show(1)].b)
+    grid[1] = [pair(6), pair(8)]
+    print(grid[1][0].a)
+    print([pair(10), pair(12)].len)
+}

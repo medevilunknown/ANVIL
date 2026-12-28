@@ -1,0 +1,12 @@
+struct Point { x: i64, y: i64 }
+
+fn point() -> Point { return Point(x: 1, y: true) }
+fn main() {
+    print(Point(x: 1).x)
+    print(Point(x: 1, z: 2).y)
+    print(Point(x: 1, y: 2, x: 3).y)
+    print(Point(1, 2).x)
+    print(Point().x)
+    print(point(x: 1).x)
+    print(Punkt(x: 1).x)
+}

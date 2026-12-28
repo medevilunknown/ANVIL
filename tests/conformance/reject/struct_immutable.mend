@@ -1,0 +1,11 @@
+struct Point { x: i64, y: i64 }
+
+fn f(p: Point) {
+    p.x = 1
+}
+fn main() {
+    let p = [Point(x: 1, y: 2)]
+    p[0].x = 1
+    p[0].x = 2
+    q.x = 1
+}
