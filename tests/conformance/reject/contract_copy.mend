@@ -1,0 +1,29 @@
+// Copies of values that exist already. The size is that of the whole value.
+struct Point { x: i64, y: i64 }
+
+@deny(copy)
+fn named(p: Point) -> Point {
+    let mut next = p
+    next.x = 0
+    return next
+}
+
+@deny(copy)
+fn swapped(p: Point) -> i64 {
+    let mut q = Point(x: p.x, y: 2)
+    q = Point(x: q.y, y: q.x)
+    return q.x
+}
+
+@deny(io, copy)
+fn caller(board: [4 of Point]) {
+    helper(board)
+}
+
+fn helper(board: [4 of Point]) {
+    if false {
+        let rows = [2 of board]
+    }
+}
+
+fn main() {}

@@ -105,7 +105,7 @@ fn update(n: i64) {
 }
 ```
 
-`@deny` says what a function must never do, itself or through anything it calls: `io` (print), `arithmetic` (operators that can stop the program) or `recursion`. The program is rejected if it could happen, and the error shows the way there:
+`@deny` says what a function must never do, itself or through anything it calls: `io` (print), `arithmetic` (operators that can stop the program), `recursion` or `copy` (of an array or structure that exists already). The program is rejected if it could happen, and the error shows the way there:
 
 ```text
 update.mend:1:7: error[E0400]: update denies io but can reach it
@@ -119,7 +119,26 @@ update.mend:8:9: note: step prints
     |         ^^^^^^^^
 ```
 
-`anvil effects` shows the same information for every function, without a contract.
+For a copy, the error says how large it is. Here a function that looks harmless copies the whole board:
+
+```rust
+@deny(copy)
+fn first_row(board: [64 of [64 of i64]]) -> i64 {
+    let rows = board
+    return rows[0][0]
+}
+```
+
+```text
+board.mend:1:7: error[E0400]: first_row denies copy but can reach it
+  1 | @deny(copy)
+    |       ^^^^
+board.mend:3:16: note: first_row copies 32768 bytes
+  3 |     let rows = board
+    |                ^^^^^
+```
+
+Making a value, passing it to a function and reading a part of it are not copies. `anvil effects` shows the same information for every function, without a contract.
 
 ## Look inside
 

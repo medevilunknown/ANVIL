@@ -8,7 +8,7 @@ use crate::ast::{self, Expr, ExprKind, Program, Stmt, StmtKind};
 use crate::checker::Facts;
 use crate::layout::Type;
 use crate::ir::{
-    BinaryOp, Block, BlockId, Constant, End, Function, Instruction, Module, Op, Register, Slot, SlotId, Struct, Terminator,
+    BinaryOp, Block, BlockId, Constant, End, Function, Instruction, Module, Op, Register, Slot, SlotId, Struct, Terminator, UNNAMED,
 };
 use crate::source::Span;
 
@@ -145,13 +145,14 @@ impl Lowerer<'_> {
                 self.push(Op::Store(slot, register), None, node.span);
             }
             StmtKind::Assign { name, value } if self.is_composite(value) => {
-                let place = self.address(self.slot(name.span), name.span);
-                self.replace(place, value, node.span);
+                let slot = self.slot(name.span);
+                let place = self.address(slot, name.span);
+                self.replace(place, slot, value, node.span);
             }
-            StmtKind::AssignPlace { place, value } => {
-                let place = self.reference(place);
+            StmtKind::AssignPlace { place: node_place, value } => {
+                let place = self.reference(node_place);
                 if self.is_composite(value) {
-                    self.replace(place, value, node.span);
+                    self.replace(place, self.root(node_place), value, node.span);
                 } else {
                     let value = self.value(value);
                     self.push(Op::Write(place, value), None, node.span);
@@ -231,12 +232,38 @@ impl Lowerer<'_> {
         self.facts.types[&node.span].is_composite()
     }
 
-    /// Assign an array or structure to a place that has a value.
-    fn replace(&mut self, place: Register, value: &Expr, span: Span) {
-        if matches!(value.kind, ExprKind::Fill { .. }) {
+    /// The slot that a place is in.
+    fn root(&self, place: &Expr) -> SlotId {
+        let mut node = place;
+        while let ExprKind::Index { base, .. } | ExprKind::Field { base, .. } = &node.kind {
+            node = base;
+        }
+        self.slot(node.span)
+    }
+
+    /// Whether an expression reads a slot.
+    fn uses(&self, node: &Expr, slot: SlotId) -> bool {
+        let uses = |part: &Expr| self.uses(part, slot);
+        match &node.kind {
+            ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Str(_) => false,
+            ExprKind::Name(_) => self.slot(node.span) == slot,
+            ExprKind::Unary { operand: part, .. }
+            | ExprKind::Fill { value: part, .. }
+            | ExprKind::Field { base: part, .. } => uses(part),
+            ExprKind::Binary { left, right, .. } => uses(left) || uses(right),
+            ExprKind::Index { base, index } => uses(base) || uses(index),
+            ExprKind::Call { args: parts, .. } | ExprKind::Array(parts) => parts.iter().any(uses),
+            ExprKind::Make { fields, .. } => fields.iter().any(|init| uses(&init.value)),
+        }
+    }
+
+    /// Assign an array or structure to a place that has a value, somewhere in a slot.
+    fn replace(&mut self, place: Register, slot: SlotId, value: &Expr, span: Span) {
+        let made = matches!(value.kind, ExprKind::Array(_) | ExprKind::Make { .. } | ExprKind::Call { .. });
+        if !made || !self.uses(value, slot) {
             self.construct(value, place);
         } else {
-            // A new value may be made from parts of the old one, so it is finished first.
+            // The new value is made from the old one, so it is finished in another place first.
             let source = self.reference(value);
             self.push(Op::Copy(place, source), None, span);
         }
@@ -269,7 +296,7 @@ impl Lowerer<'_> {
             }
             _ => {}
         }
-        let slot = self.new_slot("[]", self.facts.types[&node.span].clone());
+        let slot = self.new_slot(UNNAMED, self.facts.types[&node.span].clone());
         let place = self.address(slot, node.span);
         self.construct(node, place);
         place
