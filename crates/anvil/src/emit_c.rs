@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
+use crate::effects::Effect;
 use crate::ir::{BinaryOp, Constant, End, Extern, Function, Instruction, Module, Op, Register, Slot};
 use crate::layout::{measure, measure_struct, Array, Sizes, Type};
 use crate::source::Lines;
@@ -46,6 +47,64 @@ const BOOLS: &str = r#"#ifdef __clang__
 #pragma GCC diagnostic ignored "-Wint-conversion"
 #pragma GCC diagnostic error "-Waddress"
 #endif"#;
+/// For --test-claims. glibc shows the functions of POSIX only if asked.
+const POSIX: &str = "\
+#ifndef _DEFAULT_SOURCE
+#define _DEFAULT_SOURCE
+#endif";
+const WATCH: &str = r#"#include <errno.h>
+#include <sys/stat.h>
+#include <unistd.h>
+/* A call that is assumed to have no output gets a file instead of the output, and the file has to stay empty. */
+static int anvil_out, anvil_err, anvil_box, anvil_line, anvil_column;
+static const char *anvil_callee;
+
+static void anvil_report(void);
+
+static void anvil_unwatched(void) {
+  fputs("anvil: cannot watch the output of C functions\n", stderr);
+  _exit(1);
+}
+
+static void anvil_watch(void) {
+  FILE *box = tmpfile();
+  anvil_out = dup(1);
+  anvil_err = dup(2);
+  if (!box || anvil_out < 0 || anvil_err < 0 || atexit(anvil_report)) anvil_unwatched();
+  anvil_box = fileno(box);
+}
+
+static inline void anvil_at(int line, int column) {
+  anvil_line = line;
+  anvil_column = column;
+}
+
+static void anvil_enter(const char *callee) {
+  fflush(stdout);
+  fflush(stderr);
+  anvil_callee = callee;
+  if (dup2(anvil_box, 1) < 0 || dup2(anvil_box, 2) < 0) anvil_unwatched();
+}
+
+static void anvil_leave(void) {
+  int error = errno;
+  struct stat box;
+  fflush(stdout);
+  fflush(stderr);
+  if (dup2(anvil_out, 1) < 0 || dup2(anvil_err, 2) < 0 || fstat(anvil_box, &box)) anvil_unwatched();
+  if (box.st_size) {
+    fprintf(stderr, "trap: %s wrote output, but the program assumes no io at %d:%d\n", anvil_callee, anvil_line, anvil_column);
+    fflush(NULL);
+    _exit(101);
+  }
+  anvil_callee = NULL;
+  errno = error;
+}
+
+static void anvil_held(const char *name, int64_t calls) {
+  if (calls) fprintf(stderr, "claims: %s: no io held in %" PRId64 " call%s\n", name, calls, calls == 1 ? "" : "s");
+  else fprintf(stderr, "claims: %s: no io was not tested, because no call was made\n", name);
+}"#;
 const TRAP: &str = r#"static _Noreturn void anvil_trap(const char *reason, int line, int column) {
   fflush(stdout);
   fprintf(stderr, "trap: %s at %d:%d\n", reason, line, column);
@@ -216,7 +275,10 @@ impl Types {
 
 /// The module must have passed validation. The text is the source it came
 /// from, which gives traps their line and column.
-pub fn emit(module: &Module, text: &str) -> String {
+/// With `test_claims`, the program stops when a C function that is assumed to have no output writes some.
+pub fn emit(module: &Module, text: &str, test_claims: bool) -> String {
+    let watched = module.externs.iter().filter(|e| test_claims && e.assumes.contains(&Effect::Io));
+    let watched: HashSet<_> = watched.map(|e| &*e.name).collect();
     let lines = Lines::new(text);
     let functions: Vec<_> = module.functions.iter().map(|f| (f, Types::new(f))).collect();
     let needed: HashSet<_> = functions
@@ -233,16 +295,27 @@ pub fn emit(module: &Module, text: &str) -> String {
     let arrays: HashMap<_, _> = module.functions.iter().map(|f| (&*f.name, array_bytes(f, &sizes))).collect();
     let is_deep = |f: &&Function| calls(f).next().is_some() || arrays[&*f.name] >= LARGE;
     let deep: HashSet<_> = module.functions.iter().filter(is_deep).map(|f| &*f.name).collect();
-    let frames = Frames { arrays, deep, structs };
+    let frames = Frames { arrays, deep, structs, watched };
     let large_main = frames.arrays["main"] >= LARGE;
     let checked = large_main || module.functions.iter().flat_map(calls).any(|name| frames.deep.contains(name));
-    let mut parts = vec![HEADER.to_string()];
+    let is_watched = !frames.watched.is_empty();
+    let mut parts = Vec::new();
+    if is_watched {
+        parts.push(POSIX.to_string());
+    }
+    parts.push(HEADER.into());
     if checked {
         parts.push(LIMITS.into());
     }
     parts.push(STRING.into());
+    if is_watched {
+        parts.push(WATCH.into());
+    }
     if !module.externs.is_empty() {
-        parts.push(foreign(&module.externs, &lines));
+        parts.push(foreign(&module.externs, &lines, &frames.watched));
+    }
+    if is_watched {
+        parts.push(report(&module.externs));
     }
     let definitions = definitions(module, &frames.structs);
     if !definitions.is_empty() {
@@ -261,7 +334,10 @@ pub fn emit(module: &Module, text: &str) -> String {
     let declarations: Vec<_> = module.functions.iter().map(|f| signature(f, &frames) + ";").collect();
     parts.push(declarations.join("\n"));
     parts.extend(functions.iter().map(|(f, types)| function(f, types, &lines, &frames)));
-    let mut start = String::from(if checked { "  anvil_start();\n" } else { "" });
+    let mut start = String::from(if is_watched { "  anvil_watch();\n" } else { "" });
+    if checked {
+        start += "  anvil_start();\n";
+    }
     if let Some(main) = module.functions.iter().find(|f| large_main && f.name == "main") {
         let (line, column) = lines.position(main.span.start);
         writeln!(start, "  anvil_call({}, {line}, {column});", frames.arrays["main"]).expect("writing to a string");
@@ -271,7 +347,7 @@ pub fn emit(module: &Module, text: &str) -> String {
 }
 
 /// A function around each C function. Only these use the header.
-fn foreign(externs: &[Extern], lines: &Lines) -> String {
+fn foreign(externs: &[Extern], lines: &Lines, watched: &HashSet<&str>) -> String {
     let mut seen = HashSet::new();
     let headers = externs.iter().map(|e| &e.header).filter(|header| seen.insert(*header));
     let mut out: Vec<_> = headers.map(|header| format!("#include \"{header}\"")).collect();
@@ -303,8 +379,19 @@ fn foreign(externs: &[Extern], lines: &Lines) -> String {
                  \"{name} does not give a C bool. Declare an i64 and compare it\"); "
             );
         }
+        let mut call = format!("{before}({name})({args});");
+        if watched.contains(&**name) {
+            let (kept, back) = match result {
+                Type::Unit => ("(void)".into(), ""),
+                _ => (format!("{kind} result = "), " return result;"),
+            };
+            call = format!(
+                "anvil_calls_{name}++; anvil_enter(\"{name}\"); {kept}({name})({args}); anvil_leave();{back}"
+            );
+            out.push(format!("static int64_t anvil_calls_{name};"));
+        }
         out.push(line);
-        out.push(format!("static inline {kind} anvil_c_{name}({params}) {{ {checks}{before}({name})({args}); }}"));
+        out.push(format!("static inline {kind} anvil_c_{name}({params}) {{ {checks}{call} }}"));
     }
     if !probes.is_empty() {
         out.push(BOOLS.into());
@@ -313,6 +400,19 @@ fn foreign(externs: &[Extern], lines: &Lines) -> String {
     out.push("#line 1 \"generated C\"".into());
     out.push("#pragma GCC diagnostic pop".into());
     out.join("\n")
+}
+
+/// Write to standard error which claims were tested. Also runs if a C function ends the program.
+fn report(externs: &[Extern]) -> String {
+    let mut out = String::from("static void anvil_report(void) {\n  if (anvil_callee) anvil_leave();\n  fflush(stdout);\n");
+    for (Extern { name, .. }, effect) in externs.iter().flat_map(|e| e.assumes.iter().map(move |effect| (e, *effect))) {
+        out += &if effect == Effect::Io {
+            format!("  anvil_held(\"{name}\", anvil_calls_{name});\n")
+        } else {
+            format!("  fputs(\"claims: {name}: no {} cannot be tested\\n\", stderr);\n", effect.name())
+        };
+    }
+    out + "}"
 }
 
 /// The names a function calls.
@@ -330,6 +430,8 @@ struct Frames<'a> {
     /// The functions that are checked before a call.
     deep: HashSet<&'a str>,
     structs: Structs<'a>,
+    /// The C functions whose output is watched.
+    watched: HashSet<&'a str>,
 }
 
 /// The fields of each structure.
@@ -468,6 +570,10 @@ fn function(f: &Function, types: &Types, lines: &Lines, frames: &Frames) -> Stri
                     let (row, column) = lines.position(item.span.start);
                     let size = frames.arrays[&*f.name] + frames.arrays[&**name];
                     line(format!("  anvil_call({size}, {row}, {column});"));
+                }
+                Op::Foreign(name, _) if frames.watched.contains(&**name) => {
+                    let (row, column) = lines.position(item.span.start);
+                    line(format!("  anvil_at({row}, {column});"));
                 }
                 _ => {}
             }

@@ -167,7 +167,7 @@ distance.mend:5:12: note: distance calls labs, a C function
     |            ^^^^^^^^^^^
 ```
 
-If you know the answer, say so with `@assume(no io)` in front of the `extern`. The program is then accepted, and `anvil effects` shows what it relies on. Anvil does not test the claim yet.
+If you know the answer, say so with `@assume(no io)` in front of the `extern`. The program is then accepted, and `anvil effects` shows what it relies on. Run it with `--test-claims` to check: the program stops if such a function writes to standard output or standard error, and a report says how many calls were tested.
 
 ## Look inside
 

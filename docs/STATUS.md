@@ -11,7 +11,7 @@ Updated 2026-12-28. The compiler is an experimental bootstrap. No version has be
 | Arrays with a fixed length | Implemented: any element type, index checks, passing without a copy |
 | Structures | Implemented: fields of any type, values built by field name, assignment to a part such as `a.rows[1].x`. No comparison, printing or methods. The second step of [Mend RFC 0002](https://github.com/medevilunknown/Mend/blob/main/docs/rfcs/0002-arrays-and-structures.md) |
 | Changing in place | Experimental: `fn sort(mut a: [6 of i64])`, called as `sort(mut table)`. Arrays, structures and parts of them can be lent. [Mend RFC 0003](https://github.com/medevilunknown/Mend/blob/main/docs/rfcs/0003-changing-in-place.md) is a draft |
-| Calling C | Experimental: `extern "stdlib.h" fn labs(n: i64) -> i64`, with `i64` and `bool` only. The C compiler compares each declaration with the header. `--with FILE.c` and `--lib NAME` add code. The first two steps of [Mend RFC 0004](https://github.com/medevilunknown/Mend/blob/main/docs/rfcs/0004-calling-c.md), which is a draft |
+| Calling C | Experimental: `extern "stdlib.h" fn labs(n: i64) -> i64`, with `i64` and `bool` only. The C compiler compares each declaration with the header. `--with FILE.c` and `--lib NAME` add code. The first three steps of [Mend RFC 0004](https://github.com/medevilunknown/Mend/blob/main/docs/rfcs/0004-calling-c.md), which is a draft |
 | Functions, recursion, `if`, `while`, `return` | Implemented |
 | Overflow, division, index, call depth and array space checks | Implemented as runtime traps with source positions |
 | Typed IR, validator, text and JSON dumps | Implemented in Python. Rust version tested for equivalence |
@@ -20,7 +20,7 @@ Updated 2026-12-28. The compiler is an experimental bootstrap. No version has be
 | C11 backend | Implemented in Python, macOS and Linux. Rust version tested for byte-identical output |
 | Diagnostics with codes, source excerpts and JSON | Implemented. Reports every name and type error, but only the first syntax error |
 | Effects | `anvil effects` reports printing, checked arithmetic, recursion and copies through calls, with the path to the cause. Implemented in Python. Rust version tested for equivalence |
-| Contracts | `@deny(io, arithmetic, recursion, copy)` on a function, checked at compile time. A function that can reach C keeps a contract only if each C function on the way has a claim such as `@assume(no io)`. Otherwise the result is unknown and the program is rejected (`E0401`). `anvil graph` says for each contract whether it is verified, trusted, unknown or violated. Claims are not tested yet |
+| Contracts | `@deny(io, arithmetic, recursion, copy)` on a function, checked at compile time. A function that can reach C keeps a contract only if each C function on the way has a claim such as `@assume(no io)`. Otherwise the result is unknown and the program is rejected (`E0401`). `anvil graph` says for each contract whether it is verified, trusted, unknown or violated. `--test-claims` stops a program when a function with `@assume(no io)` writes to standard output or standard error |
 | Graph for other tools | `anvil graph` exports functions, calls, effects and contracts as JSON, broken contracts included. Implemented in Python. Rust version tested for equivalence |
 | Optimization passes | None. The C compiler optimizes |
 | Floats, modules, heap allocation, ownership | Not started |
@@ -31,3 +31,5 @@ Changes that can break programs written for the first bootstrap: `mut`, `if`, `e
 Calls to C are compared with the header when the program is built. Accepted: the same type, and a conversion that keeps every value, such as `bool` to a C `int` or a C `int` to `i64`. Refused: a wrong number of arguments, a type that is too small or has no sign, addresses, fractions, an `i64` for a C `bool`, any other type as a `bool` result, and a header that leaves the parameters open, as in `int f();`.
 
 Known gaps in calling C: the header is trusted, so a library that was built from a different one is not noticed. More arguments than the header names are accepted for a function with `...`, without a check of their types. The stack check does not know how much space a C function needs. The interpreter stops at a call to C.
+
+`--test-claims` sees only calls that happen, and only standard output and standard error. A function that writes to another file, uses the network, or writes later from another thread or process is not noticed, and output of another thread during a call is blamed on that call. If a C function ends the program with a signal during a watched call, what it wrote is lost. Claims about `arithmetic`, `recursion` and `copy` cannot be tested, and the report says so.

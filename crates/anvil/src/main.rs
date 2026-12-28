@@ -12,7 +12,7 @@ use anvil::source::{self, Diagnostic};
 use anvil::{effects, emit_c, json, parser};
 
 const HELP: &str = "\
-usage: anvil ACTION FILE.mend [--json] [--cc CC] [--with FILE.c] [--lib NAME]
+usage: anvil ACTION FILE.mend [--json] [--cc CC] [--with FILE.c] [--lib NAME] [--test-claims]
 
 actions:
   check     validate without running anything
@@ -29,6 +29,7 @@ options:
   --cc CC   C11 compiler executable, defaults to the CC variable or cc
   --with FILE.c  compile this C file into the program. Can be repeated
   --lib NAME     link this library, such as m. Can be repeated
+  --test-claims  stop if a C function that is assumed to have no io writes output, and report what was tested
 ";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -51,6 +52,7 @@ struct Args {
     /// C files to compile into the program.
     sources: Vec<PathBuf>,
     libs: Vec<OsString>,
+    test_claims: bool,
 }
 
 enum Failure {
@@ -95,11 +97,12 @@ fn print(text: &str) -> Result<(), Failure> {
 /// None means that help was asked for.
 fn parse(mut words: impl Iterator<Item = OsString>) -> Result<Option<Args>, String> {
     let (mut json, mut cc, mut rest) = (false, None, Vec::new());
-    let (mut sources, mut libs) = (Vec::new(), Vec::new());
+    let (mut sources, mut libs, mut test_claims) = (Vec::new(), Vec::new(), false);
     while let Some(word) = words.next() {
         match word.to_str() {
             Some("-h" | "--help") => return Ok(None),
             Some("--json") => json = true,
+            Some("--test-claims") => test_claims = true,
             Some("--cc") => cc = Some(words.next().ok_or("--cc needs a compiler")?),
             Some(option) if option.starts_with("--cc=") => cc = Some(option["--cc=".len()..].into()),
             Some("--with") => sources.push(words.next().ok_or("--with needs a C file")?.into()),
@@ -129,7 +132,7 @@ fn parse(mut words: impl Iterator<Item = OsString>) -> Result<Option<Args>, Stri
         _ => return Err(format!("unknown action {}", action.to_string_lossy())),
     };
     let cc = cc.or_else(|| std::env::var_os("CC")).unwrap_or_else(|| "cc".into());
-    Ok(Some(Args { action, file: file.into(), json, cc, sources, libs }))
+    Ok(Some(Args { action, file: file.into(), json, cc, sources, libs, test_claims }))
 }
 
 fn check_options(args: &Args) -> Result<(), String> {
@@ -145,6 +148,9 @@ fn check_options(args: &Args) -> Result<(), String> {
     }
     if !(args.sources.is_empty() && args.libs.is_empty() || matches!(args.action, Action::Run | Action::Build)) {
         return Err("--with and --lib are only for run and build".into());
+    }
+    if args.test_claims && !matches!(args.action, Action::Run | Action::Build | Action::EmitC) {
+        return Err("--test-claims is only for run, build and emit-c".into());
     }
     Ok(())
 }
@@ -179,7 +185,7 @@ fn execute(args: &Args) -> Result<u8, Failure> {
         Action::Effects => print(&(effects::to_text(&module, text) + "\n")).map(|()| 0),
         Action::EmitIr if args.json => print(&(json::module(&module) + "\n")).map(|()| 0),
         Action::EmitIr => print(&(ir::to_text(&module, text) + "\n")).map(|()| 0),
-        Action::EmitC => print(&emit_c::emit(&module, text)).map(|()| 0),
+        Action::EmitC => print(&emit_c::emit(&module, text, args.test_claims)).map(|()| 0),
         _ => native(args, &module, text),
     }
 }
@@ -190,7 +196,7 @@ fn native(args: &Args, module: &Module, text: &str) -> Result<u8, Failure> {
     let folder = Temporary::new().map_err(|error| failed("temporary folder", error))?;
     let program = folder.path.join("program");
     let cc = args.cc.to_string_lossy();
-    let status = compile(args, &emit_c::emit(module, text), &program).map_err(|error| match error.kind() {
+    let status = compile(args, &emit_c::emit(module, text, args.test_claims), &program).map_err(|error| match error.kind() {
         io::ErrorKind::NotFound => Failure::Other(format!(
             "cannot find the C compiler {cc}. Install one (macOS: xcode-select --install, \
              Debian or Ubuntu: sudo apt install gcc) or choose one with --cc"

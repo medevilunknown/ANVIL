@@ -47,7 +47,7 @@ pub fn describe(file: &str, data: &[u8], stage: Stage) -> (bool, String) {
         Stage::Ir => module(file, &program).map(|module| json::module(&module)),
         Stage::Effects => module(file, &program).map(|module| json::effects(&module)),
         Stage::Graph => unchecked(file, &program).map(|module| json::graph(file, text, &program, &module)),
-        Stage::C => module(file, &program).map(|module| json::c(&emit_c::emit(&module, text))),
+        Stage::C => module(file, &program).map(|module| json::c(&emit_c::emit(&module, text, false))),
     });
     match result {
         Ok(line) => (true, line),
