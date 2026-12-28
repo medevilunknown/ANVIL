@@ -1,0 +1,298 @@
+"""Checks that are left out can never fail."""
+import itertools
+import os
+import random
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from compiler import anvil, checker, emit_c, parsing, ranges
+from compiler.layout import split_array, target
+from compiler.source import Source
+from tests import generate
+
+ROOT = Path(__file__).resolve().parent.parent
+EDGES = [ranges.LOW, ranges.LOW + 1, -3, -2, -1, 0, 1, 2, 3, 7, ranges.HIGH - 1, ranges.HIGH]
+
+
+def module(text):
+    return anvil.unchecked(checker.check(parsing.parse(Source('test.mend', text.encode()))))[1]
+
+
+def kept(text):
+    """The checks of all functions that are still made, as they appear in the C code."""
+    code = emit_c.emit(module(text)).split('\nint main(void)')[0]
+    bodies = code[code.index('mend_main(void);'):]
+    return re.findall(r'anvil_(add|sub|mul|div|rem|neg|index)\(', bodies)
+
+
+class Stop(Exception):
+    """A trap."""
+
+
+class Endless(Stop):
+    """Too many steps."""
+
+
+class Machine:
+    """Run IR with every check, and complain if one fails that was said to be unnecessary.
+
+    A reference is a list with one value in it for each part, and the number of the part.
+    """
+
+    def __init__(self, text):
+        self.module = module(text)
+        self.functions = {f.name: (f, ranges.unneeded(f)) for f in self.module.functions}
+        self.fields = {s.name: [f.ty for f in s.fields] for s in self.module.structs}
+        self.steps = self.left_out = 0
+
+    def new(self, ty):
+        if split_array(ty):
+            length, element = split_array(ty)
+            return [self.new(element) for _ in range(length)]
+        return [self.new(f) for f in self.fields[ty]] if ty in self.fields else {'bool': False, 'str': ''}.get(ty, 0)
+
+    def copied(self, value):
+        return [self.copied(v) for v in value] if isinstance(value, list) else value
+
+    def call(self, name, args, depth=0):
+        if depth > 50:
+            raise Stop
+        f, unneeded = self.functions[name]
+        given = f.params + (1 if len(args) > f.params else 0)
+        assert len(args) == given
+        slots = [[a] for a in args[:f.params]] + [[self.new(s.ty)] for s in f.slots[f.params:]]
+        # A parameter with parts is a reference already.
+        types, r, block = {}, {}, 0
+        while True:
+            for item in f.blocks[block].instructions:
+                self.steps += 1
+                if self.steps > 20_000:
+                    raise Endless
+                types[item.dst] = item.ty
+                a = [r[n] for n in item.args]
+                value = self.instruction(item, a, slots, f, types, args, depth, item.dst in unneeded)
+                if item.dst is not None:
+                    r[item.dst] = value
+            end = f.blocks[block].terminator
+            if end.kind == 'return':
+                return r[end.args[0]] if end.args else None
+            block = end.targets[0 if end.kind == 'jump' or r[end.args[0]] else 1]
+
+    def instruction(self, item, a, slots, f, types, args, depth, left_out):
+        op = item.op
+        if op == 'const':
+            return item.imm
+        if op == 'load':
+            return slots[item.imm][0]
+        if op == 'store':
+            slots[item.imm][0] = a[0]
+        elif op == 'address':
+            return slots[item.imm][0] if item.imm < f.params else (slots[item.imm], 0)
+        elif op == 'result':
+            return args[-1]
+        elif op == 'part':
+            return a[0][0][a[0][1]], item.imm
+        elif op == 'read':
+            return a[0][0][a[0][1]]
+        elif op == 'write':
+            a[0][0][a[0][1]] = a[1]
+        elif op == 'copy':
+            a[0][0][a[0][1]] = self.copied(a[1][0][a[1][1]])
+        elif op == 'fill':
+            whole = a[0][0][a[0][1]]
+            value = a[1][0][a[1][1]] if isinstance(a[1], tuple) else a[1]
+            whole[:] = [self.copied(value) for _ in whole]
+        elif op == 'call':
+            return self.call(item.imm, a, depth + 1)
+        elif op in ('eq', 'ne', 'lt', 'le', 'gt', 'ge'):
+            return {'eq': a[0] == a[1], 'ne': a[0] != a[1], 'lt': a[0] < a[-1], 'le': a[0] <= a[-1],
+                    'gt': a[0] > a[-1], 'ge': a[0] >= a[-1]}[op]
+        elif op == 'not':
+            return not a[0]
+        elif op == 'index':
+            length = split_array(target(types[item.args[0]]))[0]
+            return self.checked(item, left_out, 0 <= a[1] < length, (a[0][0][a[0][1]], a[1]))
+        elif op != 'print':
+            value = exact(op, *a)
+            return self.checked(item, left_out, value is not None and ranges.LOW <= value <= ranges.HIGH, value)
+
+    def checked(self, item, left_out, holds, value):
+        self.left_out += left_out
+        if not holds:
+            if left_out:
+                raise AssertionError(f'{item.op} at {self.module.source.position(item.span.start)} fails')
+            raise Stop
+        return value
+
+
+def exact(op, a, b=0):
+    """The result without a limit on its size. None if there is none, or if C has none."""
+    if op in ('div', 'rem') and (b == 0 or (a, b) == (ranges.LOW, -1)):
+        return None
+    quotient = 0 if op not in ('div', 'rem') else abs(a) // abs(b) * (1 if (a < 0) == (b < 0) else -1)
+    return {'add': a + b, 'sub': a - b, 'mul': a * b, 'neg': -a, 'div': quotient, 'rem': a - quotient * b}[op]
+
+
+def loops(seed):
+    """A program with loops, comparisons and an array, all about a few numbers."""
+    pick = random.Random(seed)
+    names = ['a', 'b', 'c']
+
+    def number():
+        near = pick.choice([0, 0, 0, 5, 10, 2 ** 63 - 1, -2 ** 63])
+        return str(min(max(near + pick.randint(-3, 3), -2 ** 63), 2 ** 63 - 1))
+
+    def value():
+        kind = pick.random()
+        if kind < .3:
+            return number()
+        if kind < .6:
+            return pick.choice(names)
+        if kind < .68:
+            return f'list[{value()} + 0]'
+        if kind < .72:
+            return f'-({value()})'
+        if kind < .75:
+            return 'list.len'
+        return f'({value()} {pick.choice("+++---*/%")} {value()})'
+
+    def condition(depth=2):
+        kind = pick.random()
+        if depth and kind < .25:
+            return f'({condition(depth - 1)} {pick.choice(["&&", "||"])} {condition(depth - 1)})'
+        if kind < .35:
+            return f'!({condition(0)})'
+        left = pick.choice(names) if pick.random() < .8 else value()
+        return f'{left} {pick.choice(["<", "<", "<=", ">", ">=", "==", "!="])} {pick.choice([number(), number(), value()])}'
+
+    def statements(depth):
+        lines = []
+        for _ in range(pick.randint(1, 4)):
+            name, kind = pick.choice(names), pick.random()
+            if depth and kind < .3:
+                step = pick.choice([f'{name} = {name} {pick.choice("+-")} {pick.randint(1, 3)}', f'{name} = {value()}'])
+                lines += [f'while {name} {pick.choice(["<", "<=", ">", ">=", "!="])} {number()} {{',
+                          *statements(depth - 1), step, '}']
+            elif depth and kind < .6:
+                lines += [f'if {condition()} {{', *statements(depth - 1), '}']
+                if pick.random() < .5:
+                    lines += ['else {', *statements(depth - 1), '}']
+            elif kind < .7:
+                lines.append(f'list[{value()} + 0] = {value()}')
+            else:
+                lines.append(f'{name} = {value()}')
+        return lines
+
+    return '\n'.join(['fn step(mut list: [10 of i64], n: i64) -> i64 {',
+                      *(f'let mut {name} = {pick.choice([number(), "n"])}' for name in names),
+                      *statements(3), f'return {value()}', '}',
+                      'fn main() {', 'let mut list = [10 of 1]',
+                      *(f'print(step(mut list, {n}))' for n in (number(), number())), '}'])
+
+
+class Ranges(unittest.TestCase):
+    def test_the_result_of_each_operation(self):
+        pairs = [(a, b) for a, b in itertools.product(EDGES, EDGES) if a <= b]
+        for op in ('neg', 'add', 'sub', 'mul', 'div', 'rem'):
+            for a, b in itertools.product(pairs, pairs[:1] if op == 'neg' else pairs):
+                low, high, safe = ranges._result(op, a) if op == 'neg' else ranges._result(op, a, b)
+                xs, ys = ([n for n in EDGES if r[0] <= n <= r[1]] for r in (a, b))
+                found = [exact(op, x) for x in xs] if op == 'neg' else [exact(op, x, y) for x in xs for y in ys]
+                for value in found:
+                    if value is None:
+                        self.assertFalse(safe and ranges.LOW <= low and high <= ranges.HIGH, (op, a, b))
+                    else:
+                        self.assertTrue(low <= value <= high, (op, a, b, value, low, high))
+
+    def test_checks_that_are_left_out(self):
+        for name, body, expected in [
+            ('counting up', 'let mut i = 0 while i < n { i = i + 1 }', []),
+            ('counting to the last number', 'let mut i = 0 while i <= n { i = i + 1 }', ['add']),
+            ('counting down', 'let mut i = n while i > 0 { i = i - 1 }', []),
+            ('counting by two', 'let mut i = 0 while i < n { i = i + 2 }', ['add']),
+            ('every element', 'let mut i = 0 while i < a.len { a[i] = i i = i + 1 }', []),
+            ('up to a number that is not known', 'let mut i = 0 while i < n { a[i] = i i = i + 1 }', ['index']),
+            ('backwards', 'let mut i = a.len while i > 0 { i = i - 1 a[i] = i }', []),
+            ('neighbours', 'let mut i = 1 while i < a.len { a[i] = a[i - 1] i = i + 1 }', []),
+            ('one too far', 'let mut i = 0 while i < a.len { a[i] = a[i + 1] i = i + 1 }', ['index']),
+            ('an unknown start', 'let mut i = n while i < a.len { a[i] = 0 i = i + 1 }', ['index']),
+            ('two loops', 'let mut i = 0 while i < 10 { let mut j = i while j < 10 { a[j] = i * j j = j + 1 } i = i + 1 }', []),
+            ('a condition with two parts', 'if n >= 0 && n < 10 { a[n] = 1 }', ['index']),
+            ('two conditions', 'if n >= 0 { if n < 10 { a[n] = 1 } }', []),
+            ('the same index again', 'a[n] = 1 a[n] = 2', ['index']),
+            ('an index that changed', 'let mut i = n a[i] = 1 i = n a[i] = 2 i = g(n) a[i] = 3', ['index'] * 3),
+            ('a remainder', 'if n >= 0 { a[n % 10] = 1 }', []),
+            ('a negative remainder', 'a[n % 10] = 1', ['index']),
+            ('division', 'print(n / 2) if n != 0 { print(10 / n) }', ['div']),
+            ('division by minus one', 'print(n / -1)', ['div']),
+            ('numbers', 'print(2 * 3 + 4) print(-(5))', []),
+            ('too large', 'print(9223372036854775807 + 1)', ['add']),
+            ('unknown', 'print(n + 1) print(n * 2) print(-n) print(n - 1)', ['add', 'mul', 'neg', 'sub']),
+            ('equal', 'if n == 3 { a[n] = 1 }', []),
+            ('not', 'if !(n < 0) { if !(n >= 10) { a[n] = 1 } }', []),
+        ]:
+            with self.subTest(name):
+                text = 'fn g(n: i64) -> i64 { return n } fn f(mut a: [10 of i64], n: i64) { %s } fn main() { let mut a = [10 of 0] f(mut a, 3) }'
+                self.assertEqual(kept(text % body), expected)
+
+    def test_no_check_that_is_left_out_ever_fails(self):
+        left_out = stopped = 0
+        for text in itertools.chain(map(loops, range(3000)), map(generate.program, range(300))):
+            machine = Machine(text)
+            try:
+                machine.call('main', [])
+            except Stop:
+                stopped += 1
+            except AssertionError as error:
+                self.fail(f'{error}\n{text}')
+            left_out += machine.left_out
+        # The programs have to use what is tested here.
+        self.assertGreater(left_out, 100_000)
+        self.assertGreater(stopped, 500)
+
+    def test_programs_behave_the_same_with_all_checks(self):
+        def ends(text):
+            try:
+                Machine(text).call('main', [])
+            except Endless:
+                return False
+            except Stop:
+                pass
+            return True
+
+        texts = itertools.islice(filter(ends, map(loops, itertools.count())), int(os.environ.get('ANVIL_FUZZ', 12)))
+        with tempfile.TemporaryDirectory() as tmp:
+            for seed, text in enumerate(texts):
+                path = Path(tmp) / 'program.mend'
+                path.write_text(text)
+                results = []
+                for options in [], ['--keep-checks']:
+                    code = emit_c.emit(module(text), keep_checks=bool(options))
+                    exe = Path(tmp) / 'program'
+                    subprocess.run([os.environ.get('CC', 'cc'), '-std=c11', '-O2', '-w', '-x', 'c', '-', '-o', str(exe)],
+                                   input=code.encode(), check=True)
+                    done = subprocess.run([str(exe)], capture_output=True, timeout=60)
+                    results.append((done.returncode, done.stdout, done.stderr))
+                self.assertEqual(results[0], results[1], f'seed {seed}\n{text}')
+
+    def test_a_function_that_is_too_large_keeps_its_checks(self):
+        lines = '\n'.join(f'let x{n} = {n} if x{n} < 900 {{ print(x{n} + 1) }}' for n in range(400))
+        self.assertEqual(len(kept(f'fn main() {{ {lines} }}')), 400)
+        self.assertEqual(kept(f'fn main() {{ {lines[:lines.index("let x50 ")]} }}'), [])
+
+    def test_the_option_keeps_every_check(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'program.mend'
+            path.write_text('fn main() { print(1 + 2) }')
+            outputs = [subprocess.run([sys.executable, str(ROOT / 'compiler/anvil.py'), 'emit-c', str(path), *options],
+                                      capture_output=True, text=True, check=True).stdout for options in ([], ['--keep-checks'])]
+        self.assertNotIn('anvil_add', outputs[0])
+        self.assertIn('= anvil_add(r0, r1, 1, 19)', outputs[1])
+
+
+if __name__ == '__main__':
+    unittest.main()

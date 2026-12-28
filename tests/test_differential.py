@@ -13,7 +13,7 @@ from pathlib import Path
 
 from compiler import anvil, checker, emit_c, ir, parsing, syntax
 from compiler.source import Diagnostic, Source
-from tests import generate
+from tests import generate, test_ranges
 from tests.test_conformance import CORPUS, frontend, interpret, native
 
 CRATE = Path(__file__).resolve().parent.parent / 'crates/anvil'
@@ -253,8 +253,8 @@ class RustParity(unittest.TestCase):
         extra = {
             # Each runtime helper alone, so a missing or extra one shows.
             'helper_none': b'fn main() {}',
-            'helper_neg': b'fn main() { let a = 1 let b = -a }',
-            **{f'helper_{n}': f'fn main() {{ let a = 1 {op} 2 }}'.encode()
+            'helper_neg': b'fn f(a: i64) { let b = -a } fn main() { f(1) }',
+            **{f'helper_{n}': f'fn f(a: i64, b: i64) {{ let c = a {op} b }} fn main() {{ f(1, 2) }}'.encode()
                for n, op in enumerate(('+', '-', '*', '/', '%', '==', '<'))},
             **{f'print_{n}': f'fn main() {{ print({value}) }}'.encode()
                for n, value in enumerate(('1', 'true', '"a"'))},
@@ -282,8 +282,9 @@ class RustParity(unittest.TestCase):
         }
         for seed in range(400):
             extra[f'valid{seed}'] = generate.program(seed).encode()
+            extra[f'loops{seed}'] = test_ranges.loops(seed).encode()
         results = self.compare(extra, python_c, '--c')
-        self.assertEqual({r['schema'] for r in results[-429:]}, {'anvil-c/0'})
+        self.assertEqual({r['schema'] for r in results[-829:]}, {'anvil-c/0'})
 
 
 if __name__ == '__main__':

@@ -15,6 +15,7 @@ pub mod layout;
 pub mod lexer;
 pub mod lowering;
 pub mod parser;
+pub mod ranges;
 pub mod source;
 
 /// What to describe when a program is accepted.
@@ -47,7 +48,7 @@ pub fn describe(file: &str, data: &[u8], stage: Stage) -> (bool, String) {
         Stage::Ir => module(file, &program).map(|module| json::module(&module)),
         Stage::Effects => module(file, &program).map(|module| json::effects(&module)),
         Stage::Graph => unchecked(file, &program).map(|module| json::graph(file, text, &program, &module)),
-        Stage::C => module(file, &program).map(|module| json::c(&emit_c::emit(&module, text, false))),
+        Stage::C => module(file, &program).map(|module| json::c(&emit_c::emit(&module, text, false, false))),
     });
     match result {
         Ok(line) => (true, line),

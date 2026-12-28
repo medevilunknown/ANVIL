@@ -22,7 +22,8 @@ Updated 2026-12-28. The compiler is an experimental bootstrap. No version has be
 | Effects | `anvil effects` reports printing, checked arithmetic, recursion and copies through calls, with the path to the cause. Implemented in Python. Rust version tested for equivalence |
 | Contracts | `@deny(io, arithmetic, recursion, copy)` on a function, checked at compile time. A function that can reach C keeps a contract only if each C function on the way has a claim such as `@assume(no io)`. Otherwise the result is unknown and the program is rejected (`E0401`). `anvil graph` says for each contract whether it is verified, trusted, unknown or violated. `--test-claims` stops a program when a function with `@assume(no io)` writes to standard output or standard error |
 | Graph for other tools | `anvil graph` exports functions, calls, effects and contracts as JSON, broken contracts included. Implemented in Python. Rust version tested for equivalence |
-| Optimization passes | None. The C compiler optimizes |
+| Fewer checks | Overflow, division and index checks that can never fail are left out, as in `while i < a.len { a[i] = 0 i = i + 1 }`. `--keep-checks` keeps them. With gcc two of the five Mend Bench programs ran 14% and 19% faster and three the same. With clang nothing changed, because it already does this. Rust version tested for byte-identical output |
+| Other optimization passes | None. The C compiler optimizes |
 | Floats, modules, heap allocation, ownership | Not started |
 | Windows | Not tested |
 
