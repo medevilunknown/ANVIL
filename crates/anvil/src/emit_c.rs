@@ -35,6 +35,13 @@ const FOREIGN: &str = r#"#if !defined(__GNUC__)
 #pragma GCC diagnostic error "-Wsign-conversion"
 #pragma GCC diagnostic error "-Wint-conversion"
 #pragma GCC diagnostic error "-Wimplicit-function-declaration"
+#pragma GCC diagnostic error "-Wpointer-sign"
+#pragma GCC diagnostic error "-Wincompatible-pointer-types"
+#ifdef __clang__
+#pragma GCC diagnostic error "-Wincompatible-pointer-types-discards-qualifiers"
+#else
+#pragma GCC diagnostic error "-Wdiscarded-qualifiers"
+#endif
 // A declaration without parameters, as in int f(), fits every list of them. No real one fits this list.
 struct anvil_none;
 #define ANVIL_OPEN(f, ...) __builtin_types_compatible_p(__typeof__(f), __typeof__((f)(__VA_ARGS__))(struct anvil_none *))"#;
@@ -311,15 +318,15 @@ pub fn emit(module: &Module, text: &str, test_claims: bool) -> String {
     if is_watched {
         parts.push(WATCH.into());
     }
+    let definitions = definitions(module, &frames.structs);
+    if !definitions.is_empty() {
+        parts.push(definitions.join("\n"));
+    }
     if !module.externs.is_empty() {
         parts.push(foreign(&module.externs, &lines, &frames.watched));
     }
     if is_watched {
         parts.push(report(&module.externs));
-    }
-    let definitions = definitions(module, &frames.structs);
-    if !definitions.is_empty() {
-        parts.push(definitions.join("\n"));
     }
     if checked || needed.iter().any(|helper| helper.can_trap()) {
         parts.push(TRAP.into());
@@ -353,19 +360,30 @@ fn foreign(externs: &[Extern], lines: &Lines, watched: &HashSet<&str>) -> String
     let mut out: Vec<_> = headers.map(|header| format!("#include \"{header}\"")).collect();
     out.push(FOREIGN.into());
     let mut probes = Vec::new();
-    for Extern { name, params, result, span, .. } in externs {
+    for Extern { name, params, lends, result, span, .. } in externs {
         // Errors of the C compiler name the line of the declaration.
         let line = format!("#line {} \"Mend source\"", lines.position(span.start).0);
-        if params.contains(&Type::I64) {
-            let args = params.iter().map(|ty| if *ty == Type::I64 { "&i64_given_to_a_C_bool" } else { "true" });
+        if params.iter().any(|ty| *ty != Type::Bool) {
+            let args = params.iter().map(|ty| match ty {
+                Type::I64 => "&i64_given_to_a_C_bool",
+                Type::Bool => "true",
+                _ => "&array_given_to_a_C_bool",
+            });
             let args = args.collect::<Vec<_>>().join(", ");
+            let given = ["i64_given_to_a_C_bool", "array_given_to_a_C_bool"].into_iter().filter(|name| args.contains(name));
+            let given: String = given.map(|name| format!("int64_t {name} = 0; ")).collect();
             probes.push(line.clone());
             probes.push(format!(
-                "static inline void anvil_i64_{name}(void) {{ int64_t i64_given_to_a_C_bool = 0; (void)({name})({args}); }}"
+                "static inline void anvil_i64_{name}(void) {{ {given}(void)({name})({args}); }}"
             ));
         }
-        let args: Vec<_> = (0..params.len()).map(|n| format!("a{n}")).collect();
-        let params: Vec<_> = params.iter().zip(&args).map(|(ty, arg)| declare(ty, arg)).collect();
+        let is_list = |ty: &Type| matches!(ty, Type::Ref(_));
+        let args = params.iter().enumerate().map(|(n, ty)| format!("a{n}{}", if is_list(ty) { "->item" } else { "" }));
+        let args: Vec<_> = args.collect();
+        let params = params.iter().zip(lends).enumerate().map(|(n, (ty, lent))| {
+            format!("{}{}", if is_list(ty) && !lent { "const " } else { "" }, declare(ty, &format!("a{n}")))
+        });
+        let params: Vec<_> = params.collect();
         let params = if params.is_empty() { "void".into() } else { params.join(", ") };
         let (kind, before) = if *result == Type::Unit { ("void".into(), "(void)") } else { (c_type(result), "return ") };
         let args = args.join(", ");
@@ -462,6 +480,11 @@ fn definitions(module: &Module, structs: &Structs) -> Vec<String> {
     let (mut seen, mut out) = (HashSet::new(), Vec::new());
     for f in &module.functions {
         for ty in f.slots.iter().map(|slot| &slot.ty).chain([&f.result]) {
+            define(ty, structs, &mut seen, &mut out);
+        }
+    }
+    for ty in module.externs.iter().flat_map(|e| &e.params) {
+        if let Type::Ref(ty) = ty {
             define(ty, structs, &mut seen, &mut out);
         }
     }

@@ -23,8 +23,9 @@ pub fn lower(program: &Program, facts: &Facts) -> Module {
     let externs = program.externs.iter().map(|e| Extern {
         name: e.name.text.clone(),
         header: e.header.clone(),
-        params: e.params.iter().map(|p| Type::parse(&p.ty)).collect(),
+        params: e.params.iter().map(|p| Type::parse(&p.ty).passed()).collect(),
         result: e.result.as_ref().map_or(Type::Unit, Type::parse),
+        lends: e.params.iter().map(|p| p.mutable).collect(),
         assumes: e.assume.iter().filter_map(|effect| Effect::parse(&effect.text)).collect(),
         span: e.name.span,
     });

@@ -167,10 +167,11 @@ impl<'a> Report<'a> {
     fn foreign(&mut self, function: &Extern, signature: &Signature) {
         self.effects(&function.assume, "assumed");
         let other = |ty: &Known| ty.clone().filter(|ty| !matches!(ty, Type::I64 | Type::Bool));
+        let is_list = |ty: &Type| ty.array().is_some_and(|array| array.element == Type::I64);
         let mut names: HashMap<&str, Span> = HashMap::new();
         for (param, (ty, _)) in function.params.iter().zip(&signature.params) {
-            if let Some(ty) = other(ty) {
-                let message = format!("only i64 and bool can be passed to C so far, found {ty}");
+            if let Some(ty) = other(ty).filter(|ty| !is_list(ty)) {
+                let message = format!("only i64, bool and arrays of i64 can be passed to C so far, found {ty}");
                 self.fail("E0309", param.ty.span(), message);
             }
             self.lendable(param, ty);

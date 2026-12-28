@@ -154,7 +154,7 @@ fn main() {
 }
 ```
 
-This prints `7`. The C compiler compares the declaration with the header, so most wrong ones do not build. Add your own code with `--with FILE.c` and a library with `--lib NAME`. Only `i64` and `bool` can be passed so far. This is [experimental](docs/STATUS.md), and it needs gcc or clang.
+This prints `7`. The C compiler compares the declaration with the header, so most wrong ones do not build. Add your own code with `--with FILE.c` and a library with `--lib NAME`. Numbers, `bool` and arrays of `i64` can be passed. C can change an array only if it is lent with `mut`. This is [experimental](docs/STATUS.md), and it needs gcc or clang.
 
 Anvil cannot see what C does, so it promises nothing about it. With `@deny(io)` in front, `distance` is rejected:
 

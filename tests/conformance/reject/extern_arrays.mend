@@ -1,0 +1,8 @@
+extern "a.h" fn good(a: [2 of i64], mut b: [3 of i64])
+extern "a.h" fn rows(a: [2 of [2 of i64]])
+extern "a.h" fn flags(a: [2 of bool])
+extern "a.h" fn result() -> [2 of i64]
+fn main() {
+    let a = [1, 2]
+    good(a, a)
+}

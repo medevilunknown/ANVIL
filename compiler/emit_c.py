@@ -34,6 +34,13 @@ FOREIGN = '''\
 #pragma GCC diagnostic error "-Wsign-conversion"
 #pragma GCC diagnostic error "-Wint-conversion"
 #pragma GCC diagnostic error "-Wimplicit-function-declaration"
+#pragma GCC diagnostic error "-Wpointer-sign"
+#pragma GCC diagnostic error "-Wincompatible-pointer-types"
+#ifdef __clang__
+#pragma GCC diagnostic error "-Wincompatible-pointer-types-discards-qualifiers"
+#else
+#pragma GCC diagnostic error "-Wdiscarded-qualifiers"
+#endif
 // A declaration without parameters, as in int f(), fits every list of them. No real one fits this list.
 struct anvil_none;
 #define ANVIL_OPEN(f, ...) __builtin_types_compatible_p(__typeof__(f), __typeof__((f)(__VA_ARGS__))(struct anvil_none *))'''
@@ -258,6 +265,8 @@ def _definitions(module, structs):
     for f in module.functions:
         for ty in [s.ty for s in f.slots] + [f.result]:
             define(ty)
+    for ty in (ty for e in module.externs for ty in e.params):
+        define(target(ty) or ty)
     return [f'typedef struct {{ {body} }} {_c_type(ty)};' for ty, body in found.items()]
 
 
@@ -311,13 +320,13 @@ def emit(module, test_claims=False):
     parts = [HEADER, LIMITS, STRING] if checked else [HEADER, STRING]
     if watched:
         parts = [POSIX, *parts, WATCH]
+    definitions = _definitions(module, structs)
+    if definitions:
+        parts.append('\n'.join(definitions))
     if module.externs:
         parts.append(_foreign(module.externs, module.source, watched))
     if watched:
         parts.append(_report(module.externs))
-    definitions = _definitions(module, structs)
-    if definitions:
-        parts.append('\n'.join(definitions))
     if checked or needed & {'add', 'sub', 'mul', 'div', 'rem', 'neg', 'index'}:
         parts.append(TRAP)
     if checked:
@@ -343,8 +352,9 @@ def _foreign(externs, source, watched):
     for e in externs:
         # Errors of the C compiler name the line of the declaration.
         line = f'#line {source.position(e.span.start)[0]} "Mend source"'
-        params = ', '.join(f'{TYPES[ty]} a{n}' for n, ty in enumerate(e.params)) or 'void'
-        args = ', '.join(f'a{n}' for n in range(len(e.params)))
+        params = ', '.join('const ' * (target(ty) is not None and not lent) + _declare(ty, f'a{n}')
+                           for n, (ty, lent) in enumerate(zip(e.params, e.lends))) or 'void'
+        args = ', '.join(f'a{n}' + '->item' * (target(ty) is not None) for n, ty in enumerate(e.params))
         checks = (f'_Static_assert(!ANVIL_OPEN({e.name}, {args}), "{e.name} is declared without its parameters. '
                   f'If it has none, the header has to say {e.name}(void)"); ')
         if e.result == 'bool':
@@ -356,10 +366,10 @@ def _foreign(externs, source, watched):
             call = f'anvil_calls_{e.name}++; anvil_enter("{e.name}"); {kept}({e.name})({args}); anvil_leave();{back}'
             lines.append(f'static int64_t anvil_calls_{e.name};')
         lines += [line, f'static inline {TYPES.get(e.result, "void")} anvil_c_{e.name}({params}) {{ {checks}{call} }}']
-        if 'i64' in e.params:
-            args = ', '.join('&i64_given_to_a_C_bool' if ty == 'i64' else 'true' for ty in e.params)
-            probes += [line, f'static inline void anvil_i64_{e.name}(void) '
-                             f'{{ int64_t i64_given_to_a_C_bool = 0; (void)({e.name})({args}); }}']
+        if any(ty != 'bool' for ty in e.params):
+            args = ', '.join({'i64': '&i64_given_to_a_C_bool', 'bool': 'true'}.get(ty, '&array_given_to_a_C_bool') for ty in e.params)
+            given = ''.join(f'int64_t {name} = 0; ' for name in ('i64_given_to_a_C_bool', 'array_given_to_a_C_bool') if name in args)
+            probes += [line, f'static inline void anvil_i64_{e.name}(void) {{ {given}(void)({e.name})({args}); }}']
     lines += [BOOLS, *probes] if probes else []
     return '\n'.join(lines + ['#line 1 "generated C"', '#pragma GCC diagnostic pop'])
 
