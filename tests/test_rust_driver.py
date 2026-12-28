@@ -14,7 +14,7 @@ from compiler import anvil as bootstrap, checker, emit_c, ir, lowering, parsing,
 from compiler.source import Diagnostic, Source
 from tests.test_anvil import NO_COMPILER
 from tests.test_conformance import CORPUS
-from tests.test_differential import CRATE
+from tests.test_differential import CRATE, build_rust
 
 ANVIL = str(CRATE / 'target/release/anvil')
 VALID = sorted((CORPUS / 'run').glob('*.mend')) + sorted(Path('examples').glob('*.mend'))
@@ -32,7 +32,7 @@ def tree(path):
 class RustDriver(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        subprocess.run(['cargo', 'build', '--release', '--quiet', '--offline'], cwd=CRATE, check=True)
+        build_rust()
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

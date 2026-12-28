@@ -41,8 +41,9 @@ def main():
     found = unittest.defaultTestLoader.discover(str(ROOT / 'tests'), top_level_dir=str(ROOT))
     jobs = {name: ([sys.executable, '-m', 'unittest', name], ROOT) for name in names(found)}
     if shutil.which('cargo'):
-        # Several tests need it. Building it first keeps them from waiting for each other.
+        # Several tests need it. They must not build it themselves, see build_rust in test_differential.py.
         subprocess.run(['cargo', 'build', '--release', '--quiet', '--offline'], cwd=CRATE, check=True)
+        os.environ['ANVIL_RUST_IS_BUILT'] = '1'
         jobs['cargo test'] = ['cargo', 'test', '--quiet', '--offline'], CRATE
         jobs['cargo clippy'] = ['cargo', 'clippy', '--quiet', '--offline', '--', '-D', 'warnings'], CRATE
     if args.words:
