@@ -1,0 +1,12 @@
+struct Cell { value: i64 }
+
+fn show(n: i64) -> i64 {
+    print(n)
+    return n
+}
+
+fn main() {
+    let mut rows = [2 of [2 of Cell(value: 0)]]
+    rows[show(1)][show(1)].value = show(3)
+    rows[show(2)][show(0)].value = show(4)
+}

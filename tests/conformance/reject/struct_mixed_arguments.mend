@@ -1,0 +1,4 @@
+struct Point { x: i64, y: i64 }
+fn main() {
+    print(Point(x: 1, 2).x)
+}

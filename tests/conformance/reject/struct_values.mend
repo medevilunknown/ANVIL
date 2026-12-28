@@ -1,0 +1,17 @@
+struct Point { x: i64, y: i64 }
+
+struct Size { x: i64, y: i64 }
+fn f(p: Point) -> Point {
+    return p
+}
+fn main() {
+    let p = Point(x: 1, y: 2)
+    print(p)
+    print(p == p)
+    print(-p)
+    if p { }
+    f(Size(x: 1, y: 2))
+    let s: Size = p
+    let q = [p, 1]
+    f(1)
+}

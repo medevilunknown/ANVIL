@@ -1,5 +1,6 @@
 """Run every corpus program through the frontend, reference interpreter, IR validator and native path."""
 import os
+import random
 import shutil
 import subprocess
 import tempfile
@@ -47,29 +48,31 @@ def native(program, flags=(), stack=None):
 
 
 class Conformance(unittest.TestCase):
-    def test_accepted_programs(self):
+    def accepts(self, execute, workers):
         cases = sorted((CORPUS / 'run').glob('*.mend'))
         self.assertGreater(len(cases), 10)
-        engines = {'interpreter': interpret, '-O0': lambda p: native(p, ['-O0']),
-                   '-O2': lambda p: native(p, ['-O2']),
-                   '-O2 portable': lambda p: native(p, ['-O2', '-DANVIL_PORTABLE_ARITH'])}
+        with ThreadPoolExecutor(workers) as pool:
+            results = pool.map(lambda path: execute(frontend(load(path))), cases)
+            for path, found in zip(cases, results):
+                trap = path.with_suffix('.trap')
+                expected = (path.with_suffix('.out').read_bytes(), 101 if trap.exists() else 0,
+                            trap.read_text().strip() if trap.exists() else '')
+                with self.subTest(path.name):
+                    self.assertEqual(found, expected)
 
-        def execute(job):
-            path, name = job
-            return engines[name](frontend(load(path)))
+    # One test for each way to run, so that they can run at the same time.
+    def test_accepted_programs_interpreted(self):
+        # The interpreter changes process-wide recursion settings, so programs run one by one.
+        self.accepts(interpret, 1)
 
-        # Almost all the time is spent waiting for cc, so threads are enough.
-        natives = [(path, name) for path in cases for name in engines if name != 'interpreter']
-        with ThreadPoolExecutor(4) as pool:
-            results = dict(zip(natives, pool.map(execute, natives)))
-        # The interpreter changes process-wide recursion settings, so it runs alone.
-        results.update({(path, 'interpreter'): execute((path, 'interpreter')) for path in cases})
-        for (path, name), found in results.items():
-            trap = path.with_suffix('.trap')
-            expected = (path.with_suffix('.out').read_bytes(), 101 if trap.exists() else 0,
-                        trap.read_text().strip() if trap.exists() else '')
-            with self.subTest(path.name, engine=name):
-                self.assertEqual(found, expected)
+    def test_accepted_programs_unoptimized(self):
+        self.accepts(lambda p: native(p, ['-O0']), 4)
+
+    def test_accepted_programs_optimized(self):
+        self.accepts(lambda p: native(p, ['-O2']), 4)
+
+    def test_accepted_programs_with_portable_arithmetic(self):
+        self.accepts(lambda p: native(p, ['-O2', '-DANVIL_PORTABLE_ARITH']), 4)
 
     def test_rejected_programs(self):
         cases = sorted((CORPUS / 'reject').glob('*.mend'))
@@ -149,6 +152,25 @@ class Conformance(unittest.TestCase):
                     done = subprocess.run(['sh', '-c', f'ulimit -s {size} && exec "$0"', str(exe)],
                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                     self.assertEqual(done.returncode, status, done.stderr)
+
+    def test_c_agrees_about_sizes(self):
+        """The stack check adds up sizes that the C compiler decides."""
+        pick = random.Random(1)
+        types, declared, lets = ['i64', 'bool', 'str'], [], []
+        for n in range(60):
+            fields = [f'f{i}: ' + pick.choice(['{}', '{}', f'[{pick.randint(1, 5)} of {{}}]']).format(pick.choice(types))
+                      for i in range(pick.randint(1, 5))]
+            declared.append(f'struct S{n} {{ {", ".join(fields)} }}')
+            types.append(f'S{n}')
+            lets.append(f'fn f{n}(a: S{n}) {{}}')
+        module = lowering.lower(frontend(Source('t', ' '.join(declared + lets + ['fn main() {}']).encode())))
+        sizes = emit_c._sizes({s.name: s.fields for s in module.structs})
+        self.assertGreater(len({size % 16 for size, _, _ in sizes.values()}), 2)
+        code = emit_c.emit(module) + '\n'.join(
+            f'_Static_assert(sizeof(mend_{name}) == {size} && _Alignof(mend_{name}) == {align}, "{name}");'
+            for name, (size, align, _) in sizes.items())
+        done = subprocess.run([CC, '-std=c11', '-fsyntax-only', '-x', 'c', '-'], input=code.encode(), stderr=subprocess.PIPE)
+        self.assertEqual(done.returncode, 0, done.stderr.decode()[:2000])
 
     def test_calls_to_leaves_are_not_checked(self):
         def code(text):

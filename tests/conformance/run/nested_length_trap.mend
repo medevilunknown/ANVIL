@@ -1,0 +1,6 @@
+fn main() {
+    let rows = [[1, 2], [3, 4]]
+    let two = 2
+    print(rows[1].len)
+    print(rows[two].len)
+}

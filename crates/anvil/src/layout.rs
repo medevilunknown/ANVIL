@@ -1,0 +1,138 @@
+//! Types and the space their values need, mirroring compiler/layout.py.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::rc::Rc;
+
+use crate::ast::TypeNode;
+
+/// The largest value, in bytes. Two of them already exceed the usual stack.
+pub const LIMIT: u64 = 1 << 28;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Type {
+    I64,
+    Bool,
+    Str,
+    /// The result of a function that returns nothing. It has no name in source.
+    Unit,
+    Array(Rc<Array>),
+    /// A structure, by name.
+    Struct(Rc<str>),
+    /// A register that refers to a value. Only in the IR.
+    Ref(Rc<Type>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Array {
+    pub length: u32,
+    pub element: Type,
+}
+
+impl Type {
+    pub fn array_of(length: u32, element: Type) -> Type {
+        Type::Array(Rc::new(Array { length, element }))
+    }
+
+    pub fn array(&self) -> Option<&Array> {
+        if let Type::Array(array) = self { Some(array) } else { None }
+    }
+
+    /// The type inside all arrays.
+    pub fn innermost(&self) -> &Type {
+        let mut ty = self;
+        while let Type::Array(array) = ty {
+            ty = &array.element;
+        }
+        ty
+    }
+
+    /// Whether values of the type have parts: an array or a structure.
+    pub fn is_composite(&self) -> bool {
+        matches!(self, Type::Array(_) | Type::Struct(_))
+    }
+
+    /// The type of a register that refers to such a value.
+    pub fn reference(self) -> Type {
+        Type::Ref(Rc::new(self))
+    }
+
+    /// The type of the register that passes a value to a function.
+    pub fn passed(&self) -> Type {
+        if self.is_composite() { self.clone().reference() } else { self.clone() }
+    }
+
+    /// The simple type with this name.
+    pub fn scalar(name: &str) -> Option<Type> {
+        match name {
+            "i64" => Some(Type::I64),
+            "bool" => Some(Type::Bool),
+            "str" => Some(Type::Str),
+            _ => None,
+        }
+    }
+
+    /// A type as written. Any other name is taken for a structure.
+    pub fn parse(node: &TypeNode) -> Type {
+        match node {
+            TypeNode::Named(name) => {
+                Type::scalar(&name.text).unwrap_or_else(|| Type::Struct(name.text.as_str().into()))
+            }
+            TypeNode::Array { length, element, .. } => Type::array_of(*length, Type::parse(element)),
+        }
+    }
+}
+
+impl fmt::Display for Type {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Type::I64 => f.write_str("i64"),
+            Type::Bool => f.write_str("bool"),
+            Type::Str => f.write_str("str"),
+            Type::Unit => f.write_str("unit"),
+            Type::Array(array) => write!(f, "[{} of {}]", array.length, array.element),
+            Type::Struct(name) => f.write_str(name),
+            Type::Ref(ty) => write!(f, "&{ty}"),
+        }
+    }
+}
+
+/// Bytes, alignment, and how many types are inside each other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Measure {
+    pub size: u64,
+    pub align: u64,
+    pub depth: usize,
+}
+
+/// What each structure needs.
+pub type Sizes = HashMap<Rc<str>, Measure>;
+
+/// Sizes stop growing at the largest number, which is far above the limit.
+pub fn measure(ty: &Type, structs: &Sizes) -> Measure {
+    let (size, align) = match ty {
+        Type::I64 => (8, 8),
+        Type::Bool => (1, 1),
+        // An address and a size.
+        Type::Str => (16, 8),
+        Type::Array(array) => {
+            let Measure { size, align, depth } = measure(&array.element, structs);
+            return Measure { size: size.saturating_mul(array.length.into()), align, depth: depth + 1 };
+        }
+        Type::Struct(name) => return structs[name],
+        Type::Unit | Type::Ref(_) => unreachable!("only values are measured"),
+    };
+    Measure { size, align, depth: 0 }
+}
+
+/// A structure with fields of these types, laid out in order as in C.
+pub fn measure_struct<'a>(types: impl Iterator<Item = &'a Type>, structs: &Sizes) -> Measure {
+    let mut whole = Measure { size: 0, align: 1, depth: 0 };
+    for ty in types {
+        let field = measure(ty, structs);
+        whole.size = whole.size.next_multiple_of(field.align).saturating_add(field.size);
+        whole.align = whole.align.max(field.align);
+        whole.depth = whole.depth.max(field.depth);
+    }
+    Measure { size: whole.size.next_multiple_of(whole.align), depth: whole.depth + 1, ..whole }
+}

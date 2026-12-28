@@ -120,16 +120,39 @@ t.mend:2:12: error[E0001]: Mend has no semicolons, remove it
             'let a: [3 of i64] = [1, 2]': 'expected [3 of i64], found [2 of i64]',
             'print([1])': 'print takes i64, bool or str, found [1 of i64]',
             'print(1[0])': 'expected an array, found i64',
-            'print([[1]])': 'an array cannot hold arrays yet',
             'let n = 3 let a = [n of 0]': 'the length of an array must be an integer literal',
             'let a: [n of i64] = 1': 'the length of an array must be an integer literal',
             'let a = [0 of 0]': 'an array has 1 to 16777216 elements',
             'let a = []': 'an array needs at least one element',
             'print(1.5)': 'expected the name of a field',
-            'a 1': 'expected =, [ or ( after identifier',
+            'a 1': 'expected =, [, . or ( after identifier',
         }.items():
             with self.subTest(body):
                 self.assertEqual(self.rejection('fn main() { ' + body + ' }').message, message)
+
+    def test_structure_messages(self):
+        for body, message in {
+            'print(P(x: 1).x)': 'P also needs y, z',
+            'print(P(1, 2, 3).x)': 'P is a structure, write P(x: ..., ...)',
+            'print(P(x: 1, x: 2).x)': 'x is given twice',
+            'print(P(q: 1).x)': 'P has no field q',
+            'print(P(x: 1, y: 2, z: true))': 'print takes i64, bool or str, found P',
+            'print(main(x: 1))': 'main is a function, its arguments have no names',
+            'print(Q(x: 1))': 'unknown structure Q',
+            'print(1.x)': 'expected an array or a structure, found i64',
+            'let mut a = [1] a.len = 2': 'the length of an array cannot change',
+            'let a: Q = 1': 'unknown type Q, expected i64, bool, str or a structure',
+            'P(x: 1)': 'a value is not a statement',
+            'let a = [2 of [16777216 of "a"]]': '[2 of [16777216 of str]] needs more than 268435456 bytes',
+        }.items():
+            with self.subTest(body):
+                text = 'struct P { x: i64, y: i64, z: bool } fn main() { ' + body + ' }'
+                self.assertEqual(self.rejection(text).message, message)
+        for text, message in {'struct A { b: B } struct B { a: A }': 'A contains itself', 'struct A {}': 'a structure needs at least one field',
+                              'struct str { a: i64 }': 'str is a built-in type', 'struct A { a: i64, a: i64 }': 'duplicate field a',
+                              'struct A { a: i64 } fn A() {}': 'duplicate function A', 'let': 'expected fn or struct'}.items():
+            with self.subTest(text):
+                self.assertEqual(self.rejection(text + ' fn main() {}').message, message)
 
     def test_invalid_utf8(self):
         with self.assertRaises(Diagnostic) as caught:
@@ -189,17 +212,22 @@ class IRValidation(unittest.TestCase):
                  (change('address', imm=99), 'unknown slot'),
                  (change('load', imm=0), r'load of a slot that holds \[2 of i64\]'),
                  (change('address', ty='&[3 of i64]'), 'address result'),
-                 (change('item', args=argument(0, 'i64')), 'item needs a reference to an array, found i64'),
-                 (change('item', args=argument(1, '&[2 of i64]')), 'item operand'),
-                 (change('item', ty='bool'), 'item result'),
-                 (change('set', args=argument(2, '&[2 of i64]')), 'set operand'),
-                 (change('put', imm=2), 'put at 2 is outside'),
-                 (change('put', imm=-1), 'put at -1 is outside'),
+                 (change('index', args=argument(0, 'i64')), 'index needs a reference, found i64'),
+                 (change('index', args=argument(1, '&[2 of i64]')), 'index operand'),
+                 (change('index', ty='&bool'), 'index result'),
+                 (change('read', ty='bool'), 'read result'),
+                 (change('read', args=argument(0, '&[2 of i64]')), r'read of \[2 of i64\]'),
+                 (change('write', args=argument(1, '&[2 of i64]')), 'write operand'),
+                 (change('write', args=argument(0, '&[2 of i64]')), r'write of \[2 of i64\]'),
+                 (change('write', op='fill'), 'fill needs a reference to an array, found &i64'),
+                 (change('write', op='copy'), 'copy of i64'),
+                 (change('part', imm=2), r'part 2 is outside \[2 of i64\]'),
+                 (change('part', imm=-1), r'part -1 is outside \[2 of i64\]'),
                  (change('fill', args=argument(1, '&[2 of i64]')), 'fill operand'),
                  (change('copy', args=argument(1, 'i64')), 'copy operand'),
                  (lambda f: setattr(f, 'result', '[3 of i64]'), 'result result'),
                  (lambda f: setattr(f, 'result', 'i64'), 'result place in a function that returns i64'),
-                 (change('set', op='print', args=lambda f, item: item.args[:1]), 'print')]
+                 (change('write', op='print', args=lambda f, item: item.args[:1]), 'print')]
         for apply, message in cases:
             with self.subTest(message):
                 m = copy.deepcopy(module(self.ARRAYS))
@@ -207,6 +235,14 @@ class IRValidation(unittest.TestCase):
                 apply(m.functions[0])
                 with self.assertRaisesRegex(ir.InvalidIR, message):
                     ir.validate(m)
+
+    def test_rejects_a_field_that_does_not_exist(self):
+        for number, message in (1, 'part result'), (2, 'part 2 is outside P'):
+            m = module('struct P { a: i64, b: bool } fn main() { let p = P(a: 1, b: true) print(p.b) }')
+            ir.validate(m)
+            next(i for b in m.functions[0].blocks for i in b.instructions if i.op == 'part').imm = number
+            with self.assertRaisesRegex(ir.InvalidIR, message):
+                ir.validate(m)
 
     def test_array_results_need_a_place(self):
         m = module(self.ARRAYS)
@@ -218,7 +254,8 @@ class IRValidation(unittest.TestCase):
     def test_passing_an_array_does_not_copy(self):
         m = module('fn f(a: [2 of i64]) -> i64 { return a[0] + a.len } '
                    'fn g(a: [2 of i64]) -> [2 of i64] { return [f(a), f([1, 2])] } '
-                   'fn main() { let a = g([2 of 0]) print(f(g(a)) + f(a)) }')
+                   'fn h(p: P) -> i64 { return f(p.a) + p.a[1] } struct P { a: [2 of i64] } '
+                   'fn main() { let a = g([2 of 0]) print(f(g(a)) + f(a)) print(h([P(a: g(a))][0])) }')
         self.assertNotIn('copy', [i.op for f in m.functions for b in f.blocks for i in b.instructions])
 
     def test_text_dump_attributes_output_to_source(self):

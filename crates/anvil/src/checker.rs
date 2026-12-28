@@ -5,83 +5,11 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-use crate::ast::{Block, Expr, ExprKind, Function, Name, Program, Stmt, StmtKind, TypeNode};
+use crate::ast::{Block, Expr, ExprKind, Function, Init, Name, Program, Stmt, StmtKind, Struct, TypeNode};
 use crate::effects::Effect;
+use crate::layout::{measure, measure_struct, Array, Measure, Sizes, Type, LIMIT};
+use crate::parser::MAX_DEPTH;
 use crate::source::{Diagnostic, Span};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Type {
-    I64,
-    Bool,
-    Str,
-    /// The result of a function that returns nothing. It has no name in source.
-    Unit,
-    Array(Array),
-    /// A register that refers to an array. Only in the IR.
-    Ref(Array),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Array {
-    pub length: u32,
-    pub element: Element,
-}
-
-/// The types an array can hold.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Element {
-    I64,
-    Bool,
-    Str,
-}
-
-impl Element {
-    pub fn ty(self) -> Type {
-        match self {
-            Element::I64 => Type::I64,
-            Element::Bool => Type::Bool,
-            Element::Str => Type::Str,
-        }
-    }
-}
-
-impl Type {
-    pub fn array(self) -> Option<Array> {
-        if let Type::Array(array) = self { Some(array) } else { None }
-    }
-
-    fn element(self) -> Option<Element> {
-        [Element::I64, Element::Bool, Element::Str].into_iter().find(|element| element.ty() == self)
-    }
-
-    /// The type that an annotation names, or None if there is none.
-    pub(crate) fn parse(node: &TypeNode) -> Option<Type> {
-        match node {
-            TypeNode::Named(name) => match name.text.as_str() {
-                "i64" => Some(Type::I64),
-                "bool" => Some(Type::Bool),
-                "str" => Some(Type::Str),
-                _ => None,
-            },
-            TypeNode::Array { length, element, .. } => {
-                Type::parse(element)?.element().map(|element| Type::Array(Array { length: *length, element }))
-            }
-        }
-    }
-}
-
-impl fmt::Display for Type {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Type::I64 => f.write_str("i64"),
-            Type::Bool => f.write_str("bool"),
-            Type::Str => f.write_str("str"),
-            Type::Unit => f.write_str("unit"),
-            Type::Array(Array { length, element }) => write!(f, "[{length} of {}]", element.ty()),
-            Type::Ref(array) => write!(f, "&{}", Type::Array(*array)),
-        }
-    }
-}
 
 /// What later stages need to know about an accepted program. Spans work as
 /// keys because an expression is always longer than its operands, and
@@ -98,25 +26,28 @@ pub struct Facts {
 /// Nothing more is said about such a value.
 type Known = Option<Type>;
 
-const NESTED: &str = "an array cannot hold arrays yet";
-
 /// Check a parsed program. On failure, returns every error by position.
 pub fn check(program: &Program) -> Result<Facts, Vec<Diagnostic>> {
     let mut report = Report::default();
-    let mut first: HashMap<&str, usize> = HashMap::new();
-    let mut names = HashMap::new();
-    for (at, function) in program.functions.iter().enumerate() {
-        let name = &function.name;
-        let earlier = *first.entry(&name.text).or_insert(at);
-        names.insert(name.text.as_str(), (earlier == at).then_some(at));
-        if earlier != at {
+    let mut items: Vec<_> = program.structs.iter().enumerate().map(|(at, item)| (&item.name, Item::Struct(at))).collect();
+    items.extend(program.functions.iter().enumerate().map(|(at, item)| (&item.name, Item::Function(at))));
+    items.sort_by_key(|(name, _)| name.span.start);
+    let mut first: HashMap<&str, Span> = HashMap::new();
+    for (Name { text, span }, item) in items {
+        let kind = if matches!(item, Item::Struct(_)) { "structure" } else { "function" };
+        if kind == "structure" && (text == "unit" || Type::scalar(text).is_some()) {
+            report.fail("E0203", *span, format!("{text} is a built-in type"));
+        } else if let Some(earlier) = first.get(text.as_str()) {
+            report.names.insert(text, None);
             report.add(
-                Diagnostic::new("E0203", name.span, format!("duplicate function {}", name.text))
-                    .note(program.functions[earlier].name.span, "first defined here"),
+                Diagnostic::new("E0203", *span, format!("duplicate {kind} {text}")).note(*earlier, "first defined here"),
             );
+        } else {
+            first.insert(text, *span);
+            report.names.insert(text, Some(item));
         }
     }
-    match first.get("main").map(|&at| &program.functions[at]) {
+    match program.functions.iter().find(|function| function.name.text == "main") {
         None => {
             let end = program.span.end;
             report.fail("E0204", Span::new(end, end), "expected a function named main");
@@ -126,6 +57,7 @@ pub fn check(program: &Program) -> Result<Facts, Vec<Diagnostic>> {
         }
         Some(_) => {}
     }
+    let structs = report.structures(&program.structs);
     // Signatures first, so calls may refer to functions defined later.
     let functions: Vec<Signature> = program
         .functions
@@ -148,18 +80,18 @@ pub fn check(program: &Program) -> Result<Facts, Vec<Diagnostic>> {
     let mut checker = Checker {
         signature: None,
         functions: &functions,
-        names,
+        structs: &structs,
         scopes: Vec::new(),
         facts: Facts::default(),
         report,
-        no_function: HashSet::new(),
+        not_declared: HashSet::new(),
         no_binding: HashSet::new(),
         value_returned: false,
     };
     for (function, signature) in program.functions.iter().zip(&functions) {
         checker.function(function, signature);
     }
-    let Checker { facts, report: Report(mut errors), .. } = checker;
+    let Checker { facts, report: Report { mut errors, .. }, .. } = checker;
     if errors.is_empty() {
         return Ok(facts);
     }
@@ -168,37 +100,163 @@ pub fn check(program: &Program) -> Result<Facts, Vec<Diagnostic>> {
     Err(errors)
 }
 
-#[derive(Default)]
-struct Report(Vec<Diagnostic>);
+/// A structure or function, by its position in the program.
+#[derive(Clone, Copy)]
+enum Item {
+    Struct(usize),
+    Function(usize),
+}
 
-impl Report {
+#[derive(Default)]
+struct Report<'a> {
+    errors: Vec<Diagnostic>,
+    /// None for a duplicate name, because a use may mean either one.
+    names: HashMap<&'a str, Option<Item>>,
+    sizes: Sizes,
+}
+
+struct Structure<'a> {
+    name: &'a Name,
+    /// Each name once, in order.
+    fields: Vec<(&'a str, Known)>,
+    /// Where each name is in fields.
+    index: HashMap<&'a str, usize>,
+    /// The type of each declaration, also of those with a name used before.
+    written: Vec<Known>,
+}
+
+impl Structure<'_> {
+    fn forget(&mut self, node: &Struct, at: usize) {
+        self.written[at] = None;
+        self.fields[self.index[node.fields[at].name.as_str()]].1 = None;
+    }
+}
+
+impl<'a> Report<'a> {
     // Taking the box keeps large values out of the frames of recursive callers.
     #[allow(clippy::boxed_local)]
     fn add(&mut self, error: Box<Diagnostic>) {
-        self.0.push(*error);
+        self.errors.push(*error);
     }
 
     fn fail(&mut self, code: &'static str, span: Span, message: impl Into<String>) {
         self.add(Diagnostic::new(code, span, message));
     }
 
-    /// The type an annotation names, reporting it if there is none.
-    fn annotation(&mut self, node: &TypeNode) -> Known {
-        let ty = Type::parse(node);
-        if ty.is_none() {
-            match node {
-                TypeNode::Named(Name { text, span }) => {
-                    self.fail("E0205", *span, format!("unknown type {text}, expected i64, bool or str"));
+    /// Resolve the types of all fields and measure each structure after those inside it.
+    fn structures(&mut self, nodes: &'a [Struct]) -> Vec<Structure<'a>> {
+        let mut structs = Vec::new();
+        for node in nodes {
+            let mut found =
+                Structure { name: &node.name, fields: Vec::new(), index: HashMap::new(), written: Vec::new() };
+            let mut spans = Vec::new();
+            for field in &node.fields {
+                let ty = self.named(&field.ty);
+                found.written.push(ty.clone());
+                let Some(&earlier) = found.index.get(field.name.as_str()) else {
+                    found.index.insert(&field.name, found.fields.len());
+                    found.fields.push((&field.name, ty));
+                    spans.push(field.name_span());
+                    continue;
+                };
+                self.add(
+                    Diagnostic::new("E0201", field.name_span(), format!("duplicate field {}", field.name))
+                        .note(spans[earlier], "first declared here"),
+                );
+                let known = &mut found.fields[earlier].1;
+                if *known != ty {
+                    *known = None;
                 }
-                TypeNode::Array { element, .. } if matches!(**element, TypeNode::Array { .. }) => {
-                    self.fail("E0205", element.span(), NESTED);
+            }
+            structs.push(found);
+        }
+        // Without recursion, because a chain of structures can be long.
+        let mut open = HashSet::new();
+        for root in 0..nodes.len() {
+            let name = nodes[root].name.text.as_str();
+            let registered = matches!(self.names.get(name), Some(Some(Item::Struct(at))) if *at == root);
+            if !registered || self.sizes.contains_key(name) {
+                continue;
+            }
+            open.insert(root);
+            let mut stack = vec![(root, 0)];
+            while let Some((at, next)) = stack.last_mut() {
+                let (at, field) = (*at, *next);
+                *next += 1;
+                if field == nodes[at].fields.len() {
+                    let measure = self.measured(&nodes[at], &mut structs[at]);
+                    self.sizes.insert(nodes[at].name.text.as_str().into(), measure);
+                    open.remove(&at);
+                    stack.pop();
+                    continue;
                 }
-                TypeNode::Array { element, .. } => {
-                    self.annotation(element);
+                let Some(Type::Struct(inner)) = structs[at].written[field].as_ref().map(Type::innermost) else { continue };
+                let Some(Some(Item::Struct(inside))) = self.names.get(&**inner).copied() else {
+                    unreachable!("a resolved name is a structure")
+                };
+                if open.contains(&inside) {
+                    let message = format!("{inner} contains itself");
+                    self.fail("E0208", nodes[at].fields[field].ty.span(), message);
+                    structs[at].forget(&nodes[at], field);
+                } else if !self.sizes.contains_key(inner) {
+                    open.insert(inside);
+                    stack.push((inside, 0));
                 }
             }
         }
-        ty
+        structs
+    }
+
+    /// What a structure needs. Fields that were reported do not count.
+    fn measured(&mut self, node: &Struct, found: &mut Structure) -> Measure {
+        for (at, field) in node.fields.iter().enumerate() {
+            if found.written[at].is_some() && self.fits(found.written[at].clone(), field.ty.span()).is_none() {
+                found.forget(node, at);
+            }
+        }
+        let measure = measure_struct(found.written.iter().flatten(), &self.sizes);
+        if self.within_limits(&node.name.text, measure, node.name.span) {
+            measure
+        } else {
+            Measure { size: 0, align: 1, depth: 0 }
+        }
+    }
+
+    fn within_limits(&mut self, ty: impl fmt::Display, Measure { size, depth, .. }: Measure, span: Span) -> bool {
+        if size > LIMIT {
+            self.fail("E0306", span, format!("{ty} needs more than {LIMIT} bytes"));
+        } else if depth > MAX_DEPTH {
+            self.fail("E0101", span, format!("nesting exceeds {MAX_DEPTH} levels"));
+        }
+        size <= LIMIT && depth <= MAX_DEPTH
+    }
+
+    /// A type, or None after reporting that its values are too large.
+    fn fits(&mut self, ty: Known, span: Span) -> Known {
+        let ty = ty?;
+        let measure = measure(&ty, &self.sizes);
+        self.within_limits(&ty, measure, span).then_some(ty)
+    }
+
+    /// The type an annotation names, reporting it if there is none.
+    fn named(&mut self, node: &TypeNode) -> Known {
+        match node {
+            TypeNode::Array { length, element, .. } => Some(Type::array_of(*length, self.named(element)?)),
+            TypeNode::Named(Name { text, span }) => match self.names.get(text.as_str()) {
+                _ if Type::scalar(text).is_some() => Type::scalar(text),
+                Some(Some(Item::Struct(_))) => Some(Type::Struct(text.as_str().into())),
+                Some(None) => None,
+                _ => {
+                    self.fail("E0205", *span, format!("unknown type {text}, expected i64, bool, str or a structure"));
+                    None
+                }
+            },
+        }
+    }
+
+    fn annotation(&mut self, node: &TypeNode) -> Known {
+        let ty = self.named(node);
+        self.fits(ty, node.span())
     }
 }
 
@@ -208,7 +266,7 @@ struct Signature<'a> {
     result: Known,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Binding {
     ty: Known,
     mutable: bool,
@@ -217,15 +275,14 @@ struct Binding {
 
 struct Checker<'a, 'f> {
     functions: &'f [Signature<'a>],
-    /// Where each function is. None for a duplicate name, because a call may mean either.
-    names: HashMap<&'a str, Option<usize>>,
+    structs: &'f [Structure<'a>],
     /// The function being checked.
     signature: Option<&'f Signature<'a>>,
     scopes: Vec<HashMap<&'a str, Binding>>,
     facts: Facts,
-    report: Report,
-    /// Unknown functions, reported once in the program.
-    no_function: HashSet<&'a str>,
+    report: Report<'a>,
+    /// Unknown functions and structures, reported once in the program.
+    not_declared: HashSet<&'a str>,
     /// Unknown bindings, reported once in a function.
     no_binding: HashSet<&'a str>,
     value_returned: bool,
@@ -237,11 +294,11 @@ impl<'a, 'f> Checker<'a, 'f> {
         self.scopes = vec![HashMap::new()];
         self.no_binding.clear();
         self.value_returned = false;
-        for (param, &ty) in function.params.iter().zip(&signature.params) {
-            self.declare(&param.name, Binding { ty, mutable: false, span: param.name_span() });
+        for (param, ty) in function.params.iter().zip(&signature.params) {
+            self.declare(&param.name, Binding { ty: ty.clone(), mutable: false, span: param.name_span() });
         }
         let returned = self.block(&function.body);
-        if let (false, Some(result)) = (returned, signature.result.filter(|ty| *ty != Type::Unit)) {
+        if let (false, Some(result)) = (returned, signature.result.as_ref().filter(|ty| **ty != Type::Unit)) {
             let Name { text, span } = &function.name;
             self.report.fail("E0303", *span, format!("{text} can finish without returning {result}"));
         }
@@ -252,14 +309,14 @@ impl<'a, 'f> Checker<'a, 'f> {
     }
 
     fn declare(&mut self, name: &'a str, mut binding: Binding) {
-        if let Some(&mut earlier) = self.lookup(name) {
+        if let Some(earlier) = self.lookup(name).cloned() {
             self.report.add(
                 Diagnostic::new("E0201", binding.span, format!("duplicate binding {name}"))
                     .note(earlier.span, "first bound here"),
             );
             // Later uses may mean either one, so complain about neither.
             binding = Binding {
-                ty: binding.ty.filter(|_| binding.ty == earlier.ty),
+                ty: if binding.ty == earlier.ty { binding.ty } else { None },
                 mutable: binding.mutable || earlier.mutable,
                 span: earlier.span,
             };
@@ -268,8 +325,8 @@ impl<'a, 'f> Checker<'a, 'f> {
     }
 
     fn resolve(&mut self, name: &'a str, span: Span) -> Option<Binding> {
-        let binding = self.lookup(name).copied();
-        if let Some(binding) = binding {
+        let binding = self.lookup(name).cloned();
+        if let Some(binding) = &binding {
             self.facts.uses.insert(span, binding.span);
         } else if self.no_binding.insert(name) {
             self.report.fail("E0200", span, format!("unknown binding {name}"));
@@ -278,15 +335,15 @@ impl<'a, 'f> Checker<'a, 'f> {
     }
 
     /// Check an expression against the type its place needs, if that is known.
-    fn require(&mut self, node: &'a Expr, expected: Known) -> Known {
-        self.require_unless(node, expected, None)
+    fn require(&mut self, node: &'a Expr, expected: &Known) -> Known {
+        self.require_unless(node, expected, &None)
     }
 
     /// A value of type `also` is wrong too, but was reported with its neighbour.
-    fn require_unless(&mut self, node: &'a Expr, expected: Known, also: Known) -> Known {
+    fn require_unless(&mut self, node: &'a Expr, expected: &Known, also: &Known) -> Known {
         let found = self.expression(node);
-        if let (Some(ty), Some(wanted)) = (found, expected) {
-            if ty != wanted && found != also {
+        if let (Some(ty), Some(wanted)) = (&found, expected) {
+            if ty != wanted && found != *also {
                 self.report.fail("E0300", node.span, format!("expected {wanted}, found {ty}"));
             }
         }
@@ -303,30 +360,20 @@ impl<'a, 'f> Checker<'a, 'f> {
         ty
     }
 
-    /// Check an expression that has to produce something an array can hold.
-    fn element(&mut self, node: &'a Expr) -> Known {
-        let ty = self.value(node)?;
-        if ty.array().is_some() {
-            self.report.fail("E0300", node.span, NESTED);
-            return None;
-        }
-        Some(ty)
-    }
-
     /// Check an index into a value of some type and return the type of the element.
-    fn indexed(&mut self, ty: Known, span: Span, index: &'a Expr) -> Known {
-        let array = ty.and_then(Type::array);
-        if let (Some(ty), None) = (ty, array) {
+    fn indexed(&mut self, ty: &Known, span: Span, index: &'a Expr) -> Known {
+        let array = ty.as_ref().and_then(Type::array);
+        if let (Some(ty), None) = (&ty, array) {
             self.report.fail("E0300", span, format!("expected an array, found {ty}"));
         }
-        self.require(index, Some(Type::I64));
+        self.require(index, &Some(Type::I64));
         let Array { length, element } = array?;
         if let ExprKind::Int(value) = index.kind {
-            if !(0..i64::from(length)).contains(&value) {
+            if !(0..i64::from(*length)).contains(&value) {
                 self.report.fail("E0305", index.span, format!("index {value} is outside an array of {length}"));
             }
         }
-        Some(element.ty())
+        Some(element.clone())
     }
 
     /// Return whether every path through the block returns.
@@ -350,7 +397,7 @@ impl<'a, 'f> Checker<'a, 'f> {
                 let ty = match ty {
                     Some(annotation) => {
                         let ty = self.report.annotation(annotation);
-                        self.require(value, ty);
+                        self.require(value, &ty);
                         ty
                     }
                     None => self.value(value),
@@ -358,16 +405,16 @@ impl<'a, 'f> Checker<'a, 'f> {
                 self.declare(&name.text, Binding { ty, mutable: *mutable, span: name.span });
             }
             StmtKind::Assign { name, value } => {
-                let ty = self.assigned(name);
-                self.require(value, ty);
+                let ty = self.resolve(&name.text, name.span).and_then(|binding| binding.ty);
+                self.assign(&name.text, name.span);
+                self.require(value, &ty);
             }
-            StmtKind::AssignItem { name, index, value } => {
-                let ty = self.assigned(name);
-                let element = self.indexed(ty, name.span, index);
-                self.require(value, element);
+            StmtKind::AssignPlace { place, value } => {
+                let ty = self.place(place);
+                self.require(value, &ty);
             }
             StmtKind::Print(value) => {
-                if let Some(ty @ Type::Array(_)) = self.value(value) {
+                if let Some(ty) = self.value(value).filter(Type::is_composite) {
                     self.report.fail("E0300", value.span, format!("print takes i64, bool or str, found {ty}"));
                 }
             }
@@ -375,12 +422,12 @@ impl<'a, 'f> Checker<'a, 'f> {
                 self.expression(call);
             }
             StmtKind::If { condition, then, otherwise } => {
-                self.require(condition, Some(Type::Bool));
+                self.require(condition, &Some(Type::Bool));
                 let then = self.block(then);
                 return otherwise.as_ref().is_some_and(|otherwise| self.block(otherwise)) && then;
             }
             StmtKind::While { condition, body } => {
-                self.require(condition, Some(Type::Bool));
+                self.require(condition, &Some(Type::Bool));
                 self.block(body);
             }
             StmtKind::Return(value) => {
@@ -391,23 +438,40 @@ impl<'a, 'f> Checker<'a, 'f> {
         false
     }
 
-    /// The type a binding takes, after checking that it can be assigned.
-    fn assigned(&mut self, Name { text, span }: &'a Name) -> Known {
-        let binding = self.resolve(text, *span)?;
-        if !binding.mutable {
+    /// Check that a binding can be assigned.
+    fn assign(&mut self, name: &str, span: Span) {
+        let Some(binding) = self.lookup(name) else { return };
+        // One missing mut is one error.
+        if !std::mem::replace(&mut binding.mutable, true) {
+            let declared = binding.span;
             self.report.add(
-                Diagnostic::new("E0302", *span, format!("cannot assign to immutable binding {text}"))
-                    .note(binding.span, "declare it with let mut to allow assignment"),
+                Diagnostic::new("E0302", span, format!("cannot assign to immutable binding {name}"))
+                    .note(declared, "declare it with let mut to allow assignment"),
             );
-            // One missing mut is one error.
-            self.lookup(text)?.mutable = true;
         }
-        binding.ty
+    }
+
+    /// The type of the part that is assigned, after checking that it can be.
+    fn place(&mut self, node: &'a Expr) -> Known {
+        let ty = self.expression(node);
+        if let ExprKind::Field { base, name } = &node.kind {
+            if ty.is_some() && self.facts.types[&base.span].array().is_some() {
+                self.report.fail("E0302", name.span, "the length of an array cannot change");
+                return None;
+            }
+        }
+        let mut root = node;
+        while let ExprKind::Index { base, .. } | ExprKind::Field { base, .. } = &root.kind {
+            root = base;
+        }
+        let ExprKind::Name(name) = &root.kind else { unreachable!("the parser starts a place with a name") };
+        self.assign(name, root.span);
+        ty
     }
 
     fn returned(&mut self, span: Span, value: Option<&'a Expr>) {
         let signature = self.signature.expect("statements are inside a function");
-        match (value, signature.result) {
+        match (value, &signature.result) {
             (None, Some(Type::Unit) | None) => {}
             (None, Some(result)) => {
                 self.report.fail("E0300", span, format!("expected a {result} return value"));
@@ -428,7 +492,7 @@ impl<'a, 'f> Checker<'a, 'f> {
 
     fn expression(&mut self, node: &'a Expr) -> Known {
         let ty = self.infer(node)?;
-        self.facts.types.insert(node.span, ty);
+        self.facts.types.insert(node.span, ty.clone());
         Some(ty)
     }
 
@@ -440,50 +504,59 @@ impl<'a, 'f> Checker<'a, 'f> {
             ExprKind::Name(name) => self.resolve(name, node.span)?.ty?,
             ExprKind::Unary { op, operand } => {
                 let ty = if *op == "-" { Type::I64 } else { Type::Bool };
-                self.require(operand, Some(ty));
-                ty
+                let ty = Some(ty);
+                self.require(operand, &ty);
+                ty?
             }
             ExprKind::Binary { op: op @ ("==" | "!="), left, right } => {
                 let mut ty = self.expression(left);
-                if let Some(found) = ty.filter(|ty| !matches!(ty, Type::I64 | Type::Bool)) {
+                if let Some(found) = ty.as_ref().filter(|ty| !matches!(ty, Type::I64 | Type::Bool)) {
                     let message = format!("{op} compares i64 or bool, found {found}");
                     self.report.fail("E0300", left.span, message);
                     ty = None;
                 }
-                self.require(right, ty);
+                self.require(right, &ty);
                 Type::Bool
             }
             ExprKind::Binary { op, left, right } => {
-                let operand = if matches!(*op, "&&" | "||") { Type::Bool } else { Type::I64 };
-                let found = self.require(left, Some(operand));
-                self.require_unless(right, Some(operand), found);
+                let operand = Some(if matches!(*op, "&&" | "||") { Type::Bool } else { Type::I64 });
+                let found = self.require(left, &operand);
+                self.require_unless(right, &operand, &found);
                 if matches!(*op, "+" | "-" | "*" | "/" | "%") { Type::I64 } else { Type::Bool }
             }
             ExprKind::Call { name, args } => self.call(name, args)?,
+            ExprKind::Make { name, fields } => self.make(name, fields)?,
             ExprKind::Array(items) => {
                 // The first element whose type is known decides for the others.
                 let mut ty = None;
                 for item in items {
                     if ty.is_none() {
-                        ty = self.element(item);
+                        ty = self.value(item);
                     } else {
-                        self.require(item, ty);
+                        self.require(item, &ty);
                     }
                 }
                 let length = u32::try_from(items.len()).expect("the source is not that long");
-                Type::Array(Array { length, element: ty?.element()? })
+                self.report.fits(Some(Type::array_of(length, ty?)), node.span)?
             }
             ExprKind::Fill { length, value } => {
-                Type::Array(Array { length: *length, element: self.element(value)?.element()? })
+                let element = self.value(value)?;
+                self.report.fits(Some(Type::array_of(*length, element)), node.span)?
             }
             ExprKind::Index { base, index } => {
                 let ty = self.expression(base);
-                self.indexed(ty, base.span, index)?
+                self.indexed(&ty, base.span, index)?
             }
             ExprKind::Field { base, name } => {
                 let ty = self.expression(base)?;
+                if let Type::Struct(owner) = &ty {
+                    let Some(Some(Item::Struct(at))) = self.report.names.get(&**owner) else {
+                        unreachable!("a known type is declared once")
+                    };
+                    return self.field(*at, name);
+                }
                 if ty.array().is_none() {
-                    self.report.fail("E0300", base.span, format!("expected an array, found {ty}"));
+                    self.report.fail("E0300", base.span, format!("expected an array or a structure, found {ty}"));
                     return None;
                 }
                 if name.text != "len" {
@@ -495,26 +568,96 @@ impl<'a, 'f> Checker<'a, 'f> {
         })
     }
 
-    fn call(&mut self, name: &'a Name, args: &'a [Expr]) -> Known {
-        let functions = self.functions;
-        let named = self.names.get(name.text.as_str()).copied();
-        let callee = named.flatten().map(|at| &functions[at]);
-        let mut params: &[Known] = &[];
-        match callee {
+    /// The structure or function behind a call, or None if it is not known.
+    fn declared(&mut self, name: &'a Name, kind: &str) -> Option<Item> {
+        match self.report.names.get(name.text.as_str()) {
+            Some(item) => *item,
             None => {
-                if named.is_none() && self.no_function.insert(&name.text) {
-                    self.report.fail("E0202", name.span, format!("unknown function {}", name.text));
+                if self.not_declared.insert(&name.text) {
+                    self.report.fail("E0202", name.span, format!("unknown {kind} {}", name.text));
                 }
+                None
             }
-            Some(callee) if callee.params.len() != args.len() => {
-                let message = format!("{} takes {} arguments, found {}", name.text, callee.params.len(), args.len());
-                self.report.add(Diagnostic::new("E0301", name.span, message).note(callee.name.span, "defined here"));
-            }
-            Some(callee) => params = &callee.params,
         }
+    }
+
+    fn call(&mut self, name: &'a Name, args: &'a [Expr]) -> Known {
+        let (functions, structs) = (self.functions, self.structs);
+        let mut params: &[Known] = &[];
+        let result = match self.declared(name, "function") {
+            None => None,
+            Some(Item::Struct(at)) => {
+                let found = &structs[at];
+                let more = if found.written.len() > 1 { ", ..." } else { "" };
+                let message = format!("{0} is a structure, write {0}({1}: ...{more})", name.text, found.fields[0].0);
+                self.report.add(Diagnostic::new("E0301", name.span, message).note(found.name.span, "defined here"));
+                Some(Type::Struct(name.text.as_str().into()))
+            }
+            Some(Item::Function(at)) => {
+                let callee = &functions[at];
+                if callee.params.len() == args.len() {
+                    params = &callee.params;
+                } else {
+                    let message = format!("{} takes {} arguments, found {}", name.text, callee.params.len(), args.len());
+                    self.report.add(Diagnostic::new("E0301", name.span, message).note(callee.name.span, "defined here"));
+                }
+                callee.result.clone()
+            }
+        };
         for (at, arg) in args.iter().enumerate() {
-            self.require(arg, params.get(at).copied().flatten());
+            self.require(arg, params.get(at).unwrap_or(&None));
         }
-        callee?.result
+        result
+    }
+
+    /// The type of a field that an expression names.
+    fn field(&mut self, at: usize, name: &Name) -> Known {
+        let found = &self.structs[at];
+        if let Some(&number) = found.index.get(name.text.as_str()) {
+            return found.fields[number].1.clone();
+        }
+        let message = format!("{} has no field {}", found.name.text, name.text);
+        self.report.add(Diagnostic::new("E0207", name.span, message).note(found.name.span, "defined here"));
+        None
+    }
+
+    fn make(&mut self, name: &'a Name, fields: &'a [Init]) -> Known {
+        let at = match self.declared(name, "structure") {
+            Some(Item::Struct(at)) => at,
+            other => {
+                let mut result = None;
+                if let Some(Item::Function(at)) = other {
+                    let callee = &self.functions[at];
+                    let message = format!("{} is a function, its arguments have no names", name.text);
+                    self.report.add(Diagnostic::new("E0301", name.span, message).note(callee.name.span, "defined here"));
+                    result = callee.result.clone();
+                }
+                for init in fields {
+                    self.expression(&init.value);
+                }
+                return result;
+            }
+        };
+        let found = &self.structs[at];
+        let mut given: HashMap<&str, Span> = HashMap::new();
+        let mut wrong = false;
+        for Init { name, value, .. } in fields {
+            let earlier = given.get(name.text.as_str()).copied();
+            wrong |= earlier.is_some() || !found.index.contains_key(name.text.as_str());
+            if let Some(earlier) = earlier {
+                let message = format!("{} is given twice", name.text);
+                self.report.add(Diagnostic::new("E0301", name.span, message).note(earlier, "first given here"));
+            }
+            given.entry(&name.text).or_insert(name.span);
+            let ty = self.field(at, name);
+            self.require(value, &ty);
+        }
+        let missing: Vec<_> = found.fields.iter().map(|field| field.0).filter(|name| !given.contains_key(name)).collect();
+        // A wrong name is probably the missing one.
+        if !missing.is_empty() && !wrong {
+            let message = format!("{} also needs {}", name.text, missing.join(", "));
+            self.report.add(Diagnostic::new("E0301", name.span, message).note(found.name.span, "defined here"));
+        }
+        Some(Type::Struct(name.text.as_str().into()))
     }
 }

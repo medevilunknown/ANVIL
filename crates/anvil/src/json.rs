@@ -3,15 +3,17 @@
 
 use std::fmt::Write;
 
-use crate::ast::{Block, Expr, ExprKind, Function, Name, Program, Stmt, StmtKind, TypeNode};
-use crate::checker::{Facts, Type};
+use crate::ast::{Block, Expr, ExprKind, Function, Name, Param, Program, Stmt, StmtKind, Struct, TypeNode};
+use crate::checker::Facts;
 use crate::effects;
-use crate::ir::{self, Constant, Module, Op, Terminator};
+use crate::ir::{self, Constant, Module, Op, Slot, Terminator};
+use crate::layout::Type;
 use crate::source::{Diagnostic, Lines, Span};
 
 pub fn program(program: &Program) -> String {
     let functions = list(&program.functions, function);
-    node("Program", program.span, &[("schema", quote("anvil-ast/0")), ("functions", functions)])
+    let structs = list(&program.structs, structure);
+    node("Program", program.span, &[("schema", quote("anvil-ast/0")), ("structs", structs), ("functions", functions)])
 }
 
 pub fn diagnostics(file: &str, text: &str, errors: &[Diagnostic]) -> String {
@@ -49,17 +51,21 @@ pub fn facts(facts: &Facts) -> String {
 }
 
 pub fn module(module: &Module) -> String {
+    let named = |slots: &[Slot]| {
+        list(slots, |s| object(&[("name", quote(&s.name)), ("type", quote(&s.ty.to_string()))]))
+    };
+    let structs = list(&module.structs, |s| object(&[("name", quote(&s.name)), ("fields", named(&s.fields))]));
     let functions = list(&module.functions, |f| {
         object(&[
             ("name", quote(&f.name)),
             ("params", f.params.to_string()),
-            ("result", result_type(f.result)),
+            ("result", result_type(&f.result)),
             ("span", span(f.span)),
-            ("slots", list(&f.slots, |s| object(&[("name", quote(&s.name)), ("type", quote(&s.ty.to_string()))]))),
+            ("slots", named(&f.slots)),
             ("blocks", list(&f.blocks, ir_block)),
         ])
     });
-    object(&[("schema", quote("anvil-ir/0")), ("functions", functions)])
+    object(&[("schema", quote("anvil-ir/0")), ("structs", structs), ("functions", functions)])
 }
 
 pub fn effects(module: &Module) -> String {
@@ -87,8 +93,8 @@ pub fn c(code: &str) -> String {
     object(&[("schema", quote("anvil-c/0")), ("code", quote(code))])
 }
 
-fn result_type(ty: Type) -> String {
-    if ty == Type::Unit { "null".into() } else { quote(&ty.to_string()) }
+fn result_type(ty: &Type) -> String {
+    if *ty == Type::Unit { "null".into() } else { quote(&ty.to_string()) }
 }
 
 fn ir_block(block: &ir::Block) -> String {
@@ -98,7 +104,7 @@ fn ir_block(block: &ir::Block) -> String {
             Op::Const(Constant::Bool(value)) => value.to_string(),
             Op::Const(Constant::Str(value)) => quote(value),
             Op::Load(slot) | Op::Store(slot, _) | Op::Address(slot) => slot.to_string(),
-            Op::Put(_, _, index) => index.to_string(),
+            Op::Part(_, number) => number.to_string(),
             Op::Call(name, _) => quote(name),
             _ => "null".into(),
         };
@@ -173,11 +179,18 @@ fn named(name: &Name) -> [(&'static str, String); 2] {
     [("name", quote(&name.text)), ("name_span", span(name.span))]
 }
 
+fn param(p: &Param) -> String {
+    node("Param", p.span, &[("name", quote(&p.name)), ("type", ty(&p.ty))])
+}
+
+fn structure(s: &Struct) -> String {
+    let [name, name_span] = named(&s.name);
+    node("Struct", s.span, &[name, name_span, ("fields", list(&s.fields, param))])
+}
+
 fn function(f: &Function) -> String {
     let [name, name_span] = named(&f.name);
-    let params = list(&f.params, |p| {
-        node("Param", p.span, &[("name", quote(&p.name)), ("type", ty(&p.ty))])
-    });
+    let params = list(&f.params, param);
     let result = optional(f.result.as_ref(), ty);
     let body = block(&f.body);
     let deny = list(&f.deny, |effect| node("Effect", effect.span, &[("name", quote(&effect.text))]));
@@ -200,9 +213,8 @@ fn statement(s: &Stmt) -> String {
             let [text, at] = named(name);
             ("Assign", vec![text, at, ("value", expr(value))])
         }
-        StmtKind::AssignItem { name, index, value } => {
-            let [text, at] = named(name);
-            ("AssignItem", vec![text, at, ("index", expr(index)), ("value", expr(value))])
+        StmtKind::AssignPlace { place, value } => {
+            ("AssignPlace", vec![("place", expr(place)), ("value", expr(value))])
         }
         StmtKind::Print(value) => ("Print", vec![("value", expr(value))]),
         StmtKind::Call(call) => ("CallStatement", vec![("call", expr(call))]),
@@ -234,6 +246,14 @@ fn expr(e: &Expr) -> String {
         ExprKind::Call { name, args } => {
             let [text, at] = named(name);
             ("Call", vec![text, at, ("args", list(args, expr))])
+        }
+        ExprKind::Make { name, fields } => {
+            let [text, at] = named(name);
+            let fields = list(fields, |init| {
+                let [text, at] = named(&init.name);
+                node("Init", init.span, &[text, at, ("value", expr(&init.value))])
+            });
+            ("Make", vec![text, at, ("fields", fields)])
         }
         ExprKind::Array(items) => ("Array", vec![("items", list(items, expr))]),
         ExprKind::Fill { length, value } => ("Fill", vec![("length", length.to_string()), ("value", expr(value))]),

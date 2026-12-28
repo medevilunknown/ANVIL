@@ -1,5 +1,9 @@
 fn main() {
-    let a = [[1], [2]]
-    let b: [2 of [2 of i64]] = a
-    let c = [3 of [1]]
+    let a = [[1], [2, 3]]
+    let b: [2 of [2 of i64]] = [2 of [2 of true]]
+    let c = [[1], [2]]
+    print(c[1][1])
+    print(c[2][0])
+    print(c[0])
+    print(c[0][0][0])
 }

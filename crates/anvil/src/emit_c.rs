@@ -3,8 +3,8 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
-use crate::checker::{Array, Element, Type};
-use crate::ir::{BinaryOp, Constant, End, Function, Instruction, Module, Op, Register};
+use crate::ir::{BinaryOp, Constant, End, Function, Instruction, Module, Op, Register, Slot};
+use crate::layout::{measure, measure_struct, Array, Sizes, Type};
 use crate::source::Lines;
 
 const HEADER: &str = "\
@@ -122,7 +122,8 @@ enum Helper {
     Binary(BinaryOp),
     Neg,
     Index,
-    Print(Type),
+    /// Of a value of this type.
+    Print(&'static str),
 }
 
 const HELPERS: [Helper; 10] = [
@@ -133,9 +134,9 @@ const HELPERS: [Helper; 10] = [
     Helper::Binary(BinaryOp::Rem),
     Helper::Neg,
     Helper::Index,
-    Helper::Print(Type::I64),
-    Helper::Print(Type::Bool),
-    Helper::Print(Type::Str),
+    Helper::Print("i64"),
+    Helper::Print("bool"),
+    Helper::Print("str"),
 ];
 
 impl Helper {
@@ -143,8 +144,12 @@ impl Helper {
         match op {
             Op::Binary(op, ..) if op.is_arithmetic() => Some(Helper::Binary(*op)),
             Op::Neg(_) => Some(Helper::Neg),
-            Op::Item(..) | Op::Set(..) => Some(Helper::Index),
-            Op::Print(value) => Some(Helper::Print(types.of[value])),
+            Op::Index(..) => Some(Helper::Index),
+            Op::Print(value) => Some(Helper::Print(match types.of[value] {
+                Type::I64 => "i64",
+                Type::Bool => "bool",
+                _ => "str",
+            })),
             _ => None,
         }
     }
@@ -166,8 +171,8 @@ impl Helper {
             }
             Helper::Neg => NEG.into(),
             Helper::Index => INDEX.into(),
-            Helper::Print(Type::I64) => PRINT_I64.into(),
-            Helper::Print(Type::Bool) => PRINT_BOOL.into(),
+            Helper::Print("i64") => PRINT_I64.into(),
+            Helper::Print("bool") => PRINT_BOOL.into(),
             Helper::Print(_) => PRINT_STR.into(),
         }
     }
@@ -183,8 +188,8 @@ struct Types {
 impl Types {
     fn new(function: &Function) -> Self {
         let items = function.blocks.iter().flat_map(|block| &block.instructions);
-        let ordered: Vec<_> = items.filter_map(|item| item.result).collect();
-        Types { of: ordered.iter().copied().collect(), ordered }
+        let ordered: Vec<_> = items.filter_map(|item| item.result.clone()).collect();
+        Types { of: ordered.iter().cloned().collect(), ordered }
     }
 }
 
@@ -202,10 +207,12 @@ pub fn emit(module: &Module, text: &str) -> String {
         .collect();
     // Functions that call others. A leaf uses the space that stays free, so calls to it are not checked.
     // A leaf with large arrays is checked.
-    let arrays: HashMap<_, _> = module.functions.iter().map(|f| (&*f.name, array_bytes(f))).collect();
+    let structs: Structs = module.structs.iter().map(|s| (&*s.name, &*s.fields)).collect();
+    let sizes = sizes(module, &structs);
+    let arrays: HashMap<_, _> = module.functions.iter().map(|f| (&*f.name, array_bytes(f, &sizes))).collect();
     let is_deep = |f: &&Function| calls(f).next().is_some() || arrays[&*f.name] >= LARGE;
     let deep: HashSet<_> = module.functions.iter().filter(is_deep).map(|f| &*f.name).collect();
-    let frames = Frames { arrays, deep };
+    let frames = Frames { arrays, deep, structs };
     let large_main = frames.arrays["main"] >= LARGE;
     let checked = large_main || module.functions.iter().flat_map(calls).any(|name| frames.deep.contains(name));
     let mut parts = vec![HEADER.to_string()];
@@ -213,20 +220,9 @@ pub fn emit(module: &Module, text: &str) -> String {
         parts.push(LIMITS.into());
     }
     parts.push(STRING.into());
-    let mut held = Vec::new();
-    for f in &module.functions {
-        for ty in f.slots.iter().map(|slot| slot.ty).chain([f.result]) {
-            if let Some(array) = ty.array().filter(|array| !held.contains(array)) {
-                held.push(array);
-            }
-        }
-    }
-    if !held.is_empty() {
-        let types = held.iter().map(|array| {
-            let Array { length, element } = array;
-            format!("typedef struct {{ {} item[{length}]; }} {};", c_type(element.ty()), c_type(Type::Array(*array)))
-        });
-        parts.push(types.collect::<Vec<_>>().join("\n"));
+    let definitions = definitions(module, &frames.structs);
+    if !definitions.is_empty() {
+        parts.push(definitions.join("\n"));
     }
     if checked || needed.iter().any(|helper| helper.can_trap()) {
         parts.push(TRAP.into());
@@ -264,35 +260,97 @@ struct Frames<'a> {
     arrays: HashMap<&'a str, u64>,
     /// The functions that are checked before a call.
     deep: HashSet<&'a str>,
+    structs: Structs<'a>,
 }
 
-fn array_bytes(f: &Function) -> u64 {
-    let arrays = f.slots[f.params..].iter().filter_map(|slot| slot.ty.array());
-    let bytes = arrays.map(|Array { length, element }| {
-        let size = match element {
-            Element::I64 => 8,
-            Element::Bool => 1,
-            Element::Str => 16,
+/// The fields of each structure.
+type Structs<'a> = HashMap<&'a str, &'a [Slot]>;
+
+/// The C types for all arrays and structures that the functions hold, each after those inside it.
+fn definitions(module: &Module, structs: &Structs) -> Vec<String> {
+    fn define(ty: &Type, structs: &Structs, seen: &mut HashSet<Type>, out: &mut Vec<String>) {
+        if !ty.is_composite() || seen.contains(ty) {
+            return;
+        }
+        let body = match ty {
+            Type::Array(array) => {
+                define(&array.element, structs, seen, out);
+                format!("{}[{}];", declare(&array.element, "item"), array.length)
+            }
+            Type::Struct(name) => {
+                let fields = structs[&**name];
+                fields.iter().for_each(|field| define(&field.ty, structs, seen, out));
+                let fields: Vec<_> = fields.iter().map(|f| declare(&f.ty, &format!("mend_{}", f.name)) + ";").collect();
+                fields.join(" ")
+            }
+            _ => unreachable!("only these have parts"),
         };
-        (u64::from(length) * size).div_ceil(16) * 16
-    });
-    bytes.sum()
+        out.push(format!("typedef struct {{ {body} }} {};", c_type(ty)));
+        seen.insert(ty.clone());
+    }
+    let (mut seen, mut out) = (HashSet::new(), Vec::new());
+    for f in &module.functions {
+        for ty in f.slots.iter().map(|slot| &slot.ty).chain([&f.result]) {
+            define(ty, structs, &mut seen, &mut out);
+        }
+    }
+    out
 }
 
-/// The C type of a value, or of a reference to an array.
-fn c_type(ty: Type) -> String {
+/// The measure of each structure, after those inside it.
+fn sizes(module: &Module, structs: &Structs) -> Sizes {
+    let mut sizes = Sizes::new();
+    let mut stack: Vec<&str> = Vec::new();
+    for root in &module.structs {
+        stack.push(&root.name);
+        while let Some(&name) = stack.last() {
+            let before = stack.len();
+            stack.extend(structs[name].iter().filter_map(|field| match field.ty.innermost() {
+                Type::Struct(inner) if !sizes.contains_key(inner) => Some(&**inner),
+                _ => None,
+            }));
+            if stack.len() == before {
+                let measure = measure_struct(structs[name].iter().map(|field| &field.ty), &sizes);
+                sizes.insert(name.into(), measure);
+                stack.pop();
+            }
+        }
+    }
+    sizes
+}
+
+fn array_bytes(f: &Function, sizes: &Sizes) -> u64 {
+    let values = f.slots[f.params..].iter().filter(|slot| slot.ty.is_composite());
+    values.map(|slot| measure(&slot.ty, sizes).size.next_multiple_of(16)).sum()
+}
+
+/// The C type of a value, or of a reference to one.
+fn c_type(ty: &Type) -> String {
     match ty {
         Type::I64 => "int64_t".into(),
         Type::Bool => "bool".into(),
         Type::Str => "anvil_str".into(),
         Type::Unit => "void".into(),
-        Type::Array(Array { length, element }) => format!("anvil_{}_{length}", element.ty()),
-        Type::Ref(array) => c_type(Type::Array(array)) + " *",
+        Type::Struct(name) => format!("mend_{name}"),
+        Type::Ref(ty) => c_type(ty) + " *",
+        Type::Array(_) => {
+            // Every length comes before the name of the innermost type, so two types never share a name. A structure
+            // and a function cannot either.
+            let (mut out, mut inner) = (String::from("anvil_"), ty);
+            while let Some(array) = inner.array() {
+                write!(out, "{}_", array.length).expect("writing to a string");
+                inner = &array.element;
+            }
+            match inner {
+                Type::Struct(name) => out + "mend_" + name,
+                _ => out + &inner.to_string(),
+            }
+        }
     }
 }
 
 /// A declaration without its semicolon.
-fn declare(ty: Type, name: &str) -> String {
+fn declare(ty: &Type, name: &str) -> String {
     let kind = c_type(ty);
     if kind.ends_with('*') { kind + name } else { format!("{kind} {name}") }
 }
@@ -301,12 +359,12 @@ fn signature(f: &Function, frames: &Frames) -> String {
     let mut params: Vec<_> = f.slots[..f.params]
         .iter()
         .enumerate()
-        .map(|(n, slot)| declare(slot.ty.array().map_or(slot.ty, Type::Ref), &format!("s{n}")))
+        .map(|(n, slot)| declare(&slot.ty.passed(), &format!("s{n}")))
         .collect();
-    let mut result = f.result;
-    if let Type::Array(array) = result {
-        params.push(declare(Type::Ref(array), "result"));
-        result = Type::Unit;
+    let mut result = &f.result;
+    if result.is_composite() {
+        params.push(declare(&result.passed(), "result"));
+        result = &Type::Unit;
     }
     let params = if params.is_empty() { "void".into() } else { params.join(", ") };
     let apart = if frames.arrays[&*f.name] >= LARGE { "ANVIL_APART " } else { "" };
@@ -323,13 +381,13 @@ fn function(f: &Function, types: &Types, lines: &Lines, frames: &Frames) -> Stri
         let zero = match slot.ty {
             Type::Bool => " = false",
             Type::Str => " = {0, 0}",
-            Type::Array(_) => "",
+            Type::Array(_) | Type::Struct(_) => "",
             _ => " = 0",
         };
-        line(format!("  {}{zero};", declare(slot.ty, &format!("s{n}"))));
+        line(format!("  {}{zero};", declare(&slot.ty, &format!("s{n}"))));
     }
     for (register, ty) in &types.ordered {
-        line(format!("  {};", declare(*ty, &format!("r{register}"))));
+        line(format!("  {};", declare(ty, &format!("r{register}"))));
     }
     for (n, block) in f.blocks.iter().enumerate() {
         if n > 0 {
@@ -344,7 +402,7 @@ fn function(f: &Function, types: &Types, lines: &Lines, frames: &Frames) -> Stri
                 }
                 _ => {}
             }
-            line(format!("  {};", instruction(item, f, types, lines)));
+            line(format!("  {};", instruction(item, f, types, lines, &frames.structs)));
         }
         line(match block.terminator.end {
             End::Jump(target) => format!("  goto b{target};"),
@@ -358,24 +416,30 @@ fn function(f: &Function, types: &Types, lines: &Lines, frames: &Frames) -> Stri
     out + "\n}"
 }
 
-fn instruction(item: &Instruction, f: &Function, types: &Types, lines: &Lines) -> String {
-    let length = |place: &Register| match types.of[place] {
-        Type::Ref(array) => array.length,
+fn instruction(item: &Instruction, f: &Function, types: &Types, lines: &Lines, structs: &Structs) -> String {
+    let target = |place: &Register| match &types.of[place] {
+        Type::Ref(ty) => &**ty,
         ty => unreachable!("the validator rejects a place of type {ty}"),
     };
-    let item_at = |place: &Register, index: &Register| {
-        let (line, column) = lines.position(item.span.start);
-        format!("r{place}->item[anvil_index(r{index}, {}, {line}, {column})]", length(place))
-    };
+    let array = |place: &Register| target(place).array().expect("the validator accepts only arrays");
     let value = match &item.op {
         Op::Store(slot, value) => return format!("s{slot} = r{value}"),
-        Op::Set(place, index, value) => return format!("{} = r{value}", item_at(place, index)),
-        Op::Put(place, value, index) => return format!("r{place}->item[{index}] = r{value}"),
+        Op::Write(place, value) => return format!("*r{place} = r{value}"),
         Op::Fill(place, value) => {
-            return format!("for (size_t i = 0; i < {}; i++) r{place}->item[i] = r{value}", length(place));
+            let Array { length, element } = array(place);
+            let star = if element.is_composite() { "*" } else { "" };
+            return format!("for (size_t i = 0; i < {length}; i++) r{place}->item[i] = {star}r{value}");
         }
         Op::Copy(place, source) => return format!("*r{place} = *r{source}"),
-        Op::Item(place, index) => item_at(place, index),
+        Op::Index(place, index) => {
+            let (line, column) = lines.position(item.span.start);
+            format!("&r{place}->item[anvil_index(r{index}, {}, {line}, {column})]", array(place).length)
+        }
+        Op::Part(place, number) => match target(place) {
+            Type::Struct(name) => format!("&r{place}->mend_{}", structs[&**name][*number].name),
+            _ => format!("&r{place}->item[{number}]"),
+        },
+        Op::Read(place) => format!("*r{place}"),
         Op::Address(slot) if *slot < f.params => format!("s{slot}"),
         Op::Address(slot) => format!("&s{slot}"),
         Op::Result => "result".into(),
@@ -397,7 +461,7 @@ fn instruction(item: &Instruction, f: &Function, types: &Types, lines: &Lines) -
         }
         Op::Binary(op, left, right) => format!("r{left} {} r{right}", op.symbol()),
     };
-    match item.result {
+    match &item.result {
         Some((register, _)) => format!("r{register} = {value}"),
         None => value,
     }

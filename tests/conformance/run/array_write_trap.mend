@@ -1,4 +1,4 @@
-// The index and the value come first, then the check.
+// The index comes first, then its check, then the value.
 fn show(n: i64) -> i64 {
     print(n)
     return n

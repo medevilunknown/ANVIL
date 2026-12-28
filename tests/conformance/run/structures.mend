@@ -1,0 +1,43 @@
+struct Point { x: i64, y: i64 }
+
+// Fields of every type, a structure declared later, and a comma at the end.
+struct Player {
+    name: str,
+    alive: bool,
+    at: Place,
+    len: i64,
+}
+
+struct Place { point: Point, level: i64 }
+
+fn mirrored(p: Point) -> Point {
+    return Point(x: -p.x, y: p.y)
+}
+
+fn moved(player: Player, by: i64) -> Player {
+    let mut next = player
+    next.at.point.x = next.at.point.x + by
+    next.at.level = 2
+    return next
+}
+
+fn show(player: Player) {
+    print(player.name)
+    print(player.alive)
+    print(player.at.point.x)
+    print(player.at.point.y)
+    print(player.at.level)
+    print(player.len)
+}
+
+fn main() {
+    let corners = [Point(x: 0, y: 0), Point(x: 3, y: 4)]
+    print(mirrored(corners[1]).x)
+    let first = Player(at: Place(level: 1, point: corners[1]), len: 9, name: "Ada", alive: true)
+    show(moved(first, 10))
+    show(first)
+    print(Point(x: 5, y: 6).y)
+    // A variable and a field can have the name of a structure.
+    let Point = first.at.point.x
+    print(Point)
+}

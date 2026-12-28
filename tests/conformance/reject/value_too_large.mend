@@ -1,0 +1,12 @@
+struct Big { a: [16777216 of str], b: bool }
+struct Row { a: [16777216 of i64], b: [16777216 of i64] }
+struct Rows { rows: [2 of Row], n: Big }
+fn f(a: [2 of Row]) -> [16777216 of [16777216 of [16777216 of i64]]] {
+    return a
+}
+fn main() {
+    let a = [16777216 of "a"]
+    let b = [a, a]
+    let c = [2 of a]
+    let d = [c, 1]
+}
