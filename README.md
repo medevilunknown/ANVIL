@@ -210,6 +210,8 @@ Known problems and open work are in the [issues](https://github.com/medevilunkno
 
 ## License
 
-[Apache License 2.0](LICENSE) with the [LLVM exception](EXCEPTION.txt). You can use, change and share the code, also commercially, if you keep the license and notices. Programs you compile are yours: the exception covers the small runtime that Anvil puts into them. Unless you say otherwise, contributions you send in are under the same terms.
+Copyright (c) 2026 Rohit Kumar Gond. Use the code under the [MIT License](LICENSE-MIT) or the [Apache License 2.0](LICENSE) with the [LLVM exception](EXCEPTION.txt), whichever you prefer. Both allow commercial use and changes.
+
+**Programs you compile are yours.** Anvil puts a little of its own code into them. Under the Apache option, the exception lets you ship them without any notice. The logos are not covered by either license. Unless you say otherwise, contributions you send in are under both.
 
 <sub>The compiler began in Mend at [aeeb45f](https://github.com/medevilunknown/Mend/commit/aeeb45f306d1fa6c0cb8e764667b70b8c40b6977ea1104872d1adb4c42241224) and is developed here. [Build notes](https://mend-build-notes.rohitkumargond129.chatgpt.site)</sub>
