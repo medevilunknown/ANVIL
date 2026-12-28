@@ -2,7 +2,7 @@
 
 Start here in a new session, after `python3 -m tests.parallel`.
 
-1. The last step of [Mend RFC 0004](https://github.com/medevilunknown/Mend/blob/main/docs/rfcs/0004-calling-c.md): arrays as arguments of C functions, and an example that uses a real library. The gaps in calling C are in [STATUS](STATUS.md).
+1. A first real program in Mend that uses a C library. What it misses decides what comes next. Text for C functions and smaller C types are the likely candidates, and the gaps in calling C are in [STATUS](STATUS.md).
 2. ([issue 9](https://github.com/medevilunknown/ANVIL/issues/9)) Decide how people get the Rust version: prebuilt executables from CI, and whether Mend pins a binary, a crate or keeps the Python copy. The Python version works offline without a build, so it stays pinned until this is settled.
 3. ([Mend issue 4](https://github.com/medevilunknown/Mend/issues/4)) Decide in a Mend RFC whether a discarded function result should be an error. It is accepted now.
 4. `ir.validate` in Python copies the set of defined registers along every path, so it is slow for one long function with many branches. The Rust version follows only registers used outside their own block. Port that back if it starts to matter.

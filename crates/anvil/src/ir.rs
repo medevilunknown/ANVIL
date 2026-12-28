@@ -282,6 +282,8 @@ pub struct Extern {
     pub params: Vec<Type>,
     /// Unit if the function returns nothing.
     pub result: Type,
+    /// For each parameter, whether C can change it.
+    pub lends: Vec<bool>,
     /// The effects that the program claims it does not have.
     pub assumes: Vec<Effect>,
     /// Of the name.
@@ -309,7 +311,8 @@ pub fn to_text(module: &Module, text: &str) -> String {
     for item in &module.externs {
         let Extern { name, header, params, result, .. } = item;
         let claims = if item.assumes.is_empty() { String::new() } else { format!(" assumes {}", item.claims()) };
-        let params: Vec<_> = params.iter().map(Type::to_string).collect();
+        let params = params.iter().zip(&item.lends).map(|(ty, lent)| format!("{}{ty}", if *lent { "mut " } else { "" }));
+        let params: Vec<_> = params.collect();
         out.push(format!("extern \"{header}\" fn {name}({}) -> {result}{claims}", params.join(", ")));
     }
     for Struct { name, fields } in &module.structs {

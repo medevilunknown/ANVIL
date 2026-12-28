@@ -135,6 +135,7 @@ pub fn module(module: &Module) -> String {
             ("header", quote(&e.header)),
             ("params", list(&e.params, |ty| quote(&ty.to_string()))),
             ("result", result_type(&e.result)),
+            ("lends", list(&e.lends, bool::to_string)),
             ("assumes", list(&e.assumes, |effect| quote(effect.name()))),
             ("span", span(e.span)),
         ])

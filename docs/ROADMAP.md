@@ -4,7 +4,7 @@ Ordered by dependency. An item is done when it has a specification entry, corpus
 
 1. **Rust pipeline.** The Rust version compiles, builds and runs programs, compared with the bootstrap at every stage. What remains is using it by default: prebuilt executables, so that people do not need Rust, and a decision on how Mend pins it.
 2. **Changing in place.** Works: a function can change an array or structure that its caller lends. [Mend RFC 0003](https://github.com/medevilunknown/Mend/blob/main/docs/rfcs/0003-changing-in-place.md) is still a draft.
-3. **Foreign functions.** Programs can call C functions with numbers, and the C compiler checks the declarations. `--test-claims` finds false claims about output. Still to do from [Mend RFC 0004](https://github.com/medevilunknown/Mend/blob/main/docs/rfcs/0004-calling-c.md): arrays, and a real library as an example.
+3. **Foreign functions.** Works, as in [Mend RFC 0004](https://github.com/medevilunknown/Mend/blob/main/docs/rfcs/0004-calling-c.md): numbers and arrays of numbers, declarations that are compared with the header, claims about output, and `--test-claims` to find false ones. Text, smaller C types and structures are open.
 4. **Contracts.** `@deny` works for printing, checked arithmetic, recursion and copies. C functions have unknown effects, unless `@assume` makes a claim. Allocation comes with the heap. This follows [Mend RFC 0001](https://github.com/medevilunknown/Mend/blob/main/docs/rfcs/0001-resource-contracts.md).
 5. **Heap allocation and ownership.** Needs its own RFC.
 6. **Backend interface.** Compare LLVM with the C path on correctness, compile time, binary size and memory before adopting it.

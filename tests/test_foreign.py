@@ -214,6 +214,65 @@ class Foreign(unittest.TestCase):
         self.assertFalse(graph['functions'][0]['denies'][0]['kept'])
         self.assertEqual([error['code'] for error in graph['errors']], ['E0401'])
 
+    ARRAYS = '''#include <stdbool.h>
+#include <stdint.h>
+static inline int64_t sum(const int64_t *list, int64_t n) { int64_t s = 0; for (int64_t i = 0; i < n; i++) s += list[i]; return s; }
+static inline void twice(const int64_t *from, int64_t *to, int64_t n) { for (int64_t i = 0; i < n; i++) to[i] = 2 * from[i]; }
+static inline int64_t changes(int64_t *list) { return list[0]; }
+static inline int64_t any(const void *memory) { return memory != 0; }
+static inline int64_t narrow(const int32_t *list) { return list[0]; }
+static inline int64_t natural(const uint64_t *list) { return list[0] != 0; }
+static inline int64_t flag(bool b) { return b; }
+static inline int64_t number(int64_t n) { return n; }
+static inline int64_t nested(const int64_t (*rows)[2]) { return rows[1][1]; }
+'''
+
+    def test_arrays(self):
+        (self.tmp / 'arrays.h').write_text(self.ARRAYS)
+        name = self.write('''extern "arrays.h" fn sum(list: [4 of i64], n: i64) -> i64
+extern "arrays.h" fn twice(from: [4 of i64], mut to: [4 of i64], n: i64)
+extern "arrays.h" fn any(memory: [9 of i64]) -> i64
+struct Game { score: i64, rows: [2 of [4 of i64]] }
+fn through(mut list: [4 of i64]) { twice([1, 1, 1, 1], mut list, 2) }
+@deny(copy, arithmetic)
+fn pure(list: [4 of i64]) -> i64 { return list[0] }
+fn main() {
+    let list = [1, 2, 3, 4]
+    print(sum(list, list.len))
+    let mut game = Game(score: 7, rows: [list, [4 of 0]])
+    twice(game.rows[0], mut game.rows[1], 4) through(mut game.rows[0])
+    print(sum(game.rows[1], 4)) print(sum(game.rows[0], 4)) print(sum(list, 4)) print(game.score)
+}
+'''.replace('twice(game.rows[0], mut game.rows[1], 4) through', 'twice(list, mut game.rows[1], 4) through'))
+        for driver in self.drivers:
+            for flags in ((), ('--test-claims',)):
+                with self.subTest(driver, flags=flags):
+                    done = self.anvil(driver, 'run', name, *flags)
+                    self.assertEqual((done.returncode, done.stdout, done.stderr), (0, b'10\n20\n11\n10\n7\n', b''))
+        self.assertEqual(*(self.anvil(driver, 'emit-c', name).stdout for driver in ('python', list(self.drivers)[-1])))
+        for action in (('emit-ir', name, '--json'), ('emit-ast', name), ('effects', name, '--json')):
+            self.assertEqual(*(json.loads(self.anvil(d, *action).stdout) for d in ('python', list(self.drivers)[-1])))
+
+    def test_wrong_arrays_are_refused(self):
+        (self.tmp / 'arrays.h').write_text(self.ARRAYS)
+        for what, text in {'C may change what is not lent': 'changes(a: [2 of i64]) -> i64', 'smaller elements': 'narrow(a: [2 of i64]) -> i64',
+                           'elements without a sign': 'natural(a: [2 of i64]) -> i64', 'an array for a bool': 'flag(a: [2 of i64]) -> i64',
+                           'a lent array for a bool': 'flag(mut a: [2 of i64]) -> i64', 'an array for a number': 'number(a: [2 of i64]) -> i64',
+                           'a number for an array': 'sum(a: i64, n: i64) -> i64', 'rows': 'nested(a: [4 of i64]) -> i64'}.items():
+            name = self.write(f'extern "arrays.h" fn {text}\nfn main() {{ }}')
+            for driver in self.drivers:
+                with self.subTest(what, driver=driver):
+                    done = self.anvil(driver, 'run', name)
+                    self.assertEqual(done.returncode, 1)
+                    self.assertIn(b'Mend source:1:', done.stderr)
+                    self.assertIn(b' did not accept the program. Compare its extern declarations', done.stderr)
+
+    def test_a_lent_array_has_one_name(self):
+        name = self.write('extern "a.h" fn twice(from: [4 of i64], mut to: [4 of i64], n: i64)\n'
+                          'fn main() { let mut a = [4 of 1] twice(a, mut a, 4) }')
+        for driver in self.drivers:
+            self.assertIn(b'error[E0308]', self.anvil(driver, 'check', name).stderr)
+
     CLAIMS = '''@assume(no io, no copy)
 extern "a.h" fn calm(n: i64) -> i64
 extern "a.h" fn wild()
