@@ -140,6 +140,33 @@ board.mend:3:16: note: first_row copies 32768 bytes
 
 Making a value, passing it to a function and reading a part of it are not copies. `anvil effects` shows the same information for every function, without a contract.
 
+## Calling C
+
+```rust
+extern "stdlib.h" fn labs(n: i64) -> i64
+
+fn distance(a: i64, b: i64) -> i64 {
+    return labs(a - b)
+}
+
+fn main() {
+    print(distance(3, 10))
+}
+```
+
+This prints `7`. The C compiler compares the declaration with the header, so most wrong ones do not build. Add your own code with `--with FILE.c` and a library with `--lib NAME`. Only `i64` and `bool` can be passed so far. This is [experimental](docs/STATUS.md), and it needs gcc or clang.
+
+Anvil cannot see what C does, so it does not promise anything about it. With `@deny(io)` in front, `distance` is rejected:
+
+```text
+distance.mend:3:7: error[E0401]: distance denies io, but nothing is known about labs
+  3 | @deny(io)
+    |       ^^
+distance.mend:5:12: note: distance calls labs, a C function
+  5 |     return labs(a - b)
+    |            ^^^^^^^^^^^
+```
+
 ## Look inside
 
 <img src="brand/pipeline.svg" alt="Source becomes a syntax tree, checked types, IR and C11. The interpreter runs the checked tree, the C becomes a native program, and both must print the same bytes. Every stage exists in Python and Rust." width="100%">
@@ -150,7 +177,7 @@ Run any of these as `python3 compiler/anvil.py COMMAND examples/primes.mend`.
 | --- | --- |
 | `check` | Report errors. Does not run anything or need a C compiler |
 | `interpret` | Run with the reference interpreter |
-| `effects` | Show whether each function can print, use checked arithmetic or recurse, and through which calls |
+| `effects` | Show whether each function can print, use checked arithmetic, recurse, copy or reach C, and through which calls |
 | `emit-ast` | Print the syntax tree as JSON |
 | `graph` | Print functions, calls, effects and contracts as JSON for tools that draw a program. Works even if a contract is broken |
 | `emit-ir` | Print the typed IR with source positions and effects. Add `--json` for tools |

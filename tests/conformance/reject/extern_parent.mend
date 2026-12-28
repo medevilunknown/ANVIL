@@ -1,0 +1,2 @@
+extern "a/../b.h" fn f()
+fn main() { }

@@ -1,0 +1,2 @@
+extern "a.h" fn f() { }
+fn main() { }

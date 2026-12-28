@@ -1,0 +1,10 @@
+extern "a.h" fn f(s: str, mut n: i64, b: [2 of i64], mut c: [2 of i64], ok: bool) -> str
+extern "a.h" fn g(a: i64, a: i64)
+extern "a.h" fn g()
+extern "a.h" fn h(x: Nope) -> i64
+fn main() {
+    g(1)
+    let x = g(1, 2)
+    print(h(1))
+    k()
+}

@@ -1,0 +1,8 @@
+extern "a.h" fn f(a: i64) -> i64
+fn main() {
+    print(f(true))
+    print(f())
+    print(f(a: 1))
+    let mut n = 1
+    print(f(mut n))
+}

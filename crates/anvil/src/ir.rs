@@ -127,6 +127,8 @@ pub enum Op {
     Print(Register),
     /// A call that gives an array or structure takes the place for it as an extra last argument.
     Call(String, Vec<Register>),
+    /// Call a C function. Nothing is known about what it does.
+    Foreign(String, Vec<Register>),
     /// Of the value in a slot. A parameter holds only the reference it was given.
     Address(SlotId),
     /// The place where the caller wants the result.
@@ -155,6 +157,7 @@ impl Op {
             Op::Not(_) => "not",
             Op::Print(_) => "print",
             Op::Call(..) => "call",
+            Op::Foreign(..) => "foreign",
             Op::Address(_) => "address",
             Op::Result => "result",
             Op::Index(..) => "index",
@@ -176,7 +179,7 @@ impl Op {
             Op::Index(first, second) | Op::Write(first, second) | Op::Fill(first, second) | Op::Copy(first, second) => {
                 vec![*first, *second]
             }
-            Op::Call(_, args) => args.clone(),
+            Op::Call(_, args) | Op::Foreign(_, args) => args.clone(),
         }
     }
 
@@ -185,6 +188,7 @@ impl Op {
     pub fn effects(&self) -> &'static [&'static str] {
         match self {
             Op::Print(_) => &["io"],
+            Op::Foreign(..) => &["unknown"],
             Op::Neg(_) | Op::Call(..) | Op::Index(..) => &["trap"],
             Op::Binary(op, ..) if op.is_arithmetic() => &["trap"],
             _ => &[],
@@ -269,8 +273,20 @@ pub struct Struct {
     pub fields: Vec<Slot>,
 }
 
+/// A C function.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Extern {
+    pub name: String,
+    pub header: String,
+    pub params: Vec<Type>,
+    /// Unit if the function returns nothing.
+    pub result: Type,
+    pub span: Span,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Module {
+    pub externs: Vec<Extern>,
     pub structs: Vec<Struct>,
     pub functions: Vec<Function>,
 }
@@ -279,6 +295,10 @@ pub struct Module {
 pub fn to_text(module: &Module, text: &str) -> String {
     let lines = Lines::new(text);
     let mut out = Vec::new();
+    for Extern { name, header, params, result, .. } in &module.externs {
+        let params: Vec<_> = params.iter().map(Type::to_string).collect();
+        out.push(format!("extern \"{header}\" fn {name}({}) -> {result}", params.join(", ")));
+    }
     for Struct { name, fields } in &module.structs {
         let fields: Vec<_> = fields.iter().map(|field| format!("{}: {}", field.name, field.ty)).collect();
         out.push(format!("struct {name} {{ {} }}", fields.join(", ")));
@@ -295,7 +315,7 @@ pub fn to_text(module: &Module, text: &str) -> String {
                 let imm = match &item.op {
                     Op::Const(value) => value.to_string(),
                     Op::Load(slot) | Op::Store(slot, _) | Op::Address(slot) => format!("${slot}"),
-                    Op::Call(name, _) => name.clone(),
+                    Op::Call(name, _) | Op::Foreign(name, _) => name.clone(),
                     Op::Part(_, number) => number.to_string(),
                     _ => String::new(),
                 };
@@ -339,9 +359,15 @@ pub fn validate(module: &Module) -> Result<(), String> {
             return Err(format!("{} has {} parameters but fewer slots", function.name, function.params));
         }
     }
+    let mut externs = HashMap::new();
+    for item in &module.externs {
+        if functions.contains_key(item.name.as_str()) || externs.insert(item.name.as_str(), item).is_some() {
+            return Err(format!("{} is defined twice", item.name));
+        }
+    }
     let structs = module.structs.iter().map(|s| (s.name.as_str(), &*s.fields)).collect();
     module.functions.iter().try_for_each(|function| {
-        Validator { function, functions: &functions, structs: &structs, defined: HashMap::new() }
+        Validator { function, externs: &externs, functions: &functions, structs: &structs, defined: HashMap::new() }
             .run()
             .map_err(|error| format!("{}: {error}", function.name))
     })
@@ -349,6 +375,7 @@ pub fn validate(module: &Module) -> Result<(), String> {
 
 struct Validator<'a> {
     function: &'a Function,
+    externs: &'a HashMap<&'a str, &'a Extern>,
     functions: &'a HashMap<&'a str, &'a Function>,
     structs: &'a HashMap<&'a str, &'a [Slot]>,
     /// The block that defines each register, and the register's type.
@@ -485,6 +512,10 @@ impl Validator<'_> {
                     (Op::Copy(..), Type::Array(_) | Type::Struct(_)) => (vec![place.clone(); 2], Type::Unit),
                     _ => return Err(format!("{name} of {ty}")),
                 }
+            }
+            Op::Foreign(callee, _) => {
+                let callee = self.externs.get(callee.as_str()).ok_or_else(|| format!("unknown C function {callee}"))?;
+                (callee.params.clone(), callee.result.clone())
             }
             Op::Call(callee, _) => {
                 let callee = self.functions.get(callee.as_str()).ok_or_else(|| format!("unknown function {callee}"))?;

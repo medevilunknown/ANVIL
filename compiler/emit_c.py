@@ -24,6 +24,16 @@ STRING = 'typedef struct { const char *data; size_t size; } anvil_str;'
 # Functions with at least this many bytes of arrays are checked at every call. The rest fits the space kept free.
 LARGE = 1024
 
+# The compiler has to compare every declaration with the header, and refuse a conversion that can lose something.
+FOREIGN = '''\
+#if !defined(__GNUC__)
+#error "calling C needs gcc or clang, which check the declarations"
+#endif
+#pragma GCC diagnostic push
+#pragma GCC diagnostic error "-Wconversion"
+#pragma GCC diagnostic error "-Wsign-conversion"
+#pragma GCC diagnostic error "-Wint-conversion"
+#pragma GCC diagnostic error "-Wimplicit-function-declaration"'''
 TRAP = '''\
 static _Noreturn void anvil_trap(const char *reason, int line, int column) {
   fflush(stdout);
@@ -225,6 +235,8 @@ def emit(module):
     checked = arrays['main'] >= LARGE or any(
         i.op == 'call' and i.imm in deep for f in module.functions for b in f.blocks for i in b.instructions)
     parts = [HEADER, LIMITS, STRING] if checked else [HEADER, STRING]
+    if module.externs:
+        parts.append(_foreign(module.externs))
     definitions = _definitions(module, structs)
     if definitions:
         parts.append('\n'.join(definitions))
@@ -243,6 +255,17 @@ def emit(module):
         start += '  anvil_call(%d, %d, %d);\n' % (arrays['main'], *module.source.position(main.span.start))
     parts.append('int main(void) {\n' + start + '  mend_main();\n  return fflush(stdout) != 0;\n}')
     return '\n\n'.join(parts) + '\n'
+
+
+def _foreign(externs):
+    """A function around each C function. Only these use the header."""
+    lines = [f'#include "{header}"' for header in dict.fromkeys(e.header for e in externs)] + [FOREIGN]
+    for e in externs:
+        params = ', '.join(f'{TYPES[ty]} a{n}' for n, ty in enumerate(e.params)) or 'void'
+        call = f'{e.name}({", ".join(f"a{n}" for n in range(len(e.params)))})'
+        lines.append(f'static inline {TYPES.get(e.result, "void")} anvil_c_{e.name}({params}) '
+                     f'{{ {"return " if e.result else "(void)"}{call}; }}')
+    return '\n'.join(lines + ['#pragma GCC diagnostic pop'])
 
 
 def _signature(f, arrays):
@@ -308,6 +331,8 @@ def _instruction(item, f, types, source, structs):
         value = f's{item.imm}'
     elif item.op == 'call':
         value = f'mend_{item.imm}({", ".join(args)})'
+    elif item.op == 'foreign':
+        value = f'anvil_c_{item.imm}({", ".join(args)})'
     elif item.op == 'not':
         value = f'!{args[0]}'
     elif item.op in INFIX:

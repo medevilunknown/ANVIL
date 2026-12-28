@@ -9,6 +9,9 @@ recursion   can reach a function that leads back to itself, so the depth of
             its calls has no limit known here
 copy        copies an array or a structure that exists already. Making a value,
             passing it to a function and reading a part of it are not copies
+
+unknown     calls C, which can do anything. It is not a promise that can be made,
+            but no promise is kept by a function that has it
 """
 from __future__ import annotations
 
@@ -20,6 +23,7 @@ from .layout import measure, measure_all, target
 from .source import Diagnostic
 
 EFFECTS = ('io', 'arithmetic', 'recursion', 'copy')
+UNKNOWN = 'unknown'
 SIGNS = {'neg': '-', 'add': '+', 'sub': '-', 'mul': '*', 'div': '/', 'rem': '%'}
 
 
@@ -40,7 +44,7 @@ def path(step):
 
 
 def summarize(module):
-    """For each function, its effects in the order of EFFECTS, each with the first step of a shortest path."""
+    """For each function, its effects in the order of EFFECTS and then UNKNOWN, each with the first step of a shortest path."""
     calls = {f.name: [i for b in f.blocks for i in b.instructions if i.op == 'call'] for f in module.functions}
     callers = {name: [] for name in calls}
     for name, items in calls.items():
@@ -54,9 +58,10 @@ def summarize(module):
         'arithmetic': lambda name, item: item.op in SIGNS,
         'recursion': lambda name, item: item.op == 'call' and circle[name] == circle[item.imm],
         'copy': lambda name, item: id(item) in copies[name],
+        UNKNOWN: lambda name, item: item.op == 'foreign',
     }
     found = {name: {} for name in calls}
-    for effect in EFFECTS:
+    for effect in causes:
         nearest = {}
         for f in module.functions:
             item = next((i for b in f.blocks for i in b.instructions if causes[effect](f.name, i)), None)
@@ -103,10 +108,14 @@ def _broken(program, found):
     for function in program.functions:
         for effect in function.deny:
             first = found[function.name].get(effect.name)
+            code, message = 'E0400', f'{function.name} denies {effect.name} but can reach it'
+            if not first and UNKNOWN in found[function.name]:
+                first = found[function.name][UNKNOWN]
+                *_, last = path(first)
+                code, message = 'E0401', f'{function.name} denies {effect.name}, but nothing is known about {last.item.imm}'
             # A function on the way that denies it too has its own error, and this one follows from it.
             if first and not any(effect.name in denied[step.function] for step in path(first.next)):
-                errors.append(Diagnostic(program.source, 'E0400', effect.span,
-                                         f'{function.name} denies {effect.name} but can reach it',
+                errors.append(Diagnostic(program.source, code, effect.span, message,
                                          [(step.item.span, _reason(step)) for step in path(first)]))
     return errors
 
@@ -118,6 +127,8 @@ def _reason(step):
     if step.bytes is not None:
         why = ', because the new value uses the old one' if step.rebuilt else ''
         return f'{step.function} copies {step.bytes} bytes{why}'
+    if item.op == 'foreign':
+        return f'{step.function} calls {item.imm}, a C function'
     if item.op != 'call':
         return f'{step.function} uses {SIGNS[item.op]}, which may trap'
     return f'{step.function} calls {item.imm}' + ('' if step.next else f', which leads back to {step.function}')
@@ -154,7 +165,7 @@ def _circles(calls, callers):
 def to_text(module):
     def describe(step):
         item = step.item
-        what = item.imm if item.op == 'call' else SIGNS.get(item.op, item.op)
+        what = item.imm if item.op in ('call', 'foreign') else SIGNS.get(item.op, item.op)
         if step.bytes is not None:
             what = f'copy of {step.bytes} bytes'
         text = '%s at %d:%d' % (what, *module.source.position(item.span.start))
@@ -173,7 +184,7 @@ def to_json(module):
     return {'schema': 'anvil-effects/0', 'functions': [{'name': name, 'effects': [{
         'effect': effect,
         'path': [{'function': step.function, 'op': step.item.op,
-                  'callee': step.item.imm if step.item.op == 'call' else None,
+                  'callee': step.item.imm if step.item.op in ('call', 'foreign') else None,
                   'bytes': step.bytes, 'span': module.source.byte_span(step.item.span)} for step in path(first)],
     } for effect, first in effects.items()]} for name, effects in summarize(module).items()]}
 
@@ -195,7 +206,7 @@ def to_graph(program, module):
         'name': tree.name, **place(tree.name_span), 'body': module.source.byte_span(tree.span),
         'params': [{'name': slot.name, 'type': slot.ty} for slot in function.slots[:function.params]],
         'result': function.result,
-        'denies': [{'effect': effect.name, 'kept': effect.name not in found[tree.name], **place(effect.span)}
+        'denies': [{'effect': effect.name, 'kept': not {effect.name, UNKNOWN} & set(found[tree.name]), **place(effect.span)}
                    for effect in tree.deny],
         'effects': [{'effect': effect, 'path': [
             {'function': step.function, 'reason': _reason(step), 'bytes': step.bytes, **place(step.item.span)}

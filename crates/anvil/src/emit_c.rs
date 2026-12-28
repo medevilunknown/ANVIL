@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
-use crate::ir::{BinaryOp, Constant, End, Function, Instruction, Module, Op, Register, Slot};
+use crate::ir::{BinaryOp, Constant, End, Extern, Function, Instruction, Module, Op, Register, Slot};
 use crate::layout::{measure, measure_struct, Array, Sizes, Type};
 use crate::source::Lines;
 
@@ -25,6 +25,15 @@ const STRING: &str = "typedef struct { const char *data; size_t size; } anvil_st
 /// Functions with at least this many bytes of arrays are checked at every call. The rest fits the space kept free.
 const LARGE: u64 = 1024;
 
+/// The compiler has to compare every declaration with the header, and refuse a conversion that can lose something.
+const FOREIGN: &str = r#"#if !defined(__GNUC__)
+#error "calling C needs gcc or clang, which check the declarations"
+#endif
+#pragma GCC diagnostic push
+#pragma GCC diagnostic error "-Wconversion"
+#pragma GCC diagnostic error "-Wsign-conversion"
+#pragma GCC diagnostic error "-Wint-conversion"
+#pragma GCC diagnostic error "-Wimplicit-function-declaration""#;
 const TRAP: &str = r#"static _Noreturn void anvil_trap(const char *reason, int line, int column) {
   fflush(stdout);
   fprintf(stderr, "trap: %s at %d:%d\n", reason, line, column);
@@ -220,6 +229,9 @@ pub fn emit(module: &Module, text: &str) -> String {
         parts.push(LIMITS.into());
     }
     parts.push(STRING.into());
+    if !module.externs.is_empty() {
+        parts.push(foreign(&module.externs));
+    }
     let definitions = definitions(module, &frames.structs);
     if !definitions.is_empty() {
         parts.push(definitions.join("\n"));
@@ -244,6 +256,23 @@ pub fn emit(module: &Module, text: &str) -> String {
     }
     parts.push(format!("int main(void) {{\n{start}  mend_main();\n  return fflush(stdout) != 0;\n}}"));
     parts.join("\n\n") + "\n"
+}
+
+/// A function around each C function. Only these use the header.
+fn foreign(externs: &[Extern]) -> String {
+    let mut seen = HashSet::new();
+    let headers = externs.iter().map(|e| &e.header).filter(|header| seen.insert(*header));
+    let mut out: Vec<_> = headers.map(|header| format!("#include \"{header}\"")).collect();
+    out.push(FOREIGN.into());
+    for Extern { name, params, result, .. } in externs {
+        let args: Vec<_> = (0..params.len()).map(|n| format!("a{n}")).collect();
+        let params: Vec<_> = params.iter().zip(&args).map(|(ty, arg)| declare(ty, arg)).collect();
+        let params = if params.is_empty() { "void".into() } else { params.join(", ") };
+        let (kind, before) = if *result == Type::Unit { ("void".into(), "(void)") } else { (c_type(result), "return ") };
+        out.push(format!("static inline {kind} anvil_c_{name}({params}) {{ {before}{name}({}); }}", args.join(", ")));
+    }
+    out.push("#pragma GCC diagnostic pop".into());
+    out.join("\n")
 }
 
 /// The names a function calls.
@@ -448,6 +477,10 @@ fn instruction(item: &Instruction, f: &Function, types: &Types, lines: &Lines, s
         Op::Call(name, args) => {
             let args: Vec<_> = args.iter().map(|arg| format!("r{arg}")).collect();
             format!("mend_{name}({})", args.join(", "))
+        }
+        Op::Foreign(name, args) => {
+            let args: Vec<_> = args.iter().map(|arg| format!("r{arg}")).collect();
+            format!("anvil_c_{name}({})", args.join(", "))
         }
         Op::Not(value) => format!("!r{value}"),
         Op::Print(value) => format!("anvil_print_{}(r{value})", types.of[value]),

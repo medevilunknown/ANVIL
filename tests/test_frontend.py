@@ -150,7 +150,7 @@ t.mend:2:12: error[E0001]: Mend has no semicolons, remove it
                 self.assertEqual(self.rejection(text).message, message)
         for text, message in {'struct A { b: B } struct B { a: A }': 'A contains itself', 'struct A {}': 'a structure needs at least one field',
                               'struct str { a: i64 }': 'str is a built-in type', 'struct A { a: i64, a: i64 }': 'duplicate field a',
-                              'struct A { a: i64 } fn A() {}': 'duplicate function A', 'let': 'expected fn or struct'}.items():
+                              'struct A { a: i64 } fn A() {}': 'duplicate function A', 'let': 'expected fn, struct or extern'}.items():
             with self.subTest(text):
                 self.assertEqual(self.rejection(text + ' fn main() {}').message, message)
 

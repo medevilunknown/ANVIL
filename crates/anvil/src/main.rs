@@ -12,7 +12,7 @@ use anvil::source::{self, Diagnostic};
 use anvil::{effects, emit_c, json, parser};
 
 const HELP: &str = "\
-usage: anvil ACTION FILE.mend [--json] [--cc CC]
+usage: anvil ACTION FILE.mend [--json] [--cc CC] [--with FILE.c] [--lib NAME]
 
 actions:
   check     validate without running anything
@@ -27,6 +27,8 @@ actions:
 options:
   --json    machine-readable diagnostics, and JSON for effects and emit-ir
   --cc CC   C11 compiler executable, defaults to the CC variable or cc
+  --with FILE.c  compile this C file into the program. Can be repeated
+  --lib NAME     link this library, such as m. Can be repeated
 ";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -46,6 +48,9 @@ struct Args {
     file: PathBuf,
     json: bool,
     cc: OsString,
+    /// C files to compile into the program.
+    sources: Vec<PathBuf>,
+    libs: Vec<OsString>,
 }
 
 enum Failure {
@@ -90,12 +95,17 @@ fn print(text: &str) -> Result<(), Failure> {
 /// None means that help was asked for.
 fn parse(mut words: impl Iterator<Item = OsString>) -> Result<Option<Args>, String> {
     let (mut json, mut cc, mut rest) = (false, None, Vec::new());
+    let (mut sources, mut libs) = (Vec::new(), Vec::new());
     while let Some(word) = words.next() {
         match word.to_str() {
             Some("-h" | "--help") => return Ok(None),
             Some("--json") => json = true,
             Some("--cc") => cc = Some(words.next().ok_or("--cc needs a compiler")?),
             Some(option) if option.starts_with("--cc=") => cc = Some(option["--cc=".len()..].into()),
+            Some("--with") => sources.push(words.next().ok_or("--with needs a C file")?.into()),
+            Some(option) if option.starts_with("--with=") => sources.push(option["--with=".len()..].into()),
+            Some("--lib") => libs.push(words.next().ok_or("--lib needs a library")?),
+            Some(option) if option.starts_with("--lib=") => libs.push(option["--lib=".len()..].into()),
             Some(option) if option.starts_with('-') => return Err(format!("unknown option {option}")),
             _ => rest.push(word),
         }
@@ -119,7 +129,24 @@ fn parse(mut words: impl Iterator<Item = OsString>) -> Result<Option<Args>, Stri
         _ => return Err(format!("unknown action {}", action.to_string_lossy())),
     };
     let cc = cc.or_else(|| std::env::var_os("CC")).unwrap_or_else(|| "cc".into());
-    Ok(Some(Args { action, file: file.into(), json, cc }))
+    Ok(Some(Args { action, file: file.into(), json, cc, sources, libs }))
+}
+
+fn check_options(args: &Args) -> Result<(), String> {
+    if let Some(path) = args.sources.iter().find(|path| path.extension().map_or(true, |extension| extension != "c")) {
+        return Err(format!("--with takes a .c file, found {}", path.display()));
+    }
+    let is_name = |lib: &str| {
+        lib.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+            && lib.chars().all(|c| c.is_ascii_alphanumeric() || "_.+-".contains(c))
+    };
+    if let Some(lib) = args.libs.iter().find(|lib| !lib.to_str().is_some_and(is_name)) {
+        return Err(format!("--lib takes a name such as m, found {}", lib.to_string_lossy()));
+    }
+    if !(args.sources.is_empty() && args.libs.is_empty() || matches!(args.action, Action::Run | Action::Build)) {
+        return Err("--with and --lib are only for run and build".into());
+    }
+    Ok(())
 }
 
 fn execute(args: &Args) -> Result<u8, Failure> {
@@ -127,6 +154,7 @@ fn execute(args: &Args) -> Result<u8, Failure> {
     if args.file.extension().map_or(true, |extension| extension != "mend") {
         return Err(Failure::Other(format!("{file}: expected a .mend file")));
     }
+    check_options(args).map_err(Failure::Other)?;
     let data = fs::read(&args.file).map_err(|error| Failure::Other(format!("{file}: {error}")))?;
     let reject = |text: &str, errors: &[Diagnostic]| {
         Failure::Rejected(if args.json {
@@ -162,13 +190,19 @@ fn native(args: &Args, module: &Module, text: &str) -> Result<u8, Failure> {
     let folder = Temporary::new().map_err(|error| failed("temporary folder", error))?;
     let program = folder.path.join("program");
     let cc = args.cc.to_string_lossy();
-    let status = compile(&args.cc, &emit_c::emit(module, text), &program).map_err(|error| match error.kind() {
+    let status = compile(args, &emit_c::emit(module, text), &program).map_err(|error| match error.kind() {
         io::ErrorKind::NotFound => Failure::Other(format!(
             "cannot find the C compiler {cc}. Install one (macOS: xcode-select --install, \
              Debian or Ubuntu: sudo apt install gcc) or choose one with --cc"
         )),
         _ => failed(&cc, error),
     })?;
+    if !status.success() && !module.externs.is_empty() {
+        return Err(Failure::Other(format!(
+            "{cc} did not accept the program. Compare its extern declarations with the headers, \
+             and check --with and --lib"
+        )));
+    }
     if !status.success() {
         return Err(Failure::Other(format!("{cc} failed: {status}")));
     }
@@ -183,10 +217,22 @@ fn native(args: &Args, module: &Module, text: &str) -> Result<u8, Failure> {
     print(&format!("{}\n", built.display())).map(|()| 0)
 }
 
-fn compile(cc: &OsString, code: &str, output: &Path) -> io::Result<ExitStatus> {
-    let mut child = Command::new(cc)
-        .args(["-std=c11", "-O2", "-x", "c", "-", "-o"])
-        .arg(output)
+fn compile(args: &Args, code: &str, output: &Path) -> io::Result<ExitStatus> {
+    // No path can look like an option.
+    let here = Path::new(".");
+    let mut command = Command::new(&args.cc);
+    command.args(["-std=c11", "-O2"]);
+    // Headers can be next to the program or to a C file that comes with it.
+    for path in [&args.file].into_iter().chain(&args.sources) {
+        command.arg("-iquote").arg(here.join(path.parent().unwrap_or(here)));
+    }
+    command.args(["-x", "c", "-"]).args(args.sources.iter().map(|path| here.join(path))).arg("-o").arg(output);
+    for lib in &args.libs {
+        let mut option = OsString::from("-l");
+        option.push(lib);
+        command.arg(option);
+    }
+    let mut child = command
         .stdin(Stdio::piped())
         .spawn()?;
     let sent = child.stdin.take().expect("stdin is piped").write_all(code.as_bytes());

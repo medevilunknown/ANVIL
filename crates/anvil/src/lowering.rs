@@ -2,13 +2,13 @@
 //! evaluated left to right. Blocks, slots and registers are numbered in the
 //! same order as in the bootstrap.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::ast::{self, Expr, ExprKind, Program, Stmt, StmtKind};
 use crate::checker::Facts;
 use crate::layout::Type;
 use crate::ir::{
-    BinaryOp, Block, BlockId, Constant, End, Function, Instruction, Module, Op, Register, Slot, SlotId, Struct, Terminator, UNNAMED,
+    BinaryOp, Block, BlockId, Constant, End, Extern, Function, Instruction, Module, Op, Register, Slot, SlotId, Struct, Terminator, UNNAMED,
 };
 use crate::source::Span;
 
@@ -19,17 +19,26 @@ pub fn lower(program: &Program, facts: &Facts) -> Module {
         program.structs.iter().map(|s| Struct { name: s.name.text.clone(), fields: slots(s) }).collect();
     let numbered = |s: &'_ Struct| s.fields.iter().enumerate().map(|(n, f)| (f.name.clone(), (n, f.ty.clone()))).collect();
     let fields = structs.iter().map(|s| (s.name.clone(), numbered(s))).collect();
-    let functions = program.functions.iter().map(|f| function(f, facts, &fields)).collect();
-    Module { structs, functions }
+    let externs = program.externs.iter().map(|e| Extern {
+        name: e.name.text.clone(),
+        header: e.header.clone(),
+        params: e.params.iter().map(|p| Type::parse(&p.ty)).collect(),
+        result: e.result.as_ref().map_or(Type::Unit, Type::parse),
+        span: e.span,
+    });
+    let foreign = program.externs.iter().map(|e| e.name.text.as_str()).collect();
+    let functions = program.functions.iter().map(|f| function(f, facts, &fields, &foreign)).collect();
+    Module { externs: externs.collect(), structs, functions }
 }
 
 /// The number and type of each field, by the names of the structure and the field.
 type Fields = HashMap<String, HashMap<String, (usize, Type)>>;
 
-fn function(source: &ast::Function, facts: &Facts, fields: &Fields) -> Function {
+fn function(source: &ast::Function, facts: &Facts, fields: &Fields, foreign: &HashSet<&str>) -> Function {
     let mut lowerer = Lowerer {
         facts,
         fields,
+        foreign,
         slots: Vec::new(),
         bindings: HashMap::new(),
         blocks: Vec::new(),
@@ -68,6 +77,8 @@ struct OpenBlock {
 struct Lowerer<'a> {
     facts: &'a Facts,
     fields: &'a Fields,
+    /// The names of the C functions.
+    foreign: &'a HashSet<&'a str>,
     slots: Vec<Slot>,
     /// Slots by the span that declares the binding.
     bindings: HashMap<Span, SlotId>,
@@ -347,7 +358,8 @@ impl Lowerer<'_> {
             ExprKind::Str(value) => Op::Const(Constant::Str(value.clone())),
             ExprKind::Name(_) => Op::Load(self.slot(node.span)),
             ExprKind::Call { name, args } => {
-                Op::Call(name.text.clone(), args.iter().map(|arg| self.operand(arg)).collect())
+                let args = args.iter().map(|arg| self.operand(arg)).collect();
+                self.called(&name.text, args)
             }
             ExprKind::Field { base, .. } if self.facts.types[&base.span].array().is_some() => {
                 if !matches!(base.kind, ExprKind::Name(_)) {
@@ -384,7 +396,11 @@ impl Lowerer<'_> {
             return;
         }
         let args = args.iter().map(|arg| self.operand(arg)).collect();
-        self.push(Op::Call(name.text.clone(), args), None, node.span);
+        self.push(self.called(&name.text, args), None, node.span);
+    }
+
+    fn called(&self, name: &str, args: Vec<Register>) -> Op {
+        if self.foreign.contains(name) { Op::Foreign(name.into(), args) } else { Op::Call(name.into(), args) }
     }
 
     fn short_circuit(&mut self, span: Span, op: &str, left: &Expr, right: &Expr) -> Register {
