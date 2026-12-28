@@ -11,6 +11,11 @@ fn both(mut a: [2 of i64], n: i64) -> [2 of i64] {
     return a
 }
 
+fn flipped(mut a: [2 of i64]) -> [2 of i64] {
+    a[0] = a[0] + 2
+    return [a[1], a[0]]
+}
+
 fn same(a: [2 of i64]) -> [2 of i64] {
     return a
 }
@@ -48,4 +53,9 @@ fn main() {
     rows[bump(mut rows[0]) - 12][1] = bump(mut rows[1])
     print(rows[0][1])
     print(rows[1][1])
+
+    // The new value is finished before it replaces the lent one.
+    let mut pair = [1, 2]
+    pair = flipped(mut pair)
+    print(pair[0] * 10 + pair[1])
 }
