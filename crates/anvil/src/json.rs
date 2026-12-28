@@ -1,6 +1,7 @@
-//! JSON output for the anvil-ast/0, anvil-types/0, anvil-ir/0, anvil-effects/0,
+//! JSON output for the anvil-ast/0, anvil-types/0, anvil-ir/0, anvil-effects/0, anvil-graph/0,
 //! anvil-c/0 and anvil-diagnostic/1 schemas.
 
+use std::collections::HashMap;
 use std::fmt::Write;
 
 use crate::ast::{Block, Expr, ExprKind, Function, Name, Param, Program, Stmt, StmtKind, Struct, TypeNode};
@@ -16,25 +17,78 @@ pub fn program(program: &Program) -> String {
     node("Program", program.span, &[("schema", quote("anvil-ast/0")), ("structs", structs), ("functions", functions)])
 }
 
-pub fn diagnostics(file: &str, text: &str, errors: &[Diagnostic]) -> String {
-    let lines = Lines::new(text);
-    let errors = list(errors, |error| {
-        let mut fields = vec![("severity", quote("error")), ("code", quote(error.code))];
-        fields.extend(place(&lines, error.span, &error.message));
-        fields.push(("notes", list(&error.notes, |(at, note)| object(&place(&lines, *at, note)))));
-        object(&fields)
-    });
+pub fn diagnostics(file: &str, text: &str, found: &[Diagnostic]) -> String {
+    let errors = errors(&Lines::new(text), found);
     object(&[("schema", quote("anvil-diagnostic/1")), ("file", quote(file)), ("errors", errors)])
 }
 
-fn place(lines: &Lines, at: Span, message: &str) -> [(&'static str, String); 4] {
+fn errors(lines: &Lines, errors: &[Diagnostic]) -> String {
+    let message = |at: Span, text: &str| [vec![("message", quote(text))], place(lines, at)].concat();
+    list(errors, |error| {
+        let mut fields = vec![("severity", quote("error")), ("code", quote(error.code))];
+        fields.extend(message(error.span, &error.message));
+        fields.push(("notes", list(&error.notes, |(at, note)| object(&message(*at, note)))));
+        object(&fields)
+    })
+}
+
+fn place(lines: &Lines, at: Span) -> Vec<(&'static str, String)> {
     let (line, column) = lines.position(at.start);
-    [
-        ("message", quote(message)),
-        ("line", line.to_string()),
-        ("column", column.to_string()),
-        ("span", span(at)),
-    ]
+    vec![("line", line.to_string()), ("column", column.to_string()), ("span", span(at))]
+}
+
+/// The functions of a program for tools that draw it: calls, effects and contracts, broken ones included.
+pub fn graph(file: &str, text: &str, program: &Program, module: &Module) -> String {
+    let (lines, summary) = (Lines::new(text), effects::summarize(module));
+    let numbered: Vec<_> = program.functions.iter().zip(&module.functions).enumerate().collect();
+    let functions = list(&numbered, |(n, (tree, function))| {
+        let found = summary.of(*n);
+        let denies = list(&tree.deny, |effect| {
+            let kept = found.iter().all(|(reached, _)| reached.name() != effect.text);
+            let fields = vec![("effect", quote(&effect.text)), ("kept", kept.to_string())];
+            object(&[fields, place(&lines, effect.span)].concat())
+        });
+        let effects = list(&found, |(effect, path)| {
+            let steps: Vec<_> = path.iter().enumerate().collect();
+            let path = list(&steps, |(at, step)| {
+                let fields = vec![
+                    ("function", quote(step.function)),
+                    ("reason", quote(&effects::reason(step, at + 1 == path.len()))),
+                    ("bytes", step.copied.map_or("null".into(), |copied| copied.bytes.to_string())),
+                ];
+                object(&[fields, place(&lines, step.item.span)].concat())
+            });
+            object(&[("effect", quote(effect.name())), ("path", path)])
+        });
+        let mut calls: Vec<(&str, Vec<Span>)> = Vec::new();
+        let mut known = HashMap::new();
+        for item in function.blocks.iter().flat_map(|block| &block.instructions) {
+            if let Op::Call(callee, _) = &item.op {
+                let at = *known.entry(callee.as_str()).or_insert(calls.len());
+                if at == calls.len() {
+                    calls.push((callee, Vec::new()));
+                }
+                calls[at].1.push(item.span);
+            }
+        }
+        let calls = list(&calls, |(callee, sites)| {
+            object(&[("callee", quote(callee)), ("sites", list(sites, |at| object(&place(&lines, *at))))])
+        });
+        let params = list(&function.slots[..function.params], |slot| {
+            object(&[("name", quote(&slot.name)), ("type", quote(&slot.ty.to_string()))])
+        });
+        let mut fields = vec![("name", quote(&function.name))];
+        fields.extend(place(&lines, tree.name.span));
+        fields.extend([("body", span(tree.span)), ("params", params), ("result", result_type(&function.result))]);
+        fields.extend([("denies", denies), ("effects", effects), ("calls", calls)]);
+        object(&fields)
+    });
+    object(&[
+        ("schema", quote("anvil-graph/0")),
+        ("file", quote(file)),
+        ("functions", functions),
+        ("errors", errors(&lines, &effects::broken(program, &summary))),
+    ])
 }
 
 /// Entries are sorted by position, so the order of checking is not part of the schema.

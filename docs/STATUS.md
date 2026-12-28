@@ -19,6 +19,7 @@ Updated 2026-12-28. The compiler is an experimental bootstrap. No version has be
 | Diagnostics with codes, source excerpts and JSON | Implemented. Reports every name and type error, but only the first syntax error |
 | Effects | `anvil effects` reports printing, checked arithmetic, recursion and copies through calls, with the path to the cause. Implemented in Python. Rust version tested for equivalence |
 | Contracts | `@deny(io, arithmetic, recursion, copy)` on a function, checked at compile time. Nothing is unknown or trusted yet, because there are no foreign functions |
+| Graph for other tools | `anvil graph` exports functions, calls, effects and contracts as JSON, broken contracts included. Implemented in Python. Rust version tested for equivalence |
 | Optimization passes | None. The C compiler optimizes |
 | Floats, modules, heap allocation, ownership, foreign calls | Not started |
 | Windows | Not tested |

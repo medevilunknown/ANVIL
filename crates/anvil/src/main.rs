@@ -19,6 +19,7 @@ actions:
   run       compile and run
   build     write a native executable to build/
   effects   show what each function can do, and through which calls
+  graph     print functions, calls, effects and contracts as JSON, even if a contract is broken
   emit-ast  print the syntax tree as JSON
   emit-ir   print the typed intermediate representation
   emit-c    print the generated C11
@@ -34,6 +35,7 @@ enum Action {
     Run,
     Build,
     Effects,
+    Graph,
     EmitAst,
     EmitIr,
     EmitC,
@@ -107,6 +109,7 @@ fn parse(mut words: impl Iterator<Item = OsString>) -> Result<Option<Args>, Stri
         Some("run") => Action::Run,
         Some("build") => Action::Build,
         Some("effects") => Action::Effects,
+        Some("graph") => Action::Graph,
         Some("emit-ast") => Action::EmitAst,
         Some("emit-ir") => Action::EmitIr,
         Some("emit-c") => Action::EmitC,
@@ -136,6 +139,10 @@ fn execute(args: &Args) -> Result<u8, Failure> {
     let program = parser::parse(text).map_err(|error| reject(text, &[*error]))?;
     if args.action == Action::EmitAst {
         return print(&(json::program(&program) + "\n")).map(|()| 0);
+    }
+    if args.action == Action::Graph {
+        let module = anvil::unchecked(&file, &program).map_err(|errors| reject(text, &errors))?;
+        return print(&(json::graph(&file, text, &program, &module) + "\n")).map(|()| 0);
     }
     let module = anvil::module(&file, &program).map_err(|errors| reject(text, &errors))?;
     match args.action {

@@ -28,6 +28,8 @@ pub enum Stage {
     Ir,
     /// What each function can do.
     Effects,
+    /// Functions, calls, effects and contracts, also when a contract is broken.
+    Graph,
     /// Portable C11.
     C,
 }
@@ -44,6 +46,7 @@ pub fn describe(file: &str, data: &[u8], stage: Stage) -> (bool, String) {
         Stage::Check => checker::check(&program).map(|facts| json::facts(&facts)),
         Stage::Ir => module(file, &program).map(|module| json::module(&module)),
         Stage::Effects => module(file, &program).map(|module| json::effects(&module)),
+        Stage::Graph => unchecked(file, &program).map(|module| json::graph(file, text, &program, &module)),
         Stage::C => module(file, &program).map(|module| json::c(&emit_c::emit(&module, text))),
     });
     match result {
@@ -58,10 +61,20 @@ pub fn describe(file: &str, data: &[u8], stage: Stage) -> (bool, String) {
 ///
 /// If lowering produces invalid IR, which is a bug in this crate.
 pub fn module(file: &str, program: &ast::Program) -> Result<ir::Module, Vec<source::Diagnostic>> {
+    let module = unchecked(file, program)?;
+    effects::enforce(program, &module)?;
+    Ok(module)
+}
+
+/// Check and lower a program whose contracts can be broken.
+///
+/// # Panics
+///
+/// If lowering produces invalid IR, which is a bug in this crate.
+pub fn unchecked(file: &str, program: &ast::Program) -> Result<ir::Module, Vec<source::Diagnostic>> {
     let module = lowering::lower(program, &checker::check(program)?);
     if let Err(bug) = ir::validate(&module) {
         panic!("invalid IR for {file}, please report this: {bug}");
     }
-    effects::enforce(program, &module)?;
     Ok(module)
 }
