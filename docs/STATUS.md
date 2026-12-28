@@ -28,4 +28,6 @@ Updated 2026-12-28. The compiler is an experimental bootstrap. No version has be
 
 Changes that can break programs written for the first bootstrap: `mut`, `if`, `else`, `while`, `return`, `true`, `false` and `struct` are now reserved, and only space, tab, CR and LF count as whitespace. In `a[i] = f()` the index is now checked before `f` is called.
 
-Known gaps in calling C: a header that declares a function without its parameters, as in `int f();`, turns off the comparison for them. An `i64` that is passed to a C `bool` parameter is accepted and becomes true or false. The stack check does not know how much space a C function needs. The interpreter stops at a call to C.
+Calls to C are compared with the header when the program is built. Accepted: the same type, and a conversion that keeps every value, such as `bool` to a C `int` or a C `int` to `i64`. Refused: a wrong number of arguments, a type that is too small or has no sign, addresses, fractions, an `i64` for a C `bool`, any other type as a `bool` result, and a header that leaves the parameters open, as in `int f();`.
+
+Known gaps in calling C: the header is trusted, so a library that was built from a different one is not noticed. More arguments than the header names are accepted for a function with `...`, without a check of their types. The stack check does not know how much space a C function needs. The interpreter stops at a call to C.

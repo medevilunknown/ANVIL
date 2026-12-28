@@ -42,6 +42,7 @@ int64_t add(int64_t a, int64_t b);
 bool is_even(int64_t n);
 bool flip(bool b);
 int8_t small(void);
+int64_t is_true(bool b);
 void note(void);
 int hidden(int64_t n);
 int narrow(int n);
@@ -50,6 +51,12 @@ unsigned long size(void);
 int64_t *address(void);
 int64_t at(const int64_t *place);
 void nothing(void);
+int unknown();
+int64_t mixed(int64_t a, bool b, int64_t c, bool d);
+long as_long(long n);
+long long as_long_long(long long n);
+int64_t widened(int64_t n, bool b);
+#define widened(n) (n)
 '''
 CODE = '''#include "stats.h"
 #include <stdio.h>
@@ -119,7 +126,14 @@ class Foreign(unittest.TestCase):
                  'too many arguments': 'small(a: i64) -> i64', 'a number for an address': 'at(a: i64) -> i64',
                  'an address for a number': 'address() -> i64', 'no sign': 'size() -> i64',
                  'a floating-point number': 'real(a: i64)', 'a fraction as result': 'real() -> i64',
-                 'no result': 'nothing() -> i64', 'not in the header': 'absent()'}
+                 'no result': 'nothing() -> i64', 'not in the header': 'absent()',
+                 # 42 would arrive as true.
+                 'a number for a bool': 'is_true(a: i64) -> i64',
+                 'the last of several': 'mixed(a: i64, b: bool, c: i64, d: i64) -> i64',
+                 # 256 would come back as true.
+                 'a number as bool': 'hidden(n: i64) -> bool',
+                 # A header can leave the parameters open, and then the C compiler accepts any.
+                 'parameters left open': 'unknown(a: i64) -> i64', 'no parameters, left open': 'unknown() -> i64'}
         jobs = [(d, what, text) for what, text in wrong.items() for d in self.drivers]
         for driver, what, text in jobs:
             with self.subTest(what, driver=driver):
@@ -129,6 +143,33 @@ class Foreign(unittest.TestCase):
                 self.assertEqual((done.returncode, done.stdout), (1, b''))
                 self.assertIn(b' did not accept the program. Compare its extern declarations', done.stderr)
                 self.assertNotIn(b'Traceback', done.stderr)
+
+    def test_the_message_names_the_line_in_mend(self):
+        for text, message in (('is_true(a: i64) -> i64', b'i64_given_to_a_C_bool'),
+                              ('unknown() -> i64', b'unknown is declared without its parameters'),
+                              ('hidden(n: i64) -> bool', b'hidden does not give a C bool')):
+            name = self.write(f'// One line above.\nextern "stats.h" fn {text}\nfn main() {{ }}\n')
+            for driver in self.drivers:
+                with self.subTest(text, driver=driver):
+                    done = self.anvil(driver, 'run', name, '--with', 'lib/stats.c')
+                    line = next(line for line in done.stderr.splitlines() if message in line)
+                    self.assertTrue(line.startswith(b'Mend source:2:'), done.stderr)
+
+    def test_safe_conversions_are_accepted(self):
+        # A bool fits in any number, and i64 is as large as long and long long. A macro does not hide a function.
+        (self.tmp / 'lib/more.c').write_text(
+            '#include "stats.h"\n#undef widened\nint64_t is_true(bool b) { return b; }\nlong as_long(long n) { return n; }\n'
+            'long long as_long_long(long long n) { return n; }\nint64_t widened(int64_t n, bool b) { return n + b; }\n')
+        name = self.write('extern "stats.h" fn is_true(b: bool) -> i64\nextern "stats.h" fn is_even(n: i64) -> i64\n'
+                          'extern "stats.h" fn as_long(n: i64) -> i64\nextern "stats.h" fn as_long_long(n: i64) -> i64\n'
+                          'extern "stats.h" fn widened(n: bool, b: bool) -> i64\n'
+                          'fn main() { print(is_true(true) + is_even(4)) print(as_long(-9223372036854775808))\n'
+                          'print(as_long_long(9223372036854775807)) print(widened(true, true)) }\n')
+        for driver in self.drivers:
+            with self.subTest(driver):
+                done = self.anvil(driver, 'run', name, '--with', 'lib/stats.c', '--with', 'lib/more.c')
+                self.assertEqual((done.returncode, done.stdout, done.stderr),
+                                 (0, b'2\n-9223372036854775808\n9223372036854775807\n2\n', b''))
 
     def test_options_are_checked(self):
         name = self.write('fn main() { }')
