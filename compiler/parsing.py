@@ -1,6 +1,7 @@
 """Recursive descent parser. The grammar is in the Mend language specification."""
 from __future__ import annotations
 
+import re
 import sys
 
 from . import syntax as ast
@@ -18,6 +19,8 @@ LEVELS = (('||',), ('&&',), ('==', '!=', '<', '<=', '>', '>='), ('+', '-'), ('*'
 COMPARISON = 2
 # Two arrays of this size already exceed the usual stack.
 MAX_LENGTH = 2 ** 24
+# A path that cannot leave the folders of headers, and cannot end the line of C that it is put in.
+_HEADER = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_+.-]*(/[A-Za-z0-9_][A-Za-z0-9_+.-]*)*')
 
 
 def parse(source):
@@ -70,15 +73,35 @@ class Parser:
         self.fail(f'nesting exceeds {MAX_DEPTH} levels', span, 'E0101')
 
     def program(self):
-        structs, functions = [], []
+        externs, structs, functions = [], [], []
         while self.token.kind != 'end':
             if self.token.kind == 'struct':
                 structs.append(self.struct())
             elif self.token.kind in ('fn', '@'):
                 functions.append(self.function())
+            elif self.token.kind == 'name' and self.token.value == 'extern':
+                externs.append(self.extern())
             else:
-                self.fail('expected fn or struct')
-        return ast.Program(Span(0, self.token.span.end), structs, functions, self.source)
+                self.fail('expected fn, struct or extern')
+        return ast.Program(Span(0, self.token.span.end), externs, structs, functions, self.source)
+
+    def extern(self):
+        start = self.advance()
+        if self.token.kind != 'string':
+            self.fail('expected the name of a C header in quotes')
+        header = self.advance()
+        if not _HEADER.fullmatch(header.value):
+            self.fail('a header is a relative path such as stdlib.h', header.span)
+        self.expect('fn')
+        name, params, end, result = self.signature()
+        return ast.Extern(_span(start, result or end), header.value, name.value, name.span, params, result)
+
+    def signature(self):
+        name = self.expect('name')
+        self.expect('(')
+        params = self.declarations(')')
+        end = self.expect(')')
+        return name, params, end, self.type() if self.accept('->') else None
 
     def struct(self):
         start = self.expect('struct')
@@ -106,11 +129,7 @@ class Parser:
         start = self.token
         deny = self.contract() if self.accept('@') else []
         self.expect('fn')
-        name = self.expect('name')
-        self.expect('(')
-        params = self.declarations(')')
-        self.expect(')')
-        result = self.type() if self.accept('->') else None
+        name, params, _, result = self.signature()
         body = self.block()
         return ast.Function(_span(start, body), deny, name.value, name.span, params, result, body)
 

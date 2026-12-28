@@ -1,0 +1,2 @@
+extern "a.h\"\n#include \"b.h" fn f()
+fn main() { }

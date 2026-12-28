@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
-use crate::ir::{BinaryOp, Constant, End, Function, Instruction, Module, Op, Register, Slot};
+use crate::ir::{BinaryOp, Constant, End, Extern, Function, Instruction, Module, Op, Register, Slot};
 use crate::layout::{measure, measure_struct, Array, Sizes, Type};
 use crate::source::Lines;
 
@@ -25,6 +25,27 @@ const STRING: &str = "typedef struct { const char *data; size_t size; } anvil_st
 /// Functions with at least this many bytes of arrays are checked at every call. The rest fits the space kept free.
 const LARGE: u64 = 1024;
 
+/// The compiler has to compare every declaration with the header, and refuse a conversion that can lose something.
+const FOREIGN: &str = r#"#if !defined(__GNUC__)
+#error "calling C needs gcc or clang, which check the declarations"
+#endif
+#pragma GCC diagnostic push
+#pragma GCC diagnostic error "-Wconversion"
+#pragma GCC diagnostic error "-Wsign-conversion"
+#pragma GCC diagnostic error "-Wint-conversion"
+#pragma GCC diagnostic error "-Wimplicit-function-declaration"
+// A declaration without parameters, as in int f(), fits every list of them. No real one fits this list.
+struct anvil_none;
+#define ANVIL_OPEN(f, ...) __builtin_types_compatible_p(__typeof__(f), __typeof__((f)(__VA_ARGS__))(struct anvil_none *))"#;
+/// C turns any number into a bool without a message, but not an address that cannot be null. These functions are
+/// never called.
+const BOOLS: &str = r#"#ifdef __clang__
+#pragma GCC diagnostic ignored "-Weverything"
+#pragma GCC diagnostic error "-Wpointer-bool-conversion"
+#else
+#pragma GCC diagnostic ignored "-Wint-conversion"
+#pragma GCC diagnostic error "-Waddress"
+#endif"#;
 const TRAP: &str = r#"static _Noreturn void anvil_trap(const char *reason, int line, int column) {
   fflush(stdout);
   fprintf(stderr, "trap: %s at %d:%d\n", reason, line, column);
@@ -220,6 +241,9 @@ pub fn emit(module: &Module, text: &str) -> String {
         parts.push(LIMITS.into());
     }
     parts.push(STRING.into());
+    if !module.externs.is_empty() {
+        parts.push(foreign(&module.externs, &lines));
+    }
     let definitions = definitions(module, &frames.structs);
     if !definitions.is_empty() {
         parts.push(definitions.join("\n"));
@@ -244,6 +268,51 @@ pub fn emit(module: &Module, text: &str) -> String {
     }
     parts.push(format!("int main(void) {{\n{start}  mend_main();\n  return fflush(stdout) != 0;\n}}"));
     parts.join("\n\n") + "\n"
+}
+
+/// A function around each C function. Only these use the header.
+fn foreign(externs: &[Extern], lines: &Lines) -> String {
+    let mut seen = HashSet::new();
+    let headers = externs.iter().map(|e| &e.header).filter(|header| seen.insert(*header));
+    let mut out: Vec<_> = headers.map(|header| format!("#include \"{header}\"")).collect();
+    out.push(FOREIGN.into());
+    let mut probes = Vec::new();
+    for Extern { name, params, result, span, .. } in externs {
+        // Errors of the C compiler name the line of the declaration.
+        let line = format!("#line {} \"Mend source\"", lines.position(span.start).0);
+        if params.contains(&Type::I64) {
+            let args = params.iter().map(|ty| if *ty == Type::I64 { "&i64_given_to_a_C_bool" } else { "true" });
+            let args = args.collect::<Vec<_>>().join(", ");
+            probes.push(line.clone());
+            probes.push(format!(
+                "static inline void anvil_i64_{name}(void) {{ int64_t i64_given_to_a_C_bool = 0; (void)({name})({args}); }}"
+            ));
+        }
+        let args: Vec<_> = (0..params.len()).map(|n| format!("a{n}")).collect();
+        let params: Vec<_> = params.iter().zip(&args).map(|(ty, arg)| declare(ty, arg)).collect();
+        let params = if params.is_empty() { "void".into() } else { params.join(", ") };
+        let (kind, before) = if *result == Type::Unit { ("void".into(), "(void)") } else { (c_type(result), "return ") };
+        let args = args.join(", ");
+        let mut checks = format!(
+            "_Static_assert(!ANVIL_OPEN({name}, {args}), \"{name} is declared without its parameters. \
+             If it has none, the header has to say {name}(void)\"); "
+        );
+        if *result == Type::Bool {
+            checks += &format!(
+                "_Static_assert(__builtin_types_compatible_p(__typeof__(({name})({args})), _Bool), \
+                 \"{name} does not give a C bool. Declare an i64 and compare it\"); "
+            );
+        }
+        out.push(line);
+        out.push(format!("static inline {kind} anvil_c_{name}({params}) {{ {checks}{before}({name})({args}); }}"));
+    }
+    if !probes.is_empty() {
+        out.push(BOOLS.into());
+        out.append(&mut probes);
+    }
+    out.push("#line 1 \"generated C\"".into());
+    out.push("#pragma GCC diagnostic pop".into());
+    out.join("\n")
 }
 
 /// The names a function calls.
@@ -448,6 +517,10 @@ fn instruction(item: &Instruction, f: &Function, types: &Types, lines: &Lines, s
         Op::Call(name, args) => {
             let args: Vec<_> = args.iter().map(|arg| format!("r{arg}")).collect();
             format!("mend_{name}({})", args.join(", "))
+        }
+        Op::Foreign(name, args) => {
+            let args: Vec<_> = args.iter().map(|arg| format!("r{arg}")).collect();
+            format!("anvil_c_{name}({})", args.join(", "))
         }
         Op::Not(value) => format!("!r{value}"),
         Op::Print(value) => format!("anvil_print_{}(r{value})", types.of[value]),

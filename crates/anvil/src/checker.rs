@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-use crate::ast::{Block, Expr, ExprKind, Function, Init, Name, Program, Stmt, StmtKind, Struct, TypeNode};
+use crate::ast::{Block, Expr, ExprKind, Extern, Function, Init, Name, Param, Program, Stmt, StmtKind, Struct, TypeNode};
 use crate::effects::Effect;
 use crate::layout::{measure, measure_struct, Array, Measure, Sizes, Type, LIMIT};
 use crate::parser::MAX_DEPTH;
@@ -31,6 +31,9 @@ pub fn check(program: &Program) -> Result<Facts, Vec<Diagnostic>> {
     let mut report = Report::default();
     let mut items: Vec<_> = program.structs.iter().enumerate().map(|(at, item)| (&item.name, Item::Struct(at))).collect();
     items.extend(program.functions.iter().enumerate().map(|(at, item)| (&item.name, Item::Function(at))));
+    // C functions are numbered after the others.
+    let count = program.functions.len();
+    items.extend(program.externs.iter().enumerate().map(|(at, item)| (&item.name, Item::Function(count + at))));
     items.sort_by_key(|(name, _)| name.span.start);
     let mut first: HashMap<&str, Span> = HashMap::new();
     for (Name { text, span }, item) in items {
@@ -59,21 +62,21 @@ pub fn check(program: &Program) -> Result<Facts, Vec<Diagnostic>> {
     }
     let structs = report.structures(&program.structs);
     // Signatures first, so calls may refer to functions defined later.
-    let functions: Vec<Signature> = program
-        .functions
-        .iter()
-        .map(|function| Signature {
-            name: &function.name,
-            params: function.params.iter().map(|p| (report.annotation(&p.ty), p.mutable)).collect(),
-            result: function.result.as_ref().map_or(Some(Type::Unit), |ty| report.annotation(ty)),
+    let written = program.functions.iter().map(|f| (&f.name, &f.params, &f.result));
+    let functions: Vec<Signature> = written
+        .chain(program.externs.iter().map(|e| (&e.name, &e.params, &e.result)))
+        .map(|(name, params, result)| Signature {
+            name,
+            params: params.iter().map(|p| (report.annotation(&p.ty), p.mutable)).collect(),
+            result: result.as_ref().map_or(Some(Type::Unit), |ty| report.annotation(ty)),
         })
         .collect();
+    for (function, signature) in program.externs.iter().zip(&functions[count..]) {
+        report.foreign(function, signature);
+    }
     for (function, signature) in program.functions.iter().zip(&functions) {
-        for (param, (ty, mutable)) in function.params.iter().zip(&signature.params) {
-            if let (true, Some(ty)) = (mutable, ty.as_ref().filter(|ty| !ty.is_composite())) {
-                let message = format!("mut lends an array or a structure, found {ty}. Return the new value instead");
-                report.fail("E0307", param.name_span(), message);
-            }
+        for (param, (ty, _)) in function.params.iter().zip(&signature.params) {
+            report.lendable(param, ty);
         }
         for (at, Name { text, span }) in function.deny.iter().enumerate() {
             if Effect::parse(text).is_none() {
@@ -147,6 +150,34 @@ impl<'a> Report<'a> {
 
     fn fail(&mut self, code: &'static str, span: Span, message: impl Into<String>) {
         self.add(Diagnostic::new(code, span, message));
+    }
+
+    fn lendable(&mut self, param: &Param, ty: &Known) {
+        if let (true, Some(ty)) = (param.mutable, ty.as_ref().filter(|ty| !ty.is_composite())) {
+            let message = format!("mut lends an array or a structure, found {ty}. Return the new value instead");
+            self.fail("E0307", param.name_span(), message);
+        }
+    }
+
+    /// Check the declaration of a C function. The C compiler compares it with the header.
+    fn foreign(&mut self, function: &Extern, signature: &Signature) {
+        let other = |ty: &Known| ty.clone().filter(|ty| !matches!(ty, Type::I64 | Type::Bool));
+        let mut names: HashMap<&str, Span> = HashMap::new();
+        for (param, (ty, _)) in function.params.iter().zip(&signature.params) {
+            if let Some(ty) = other(ty) {
+                let message = format!("only i64 and bool can be passed to C so far, found {ty}");
+                self.fail("E0309", param.ty.span(), message);
+            }
+            self.lendable(param, ty);
+            if let Some(earlier) = names.get(param.name.as_str()) {
+                let message = format!("duplicate binding {}", param.name);
+                self.add(Diagnostic::new("E0201", param.name_span(), message).note(*earlier, "first bound here"));
+            }
+            names.entry(&param.name).or_insert(param.name_span());
+        }
+        if let (Some(node), Some(ty)) = (&function.result, other(&signature.result)) {
+            self.fail("E0309", node.span(), format!("only i64 and bool can come from C so far, found {ty}"));
+        }
     }
 
     /// Resolve the types of all fields and measure each structure after those inside it.

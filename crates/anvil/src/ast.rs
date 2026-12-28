@@ -145,9 +145,20 @@ pub struct Function {
     pub body: Block,
 }
 
+/// A C function, declared by the header with that name.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Extern {
+    pub span: Span,
+    pub header: String,
+    pub name: Name,
+    pub params: Vec<Param>,
+    pub result: Option<TypeNode>,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Program {
     pub span: Span,
+    pub externs: Vec<Extern>,
     pub structs: Vec<Struct>,
     pub functions: Vec<Function>,
 }

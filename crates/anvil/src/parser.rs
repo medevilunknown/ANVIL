@@ -1,6 +1,6 @@
 //! Recursive descent parser, mirroring compiler/parsing.py.
 
-use crate::ast::{Block, Expr, ExprKind, Function, Init, Name, Param, Program, Stmt, StmtKind, Struct, TypeNode};
+use crate::ast::{Block, Expr, ExprKind, Extern, Function, Init, Name, Param, Program, Stmt, StmtKind, Struct, TypeNode};
 use crate::lexer::{tokenize, Kind, Token};
 use crate::source::{Diagnostic, Span};
 
@@ -24,6 +24,14 @@ type Parsed<T> = Result<T, Box<Diagnostic>>;
 
 pub fn parse(text: &str) -> Parsed<Program> {
     Parser { tokens: tokenize(text)?, at: 0, nesting: 0 }.program()
+}
+
+/// Whether this is a path that cannot leave the folders of headers, and cannot end the line of C that it is put in.
+fn is_header(path: &str) -> bool {
+    path.split('/').all(|part| {
+        part.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+            && part.chars().all(|c| c.is_ascii_alphanumeric() || "_+.-".contains(c))
+    })
 }
 
 struct Parser {
@@ -95,17 +103,46 @@ impl Parser {
     }
 
     fn program(&mut self) -> Parsed<Program> {
-        let (mut structs, mut functions) = (Vec::new(), Vec::new());
+        let (mut externs, mut structs, mut functions) = (Vec::new(), Vec::new(), Vec::new());
         while !self.at_end() {
             if self.at("struct") {
                 structs.push(self.structure()?);
             } else if self.at("fn") || self.at("@") {
                 functions.push(self.function()?);
+            } else if matches!(&self.tokens[self.at].kind, Kind::Name(name) if name == "extern") {
+                externs.push(self.foreign()?);
             } else {
-                return self.fail("expected fn or struct");
+                return self.fail("expected fn, struct or extern");
             }
         }
-        Ok(Program { span: Span::new(0, self.span().end), structs, functions })
+        Ok(Program { span: Span::new(0, self.span().end), externs, structs, functions })
+    }
+
+    fn foreign(&mut self) -> Parsed<Extern> {
+        let start = self.span();
+        self.at += 1;
+        let Token { kind: Kind::Str(header), span } = &self.tokens[self.at] else {
+            return self.fail("expected the name of a C header in quotes");
+        };
+        let header = header.clone();
+        if !is_header(&header) {
+            return Err(Diagnostic::new("E0100", *span, "a header is a relative path such as stdlib.h"));
+        }
+        self.at += 1;
+        self.expect("fn")?;
+        let (name, params, end, result) = self.signature()?;
+        let end = result.as_ref().map_or(end, TypeNode::span);
+        Ok(Extern { span: start.to(end), header, name, params, result })
+    }
+
+    /// The name, the parameters, where they end, and the result.
+    fn signature(&mut self) -> Parsed<(Name, Vec<Param>, Span, Option<TypeNode>)> {
+        let name = self.name()?;
+        self.expect("(")?;
+        let params = self.declarations(")")?;
+        let end = self.expect(")")?;
+        let result = if self.accept("->") { Some(self.ty()?) } else { None };
+        Ok((name, params, end, result))
     }
 
     fn structure(&mut self) -> Parsed<Struct> {
@@ -140,11 +177,7 @@ impl Parser {
         let start = self.span();
         let deny = if self.accept("@") { self.contract()? } else { Vec::new() };
         self.expect("fn")?;
-        let name = self.name()?;
-        self.expect("(")?;
-        let params = self.declarations(")")?;
-        self.expect(")")?;
-        let result = if self.accept("->") { Some(self.ty()?) } else { None };
+        let (name, params, _, result) = self.signature()?;
         let body = self.block()?;
         Ok(Function { span: start.to(body.span), deny, name, params, result, body })
     }

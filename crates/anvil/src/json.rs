@@ -4,9 +4,9 @@
 use std::collections::HashMap;
 use std::fmt::Write;
 
-use crate::ast::{Block, Expr, ExprKind, Function, Name, Param, Program, Stmt, StmtKind, Struct, TypeNode};
+use crate::ast::{Block, Expr, ExprKind, Extern, Function, Name, Param, Program, Stmt, StmtKind, Struct, TypeNode};
 use crate::checker::Facts;
-use crate::effects;
+use crate::effects::{self, Effect};
 use crate::ir::{self, Constant, Module, Op, Slot, Terminator};
 use crate::layout::Type;
 use crate::source::{Diagnostic, Lines, Span};
@@ -14,7 +14,10 @@ use crate::source::{Diagnostic, Lines, Span};
 pub fn program(program: &Program) -> String {
     let functions = list(&program.functions, function);
     let structs = list(&program.structs, structure);
-    node("Program", program.span, &[("schema", quote("anvil-ast/0")), ("structs", structs), ("functions", functions)])
+    let externs = list(&program.externs, foreign);
+    let schema = quote("anvil-ast/0");
+    let fields = [("schema", schema), ("externs", externs), ("structs", structs), ("functions", functions)];
+    node("Program", program.span, &fields)
 }
 
 pub fn diagnostics(file: &str, text: &str, found: &[Diagnostic]) -> String {
@@ -44,7 +47,7 @@ pub fn graph(file: &str, text: &str, program: &Program, module: &Module) -> Stri
     let functions = list(&numbered, |(n, (tree, function))| {
         let found = summary.of(*n);
         let denies = list(&tree.deny, |effect| {
-            let kept = found.iter().all(|(reached, _)| reached.name() != effect.text);
+            let kept = found.iter().all(|(reached, _)| reached.name() != effect.text && *reached != Effect::Unknown);
             let fields = vec![("effect", quote(&effect.text)), ("kept", kept.to_string())];
             object(&[fields, place(&lines, effect.span)].concat())
         });
@@ -119,7 +122,16 @@ pub fn module(module: &Module) -> String {
             ("blocks", list(&f.blocks, ir_block)),
         ])
     });
-    object(&[("schema", quote("anvil-ir/0")), ("structs", structs), ("functions", functions)])
+    let externs = list(&module.externs, |e| {
+        object(&[
+            ("name", quote(&e.name)),
+            ("header", quote(&e.header)),
+            ("params", list(&e.params, |ty| quote(&ty.to_string()))),
+            ("result", result_type(&e.result)),
+            ("span", span(e.span)),
+        ])
+    });
+    object(&[("schema", quote("anvil-ir/0")), ("externs", externs), ("structs", structs), ("functions", functions)])
 }
 
 pub fn effects(module: &Module) -> String {
@@ -128,7 +140,7 @@ pub fn effects(module: &Module) -> String {
     let functions = list(&numbered, |(n, function)| {
         let effects = list(&summary.of(*n), |(effect, path)| {
             let path = list(path, |step| {
-                let callee = if let Op::Call(name, _) = &step.item.op { quote(name) } else { "null".into() };
+                let callee = if let Op::Call(name, _) | Op::Foreign(name, _) = &step.item.op { quote(name) } else { "null".into() };
                 object(&[
                     ("function", quote(step.function)),
                     ("op", quote(step.item.op.name())),
@@ -160,7 +172,7 @@ fn ir_block(block: &ir::Block) -> String {
             Op::Const(Constant::Str(value)) => quote(value),
             Op::Load(slot) | Op::Store(slot, _) | Op::Address(slot) => slot.to_string(),
             Op::Part(_, number) => number.to_string(),
-            Op::Call(name, _) => quote(name),
+            Op::Call(name, _) | Op::Foreign(name, _) => quote(name),
             _ => "null".into(),
         };
         object(&[
@@ -241,6 +253,12 @@ fn param(p: &Param) -> String {
 fn structure(s: &Struct) -> String {
     let [name, name_span] = named(&s.name);
     node("Struct", s.span, &[name, name_span, ("fields", list(&s.fields, param))])
+}
+
+fn foreign(e: &Extern) -> String {
+    let [name, name_span] = named(&e.name);
+    let result = optional(e.result.as_ref(), ty);
+    node("Extern", e.span, &[("header", quote(&e.header)), name, name_span, ("params", list(&e.params, param)), ("result", result)])
 }
 
 fn function(f: &Function) -> String {

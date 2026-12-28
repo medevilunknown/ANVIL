@@ -1,0 +1,15 @@
+extern "a.h" fn tick() -> i64
+
+@deny(io, copy)
+fn main() {
+    print(1)
+    middle()
+}
+
+@deny(recursion)
+fn middle() {
+    if 1 < 0 { print(tick()) }
+}
+
+@deny(arithmetic)
+fn pure() { }

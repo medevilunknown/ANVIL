@@ -1,0 +1,238 @@
+"""Programs that call C, through both drivers. The interpreter cannot run them."""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from compiler import anvil as bootstrap, checker, effects, emit_c, interpreter, ir, lowering, parsing, syntax
+from compiler.source import Source
+from tests.test_differential import CRATE, build_rust
+
+ROOT = Path(__file__).resolve().parent.parent
+RUST = str(CRATE / 'target/release/anvil')
+
+PROGRAM = '''extern "stats.h" fn add(a: i64, b: i64) -> i64
+extern "stats.h" fn is_even(n: i64) -> bool
+extern "stats.h" fn flip(b: bool) -> bool
+extern "stats.h" fn small() -> i64
+extern "stats.h" fn note()
+extern "stats.h" fn hidden(n: i64)
+extern "stdlib.h" fn labs(n: i64) -> i64
+
+fn main() {
+    print("first")
+    note()
+    print(add(labs(-40), add(1, 1)))
+    print(is_even(4) && !flip(true))
+    print(small())
+    hidden(-9223372036854775808)
+    let mut i = 0
+    while i < 3 { i = add(i, 1) }
+    print(i)
+    add(1, 2)
+}
+'''
+HEADER = '''#include <stdbool.h>
+#include <stdint.h>
+int64_t add(int64_t a, int64_t b);
+bool is_even(int64_t n);
+bool flip(bool b);
+int8_t small(void);
+int64_t is_true(bool b);
+void note(void);
+int hidden(int64_t n);
+int narrow(int n);
+double real(double x);
+unsigned long size(void);
+int64_t *address(void);
+int64_t at(const int64_t *place);
+void nothing(void);
+int unknown();
+int64_t mixed(int64_t a, bool b, int64_t c, bool d);
+long as_long(long n);
+long long as_long_long(long long n);
+int64_t widened(int64_t n, bool b);
+#define widened(n) (n)
+'''
+CODE = '''#include "stats.h"
+#include <stdio.h>
+int64_t add(int64_t a, int64_t b) { return a + b; }
+bool is_even(int64_t n) { return n % 2 == 0; }
+bool flip(bool b) { return !b; }
+int8_t small(void) { return -7; }
+void note(void) { puts("from C"); }
+int hidden(int64_t n) { printf("%d\\n", n == INT64_MIN); return 1; }
+'''
+OUTPUT = b'first\nfrom C\n42\ntrue\n-7\n1\n3\n'
+
+
+def module(text):
+    return lowering.lower(checker.check(parsing.parse(Source('t.mend', text.encode()))))
+
+
+@unittest.skipUnless(shutil.which('cc'), 'no C compiler')
+class Foreign(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.drivers = {'python': [sys.executable, str(ROOT / 'compiler/anvil.py')]}
+        if shutil.which('cargo'):
+            build_rust()
+            cls.drivers['rust'] = [RUST]
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name).resolve()
+        # The header is next to the C file. Neither is next to the program.
+        (self.tmp / 'lib').mkdir()
+        (self.tmp / 'lib/stats.h').write_text(HEADER)
+        (self.tmp / 'lib/stats.c').write_text(CODE)
+
+    def anvil(self, driver, *args, **env):
+        return subprocess.run([*self.drivers[driver], *map(str, args)], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              cwd=str(self.tmp), env={**os.environ, **env})
+
+    def write(self, text, name='test.mend'):
+        (self.tmp / name).write_text(text)
+        return name
+
+    def test_calls_give_the_right_values(self):
+        name = self.write(PROGRAM)
+        for driver in self.drivers:
+            with self.subTest(driver):
+                done = self.anvil(driver, 'run', name, '--with', 'lib/stats.c')
+                self.assertEqual((done.returncode, done.stdout, done.stderr), (0, OUTPUT, b''))
+                done = self.anvil(driver, 'build', name, '--with=lib/stats.c')
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual(subprocess.check_output([str(self.tmp / 'build/test')]), OUTPUT)
+
+    def test_a_header_next_to_the_program_and_a_library(self):
+        # On Linux, cos is in a library of its own.
+        (self.tmp / 'near').mkdir()
+        self.write('#include <math.h>\n#include <stdint.h>\n'
+                   'static inline int64_t cosine(int64_t n) { volatile double x = (double)n; return (int64_t)cos(x); }\n', 'near/round.h')
+        name = self.write('extern "round.h" fn cosine(n: i64) -> i64\nfn main() { print(cosine(0)) }\n', 'near/a.mend')
+        for driver in self.drivers:
+            with self.subTest(driver):
+                done = self.anvil(driver, 'run', name, '--lib', 'm')
+                self.assertEqual((done.returncode, done.stdout, done.stderr), (0, b'1\n', b''))
+
+    def test_wrong_declarations_are_refused(self):
+        wrong = {'a narrower number': 'narrow(n: i64) -> i64', 'too few arguments': 'add(a: i64) -> i64',
+                 'too many arguments': 'small(a: i64) -> i64', 'a number for an address': 'at(a: i64) -> i64',
+                 'an address for a number': 'address() -> i64', 'no sign': 'size() -> i64',
+                 'a floating-point number': 'real(a: i64)', 'a fraction as result': 'real() -> i64',
+                 'no result': 'nothing() -> i64', 'not in the header': 'absent()',
+                 # 42 would arrive as true.
+                 'a number for a bool': 'is_true(a: i64) -> i64',
+                 'the last of several': 'mixed(a: i64, b: bool, c: i64, d: i64) -> i64',
+                 # 256 would come back as true.
+                 'a number as bool': 'hidden(n: i64) -> bool',
+                 # A header can leave the parameters open, and then the C compiler accepts any.
+                 'parameters left open': 'unknown(a: i64) -> i64', 'no parameters, left open': 'unknown() -> i64'}
+        jobs = [(d, what, text) for what, text in wrong.items() for d in self.drivers]
+        for driver, what, text in jobs:
+            with self.subTest(what, driver=driver):
+                # It is refused even if it is never called.
+                name = self.write(f'extern "stats.h" fn {text}\nfn main() {{ }}\n')
+                done = self.anvil(driver, 'run', name, '--with', 'lib/stats.c')
+                self.assertEqual((done.returncode, done.stdout), (1, b''))
+                self.assertIn(b' did not accept the program. Compare its extern declarations', done.stderr)
+                self.assertNotIn(b'Traceback', done.stderr)
+
+    def test_the_message_names_the_line_in_mend(self):
+        for text, message in (('is_true(a: i64) -> i64', b'i64_given_to_a_C_bool'),
+                              ('unknown() -> i64', b'unknown is declared without its parameters'),
+                              ('hidden(n: i64) -> bool', b'hidden does not give a C bool')):
+            name = self.write(f'// One line above.\nextern "stats.h" fn {text}\nfn main() {{ }}\n')
+            for driver in self.drivers:
+                with self.subTest(text, driver=driver):
+                    done = self.anvil(driver, 'run', name, '--with', 'lib/stats.c')
+                    line = next(line for line in done.stderr.splitlines() if message in line)
+                    self.assertTrue(line.startswith(b'Mend source:2:'), done.stderr)
+
+    def test_safe_conversions_are_accepted(self):
+        # A bool fits in any number, and i64 is as large as long and long long. A macro does not hide a function.
+        (self.tmp / 'lib/more.c').write_text(
+            '#include "stats.h"\n#undef widened\nint64_t is_true(bool b) { return b; }\nlong as_long(long n) { return n; }\n'
+            'long long as_long_long(long long n) { return n; }\nint64_t widened(int64_t n, bool b) { return n + b; }\n')
+        name = self.write('extern "stats.h" fn is_true(b: bool) -> i64\nextern "stats.h" fn is_even(n: i64) -> i64\n'
+                          'extern "stats.h" fn as_long(n: i64) -> i64\nextern "stats.h" fn as_long_long(n: i64) -> i64\n'
+                          'extern "stats.h" fn widened(n: bool, b: bool) -> i64\n'
+                          'fn main() { print(is_true(true) + is_even(4)) print(as_long(-9223372036854775808))\n'
+                          'print(as_long_long(9223372036854775807)) print(widened(true, true)) }\n')
+        for driver in self.drivers:
+            with self.subTest(driver):
+                done = self.anvil(driver, 'run', name, '--with', 'lib/stats.c', '--with', 'lib/more.c')
+                self.assertEqual((done.returncode, done.stdout, done.stderr),
+                                 (0, b'2\n-9223372036854775808\n9223372036854775807\n2\n', b''))
+
+    def test_options_are_checked(self):
+        name = self.write('fn main() { }')
+        for args, message in ((('run', name, '--with', 'lib/stats.h'), '--with takes a .c file, found lib/stats.h'),
+                              (('run', name, '--lib', '-evil'), '--lib takes a name such as m, found -evil'),
+                              (('run', name, '--lib', '../m'), '--lib takes a name such as m, found ../m'),
+                              (('check', name, '--lib', 'm'), '--with and --lib are only for run and build')):
+            args = [*args[:2], '='.join(args[2:])]
+            for driver in self.drivers:
+                with self.subTest(args, driver=driver):
+                    done = self.anvil(driver, *args)
+                    self.assertEqual((done.returncode, done.stdout, done.stderr.decode()), (1, b'', f'anvil: {message}\n'))
+
+    def test_every_stage_is_the_same_in_both_versions(self):
+        name = self.write(PROGRAM)
+        source = Source(name, PROGRAM.encode())
+        tree = parsing.parse(source)
+        checked = lowering.lower(checker.check(tree))
+        ir.validate(checked)
+        wanted = {('emit-ast',): syntax.to_json(tree), ('emit-ir', '--json'): ir.to_json(checked),
+                  ('effects', '--json'): effects.to_json(checked), ('graph',): effects.to_graph(tree, checked)}
+        text = {('emit-ir',): ir.to_text(checked) + '\n', ('emit-c',): emit_c.emit(checked),
+                ('effects',): effects.to_text(checked) + '\n'}
+        for driver in self.drivers:
+            for (action, *flags), expected in wanted.items():
+                with self.subTest(action, driver=driver):
+                    self.assertEqual(json.loads(self.anvil(driver, action, name, *flags).stdout), expected)
+            for (action,), expected in text.items():
+                with self.subTest(action, driver=driver):
+                    self.assertEqual(self.anvil(driver, action, name).stdout.decode(), expected)
+
+    def test_effects_say_that_c_is_unknown(self):
+        found = effects.summarize(module('extern "a.h" fn f()\nfn a() { b() }\nfn b() { f() }\nfn c() { }\nfn main() { a() }'))
+        self.assertEqual({name: list(value) for name, value in found.items()},
+                         {'a': ['unknown'], 'b': ['unknown'], 'c': [], 'main': ['unknown']})
+        self.assertEqual([step.function for step in effects.path(found['main']['unknown'])], ['main', 'a', 'b'])
+
+    def test_a_contract_is_not_kept_if_c_is_reachable(self):
+        text = 'extern "a.h" fn f()\n@deny(io)\nfn main() { f() }'
+        program = checker.check(parsing.parse(Source('t', text.encode())))
+        graph = effects.to_graph(*bootstrap.unchecked(program))
+        self.assertFalse(graph['functions'][0]['denies'][0]['kept'])
+        self.assertEqual([error['code'] for error in graph['errors']], ['E0401'])
+
+    def test_interpreter_names_the_function(self):
+        name = self.write('extern "stdlib.h" fn labs(n: i64) -> i64\nfn main() { print("a") print(labs(-1)) }')
+        done = self.anvil('python', 'interpret', name)
+        self.assertEqual((done.returncode, done.stdout, done.stderr.decode()),
+                         (1, b'a\n', 'anvil: labs is a C function, which the interpreter cannot call\n'))
+        # What it never reaches does not matter.
+        name = self.write('extern "stdlib.h" fn labs(n: i64) -> i64\nfn main() { if false { labs(1) } print(1) }')
+        self.assertEqual(self.anvil('python', 'interpret', name).stdout, b'1\n')
+
+    def test_extern_is_not_reserved(self):
+        name = self.write('fn extern(n: i64) -> i64 { let extern = n return extern }\nfn main() { print(extern(3)) }')
+        for driver in self.drivers:
+            self.assertEqual(self.anvil(driver, 'run', name).stdout, b'3\n')
+
+
+class Runs(unittest.TestCase):
+    def test_limit_is_reported_as_one(self):
+        self.assertTrue(issubclass(interpreter.Foreign, interpreter.LimitReached))
+
+
+if __name__ == '__main__':
+    unittest.main()

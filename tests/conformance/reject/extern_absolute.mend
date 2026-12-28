@@ -1,0 +1,2 @@
+extern "/etc/a.h" fn f()
+fn main() { }

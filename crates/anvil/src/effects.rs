@@ -23,10 +23,13 @@ pub enum Effect {
     /// Copies an array or a structure that exists already. Making a value, passing
     /// it to a function and reading a part of it are not copies.
     Copy,
+    /// Calls C, which can do anything. No promise is kept by a function that has it.
+    Unknown,
 }
 
 impl Effect {
-    pub const ALL: [Effect; 4] = [Effect::Io, Effect::Arithmetic, Effect::Recursion, Effect::Copy];
+    pub const ALL: [Effect; 5] =
+        [Effect::Io, Effect::Arithmetic, Effect::Recursion, Effect::Copy, Effect::Unknown];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -34,11 +37,13 @@ impl Effect {
             Effect::Arithmetic => "arithmetic",
             Effect::Recursion => "recursion",
             Effect::Copy => "copy",
+            Effect::Unknown => "unknown",
         }
     }
 
+    /// An effect that a contract can rule out.
     pub fn parse(name: &str) -> Option<Effect> {
-        Effect::ALL.into_iter().find(|effect| effect.name() == name)
+        Effect::ALL.into_iter().find(|effect| effect.name() == name && *effect != Effect::Unknown)
     }
 }
 
@@ -114,6 +119,7 @@ pub fn summarize(module: &Module) -> Summary<'_> {
         },
         Effect::Recursion => callee(item).is_some_and(|to| circle[to] == circle[n]),
         Effect::Copy => copies[n].contains_key(&(item as *const _)),
+        Effect::Unknown => matches!(item.op, Op::Foreign(..)),
     };
     let found: Vec<_> = Effect::ALL.into_iter().map(|effect| {
         let mut found: Vec<Link<'_>> =
@@ -208,13 +214,22 @@ pub fn broken(program: &Program, summary: &Summary<'_>) -> Vec<Diagnostic> {
     for (n, function) in program.functions.iter().enumerate().filter(|(_, function)| !function.deny.is_empty()) {
         let found = summary.of(n);
         for denied in &function.deny {
-            let Some((effect, path)) = found.iter().find(|(effect, _)| effect.name() == denied.text) else { continue };
+            let reached = found.iter().find(|(effect, _)| effect.name() == denied.text);
+            let Some((effect, path)) = reached.or(found.iter().find(|(effect, _)| *effect == Effect::Unknown)) else {
+                continue;
+            };
             // A function on the way that denies it too has its own error, and this one follows from it.
-            if path[1..].iter().any(|step| denied_by.contains(&(step.function, effect.name()))) {
+            if path[1..].iter().any(|step| denied_by.contains(&(step.function, denied.text.as_str()))) {
                 continue;
             }
-            let message = format!("{} denies {} but can reach it", function.name.text, denied.text);
-            let error = path.iter().enumerate().fold(Diagnostic::new("E0400", denied.span, message), |error, (at, step)| {
+            let denies = format!("{} denies {}", function.name.text, denied.text);
+            let (code, message) = match path.last().map(|step| &step.item.op) {
+                Some(Op::Foreign(name, _)) if *effect == Effect::Unknown => {
+                    ("E0401", format!("{denies}, but nothing is known about {name}"))
+                }
+                _ => ("E0400", format!("{denies} but can reach it")),
+            };
+            let error = path.iter().enumerate().fold(Diagnostic::new(code, denied.span, message), |error, (at, step)| {
                 error.note(step.item.span, reason(step, at + 1 == path.len()))
             });
             errors.push(*error);
@@ -233,6 +248,7 @@ pub fn reason(step: &Step<'_>, last: bool) -> String {
     match &step.item.op {
         Op::Call(callee, _) if last => format!("{name} calls {callee}, which leads back to {name}"),
         Op::Call(callee, _) => format!("{name} calls {callee}"),
+        Op::Foreign(callee, _) => format!("{name} calls {callee}, a C function"),
         Op::Binary(op, ..) => format!("{name} uses {}, which may trap", op.symbol()),
         Op::Neg(_) => format!("{name} uses -, which may trap"),
         _ => format!("{name} prints"),
@@ -252,7 +268,7 @@ pub fn to_text(module: &Module, text: &str) -> String {
                 .map(|step| {
                     let what = match (&step.item.op, step.copied) {
                         (_, Some(copied)) => format!("copy of {} bytes", copied.bytes),
-                        (Op::Call(name, _), _) => name.clone(),
+                        (Op::Call(name, _) | Op::Foreign(name, _), _) => name.clone(),
                         (Op::Binary(op, ..), _) => op.symbol().into(),
                         (Op::Neg(_), _) => "-".into(),
                         (op, _) => op.name().into(),
