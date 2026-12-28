@@ -79,16 +79,18 @@ class Checker:
                     self.annotation(ty)
             for param in function.params:
                 self.lendable(param)
-            denied = set()
-            for effect in function.deny:
-                if effect.name not in EFFECTS:
-                    self.fail('E0206', effect.span,
-                              f'unknown effect {effect.name}, expected io, arithmetic, recursion or copy')
-                elif effect.name in denied:
-                    self.fail('E0206', effect.span, f'{effect.name} is denied twice')
-                denied.add(effect.name)
+            self.effects(function.deny, 'denied')
         for function in self.program.functions:
             self.check_function(function)
+
+    def effects(self, effects, verb):
+        seen = set()
+        for effect in effects:
+            if effect.name not in EFFECTS:
+                self.fail('E0206', effect.span, f'unknown effect {effect.name}, expected io, arithmetic, recursion or copy')
+            elif effect.name in seen:
+                self.fail('E0206', effect.span, f'{effect.name} is {verb} twice')
+            seen.add(effect.name)
 
     def lendable(self, param):
         if param.mutable and param.type.ty and not is_composite(param.type.ty):
@@ -97,6 +99,7 @@ class Checker:
 
     def extern(self, function):
         """Check the declaration of a C function. The C compiler compares it with the header."""
+        self.effects(function.assume, 'assumed')
         names = {}
         for param in function.params:
             if self.annotation(param.type) not in ('i64', 'bool', None):

@@ -1,0 +1,13 @@
+@assume(no io, no alloc, no io, no copy)
+extern "a.h" fn quiet() -> i64
+
+extern "a.h" fn silent()
+
+@deny(io, copy, arithmetic)
+fn main() {
+    quiet()
+    helper()
+}
+
+@deny(io)
+fn helper() { silent() }

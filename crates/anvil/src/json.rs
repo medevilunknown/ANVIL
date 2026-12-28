@@ -47,8 +47,14 @@ pub fn graph(file: &str, text: &str, program: &Program, module: &Module) -> Stri
     let functions = list(&numbered, |(n, (tree, function))| {
         let found = summary.of(*n);
         let denies = list(&tree.deny, |effect| {
-            let kept = found.iter().all(|(reached, _)| reached.name() != effect.text && *reached != Effect::Unknown);
-            let fields = vec![("effect", quote(&effect.text)), ("kept", kept.to_string())];
+            let result = match Effect::parse(&effect.text).expect("the checker knows the effects of contracts") {
+                effect if found.iter().any(|(reached, _)| *reached == effect) => "violated",
+                effect if !summary.unclaimed(*n, effect).is_empty() => "unknown",
+                _ if summary.foreign(*n).is_empty() => "verified",
+                _ => "trusted",
+            };
+            let kept = matches!(result, "verified" | "trusted");
+            let fields = vec![("effect", quote(&effect.text)), ("kept", kept.to_string()), ("result", quote(result))];
             object(&[fields, place(&lines, effect.span)].concat())
         });
         let effects = list(&found, |(effect, path)| {
@@ -84,6 +90,7 @@ pub fn graph(file: &str, text: &str, program: &Program, module: &Module) -> Stri
         fields.extend(place(&lines, tree.name.span));
         fields.extend([("body", span(tree.span)), ("params", params), ("result", result_type(&function.result))]);
         fields.extend([("denies", denies), ("effects", effects), ("calls", calls)]);
+        fields.push(("foreign", claims(&summary.foreign(*n))));
         object(&fields)
     });
     object(&[
@@ -128,6 +135,7 @@ pub fn module(module: &Module) -> String {
             ("header", quote(&e.header)),
             ("params", list(&e.params, |ty| quote(&ty.to_string()))),
             ("result", result_type(&e.result)),
+            ("assumes", list(&e.assumes, |effect| quote(effect.name()))),
             ("span", span(e.span)),
         ])
     });
@@ -151,7 +159,7 @@ pub fn effects(module: &Module) -> String {
             });
             object(&[("effect", quote(effect.name())), ("path", path)])
         });
-        object(&[("name", quote(&function.name)), ("effects", effects)])
+        object(&[("name", quote(&function.name)), ("effects", effects), ("foreign", claims(&summary.foreign(*n)))])
     });
     object(&[("schema", quote("anvil-effects/0")), ("functions", functions)])
 }
@@ -255,10 +263,22 @@ fn structure(s: &Struct) -> String {
     node("Struct", s.span, &[name, name_span, ("fields", list(&s.fields, param))])
 }
 
+fn effect(effect: &Name) -> String {
+    node("Effect", effect.span, &[("name", quote(&effect.text))])
+}
+
+/// C functions with what the program claims about them.
+fn claims(externs: &[&ir::Extern]) -> String {
+    list(externs, |e| object(&[("name", quote(&e.name)), ("assumes", list(&e.assumes, |effect| quote(effect.name())))]))
+}
+
 fn foreign(e: &Extern) -> String {
     let [name, name_span] = named(&e.name);
     let result = optional(e.result.as_ref(), ty);
-    node("Extern", e.span, &[("header", quote(&e.header)), name, name_span, ("params", list(&e.params, param)), ("result", result)])
+    let assume = list(&e.assume, effect);
+    let header = quote(&e.header);
+    let params = list(&e.params, param);
+    node("Extern", e.span, &[("assume", assume), ("header", header), name, name_span, ("params", params), ("result", result)])
 }
 
 fn function(f: &Function) -> String {
@@ -266,7 +286,7 @@ fn function(f: &Function) -> String {
     let params = list(&f.params, param);
     let result = optional(f.result.as_ref(), ty);
     let body = block(&f.body);
-    let deny = list(&f.deny, |effect| node("Effect", effect.span, &[("name", quote(&effect.text))]));
+    let deny = list(&f.deny, effect);
     node("Function", f.span, &[("deny", deny), name, name_span, ("params", params), ("result", result), ("body", body)])
 }
 

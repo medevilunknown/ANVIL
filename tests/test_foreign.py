@@ -214,6 +214,82 @@ class Foreign(unittest.TestCase):
         self.assertFalse(graph['functions'][0]['denies'][0]['kept'])
         self.assertEqual([error['code'] for error in graph['errors']], ['E0401'])
 
+    CLAIMS = '''@assume(no io, no copy)
+extern "a.h" fn calm(n: i64) -> i64
+extern "a.h" fn wild()
+@assume(no recursion, no copy, no io, no arithmetic)
+extern "a.h" fn known()
+
+@deny(io)
+fn trusted() { calm(1) }
+@deny(io, copy)
+fn mixed() { trusted() known() wild() }
+@deny(copy, recursion)
+fn violated(n: i64) { let a = [n] let b = a violated(calm(n)) }
+@deny(io)
+fn verified() { }
+@deny(arithmetic)
+fn open() { calm(2) }
+fn sure() { known() }
+fn main() { mixed() }
+'''
+
+    def test_each_contract_says_what_it_rests_on(self):
+        graph = effects.to_graph(*bootstrap.unchecked(checker.check(parsing.parse(Source('t', self.CLAIMS.encode())))))
+        results = {f['name']: [(d['effect'], d['result']) for d in f['denies']] for f in graph['functions'] if f['denies']}
+        self.assertEqual(results, {
+            'trusted': [('io', 'trusted')], 'mixed': [('io', 'unknown'), ('copy', 'unknown')],
+            'violated': [('copy', 'violated'), ('recursion', 'violated')],
+            'verified': [('io', 'verified')], 'open': [('arithmetic', 'unknown')]})
+        for function in graph['functions']:
+            for contract in function['denies']:
+                self.assertEqual(contract['kept'], contract['result'] in ('verified', 'trusted'))
+        self.assertEqual([(e['code'], e['message']) for e in graph['errors'] if e['code'] == 'E0401'], [
+            ('E0401', 'mixed denies io, but wild has no @assume(no io)'),
+            ('E0401', 'mixed denies copy, but wild has no @assume(no copy)'),
+            ('E0401', 'open denies arithmetic, but calm has no @assume(no arithmetic)')])
+        # Every C function that can be reached is listed, in the order of the source.
+        self.assertEqual({f['name']: [c['name'] for c in f['foreign']] for f in graph['functions']}, {
+            'trusted': ['calm'], 'mixed': ['calm', 'wild', 'known'], 'violated': ['calm'], 'verified': [],
+            'open': ['calm'], 'sure': ['known'], 'main': ['calm', 'wild', 'known']})
+        self.assertEqual(graph['functions'][0]['foreign'], [{'name': 'calm', 'assumes': ['io', 'copy']}])
+
+    def test_claims_are_shown(self):
+        text = effects.to_text(module(self.CLAIMS)).split('\n')
+        at = text.index('mixed')
+        self.assertEqual(text[at:text.index('violated')], [
+            'mixed', '  unknown     wild at 10:32', '  trusted     calm: no io, no copy',
+            '  trusted     known: no recursion, no copy, no io, no arithmetic'])
+        self.assertEqual(text[text.index('sure') + 1], '  trusted     known: no recursion, no copy, no io, no arithmetic')
+        self.assertEqual(text[text.index('verified') + 1], '  none')
+
+    def test_claims_are_the_same_in_both_versions(self):
+        name = self.write(self.CLAIMS)
+        # Without the contracts, so that every command accepts it.
+        free = self.write('\n'.join(line for line in self.CLAIMS.split('\n') if '@deny' not in line), 'free.mend')
+        for action in (('graph', name), ('check', name, '--json'), ('check', name), ('emit-ast', name), ('emit-ir', free),
+                       ('emit-ir', free, '--json'), ('emit-c', free), ('effects', free), ('effects', free, '--json')):
+            with self.subTest(action):
+                results = [self.anvil(driver, *action) for driver in self.drivers]
+                is_json = action[0] in ('graph', 'emit-ast') or '--json' in action
+                read = [(r.returncode, *(json.loads(out) if is_json and out else out for out in (r.stdout, r.stderr)))
+                        for r in results]
+                self.assertEqual(read, read[:1] * len(read))
+                self.assertNotIn(b'Traceback', results[0].stderr)
+
+    def test_a_trusted_program_runs(self):
+        name = self.write('@assume(no io)\nextern "stdlib.h" fn labs(n: i64) -> i64\n@deny(io)\n'
+                          'fn size(n: i64) -> i64 { return labs(n) }\nfn main() { print(size(-3)) }')
+        for driver in self.drivers:
+            with self.subTest(driver):
+                done = self.anvil(driver, 'run', name)
+                self.assertEqual((done.returncode, done.stdout, done.stderr), (0, b'3\n', b''))
+
+    def test_assume_and_no_are_not_reserved(self):
+        name = self.write('fn no(assume: i64) -> i64 { return assume }\nfn main() { print(no(3)) }')
+        for driver in self.drivers:
+            self.assertEqual(self.anvil(driver, 'run', name).stdout, b'3\n')
+
     def test_interpreter_names_the_function(self):
         name = self.write('extern "stdlib.h" fn labs(n: i64) -> i64\nfn main() { print("a") print(labs(-1)) }')
         done = self.anvil('python', 'interpret', name)

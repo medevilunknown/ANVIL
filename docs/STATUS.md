@@ -11,7 +11,7 @@ Updated 2026-12-28. The compiler is an experimental bootstrap. No version has be
 | Arrays with a fixed length | Implemented: any element type, index checks, passing without a copy |
 | Structures | Implemented: fields of any type, values built by field name, assignment to a part such as `a.rows[1].x`. No comparison, printing or methods. The second step of [Mend RFC 0002](https://github.com/medevilunknown/Mend/blob/main/docs/rfcs/0002-arrays-and-structures.md) |
 | Changing in place | Experimental: `fn sort(mut a: [6 of i64])`, called as `sort(mut table)`. Arrays, structures and parts of them can be lent. [Mend RFC 0003](https://github.com/medevilunknown/Mend/blob/main/docs/rfcs/0003-changing-in-place.md) is a draft |
-| Calling C | Experimental: `extern "stdlib.h" fn labs(n: i64) -> i64`, with `i64` and `bool` only. The C compiler compares each declaration with the header. `--with FILE.c` and `--lib NAME` add code. The first step of [Mend RFC 0004](https://github.com/medevilunknown/Mend/blob/main/docs/rfcs/0004-calling-c.md), which is a draft |
+| Calling C | Experimental: `extern "stdlib.h" fn labs(n: i64) -> i64`, with `i64` and `bool` only. The C compiler compares each declaration with the header. `--with FILE.c` and `--lib NAME` add code. The first two steps of [Mend RFC 0004](https://github.com/medevilunknown/Mend/blob/main/docs/rfcs/0004-calling-c.md), which is a draft |
 | Functions, recursion, `if`, `while`, `return` | Implemented |
 | Overflow, division, index, call depth and array space checks | Implemented as runtime traps with source positions |
 | Typed IR, validator, text and JSON dumps | Implemented in Python. Rust version tested for equivalence |
@@ -20,7 +20,7 @@ Updated 2026-12-28. The compiler is an experimental bootstrap. No version has be
 | C11 backend | Implemented in Python, macOS and Linux. Rust version tested for byte-identical output |
 | Diagnostics with codes, source excerpts and JSON | Implemented. Reports every name and type error, but only the first syntax error |
 | Effects | `anvil effects` reports printing, checked arithmetic, recursion and copies through calls, with the path to the cause. Implemented in Python. Rust version tested for equivalence |
-| Contracts | `@deny(io, arithmetic, recursion, copy)` on a function, checked at compile time. A function that can reach C keeps no contract, because nothing is known about C (`E0401`). There is no way yet to vouch for a C function |
+| Contracts | `@deny(io, arithmetic, recursion, copy)` on a function, checked at compile time. A function that can reach C keeps a contract only if each C function on the way has a claim such as `@assume(no io)`. Otherwise the result is unknown and the program is rejected (`E0401`). `anvil graph` says for each contract whether it is verified, trusted, unknown or violated. Claims are not tested yet |
 | Graph for other tools | `anvil graph` exports functions, calls, effects and contracts as JSON, broken contracts included. Implemented in Python. Rust version tested for equivalence |
 | Optimization passes | None. The C compiler optimizes |
 | Floats, modules, heap allocation, ownership | Not started |

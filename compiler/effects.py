@@ -10,8 +10,12 @@ recursion   can reach a function that leads back to itself, so the depth of
 copy        copies an array or a structure that exists already. Making a value,
             passing it to a function and reading a part of it are not copies
 
-unknown     calls C, which can do anything. It is not a promise that can be made,
-            but no promise is kept by a function that has it
+unknown     calls C, which can do anything, and the program does not claim that it
+            has none of the effects above. This cannot be denied
+
+A contract that no C function can break is verified. If C functions are
+reachable, it rests on what the program claims about them with @assume. With a
+claim from each of them it is trusted, and otherwise the answer is unknown.
 """
 from __future__ import annotations
 
@@ -45,39 +49,68 @@ def path(step):
 
 def summarize(module):
     """For each function, its effects in the order of EFFECTS and then UNKNOWN, each with the first step of a shortest path."""
-    calls = {f.name: [i for b in f.blocks for i in b.instructions if i.op == 'call'] for f in module.functions}
-    callers = {name: [] for name in calls}
-    for name, items in calls.items():
-        for item in items:
-            callers[item.imm].append(name)
-    circle = _circles(calls, callers)
+    graph = _Calls(module)
+    circle = _circles(graph.calls, graph.callers)
     sizes = measure_all({s.name: [field.ty for field in s.fields] for s in module.structs})
-    copies = {f.name: _copies(f, sizes) for f in module.functions}
+    copies = {at: copy for f in module.functions for at, copy in _copies(f, sizes).items()}
+    open_ended = {e.name for e in module.externs if set(EFFECTS) - set(e.assumes)}
     causes = {
         'io': lambda name, item: item.op == 'print',
         'arithmetic': lambda name, item: item.op in SIGNS,
         'recursion': lambda name, item: item.op == 'call' and circle[name] == circle[item.imm],
-        'copy': lambda name, item: id(item) in copies[name],
-        UNKNOWN: lambda name, item: item.op == 'foreign',
+        'copy': lambda name, item: id(item) in copies,
+        UNKNOWN: lambda name, item: item.op == 'foreign' and item.imm in open_ended,
     }
-    found = {name: {} for name in calls}
-    for effect in causes:
-        nearest = {}
-        for f in module.functions:
-            item = next((i for b in f.blocks for i in b.instructions if causes[effect](f.name, i)), None)
+    found = {f.name: {} for f in module.functions}
+    for effect, cause in causes.items():
+        for name, step in graph.nearest(cause, copies if effect == 'copy' else {}).items():
+            found[name][effect] = step
+    return found
+
+
+def unclaimed(module):
+    """For each effect, the functions that reach a C function without a claim about it, with a shortest path there."""
+    graph, silent = _Calls(module), {effect: {e.name for e in module.externs if effect not in e.assumes} for effect in EFFECTS}
+    return {effect: graph.nearest(lambda _, item: item.op == 'foreign' and item.imm in names) if names else {}
+            for effect, names in silent.items()}
+
+
+def foreign(module):
+    """For each function, the C functions that it can reach, in the order of the source."""
+    graph, found = _Calls(module), {f.name: [] for f in module.functions}
+    for extern in module.externs:
+        for name in graph.nearest(lambda _, item: item.op == 'foreign' and item.imm == extern.name):
+            found[name].append(extern)
+    return found
+
+
+class _Calls:
+    """Which functions call which."""
+    def __init__(self, module):
+        self.items = {f.name: [i for b in f.blocks for i in b.instructions] for f in module.functions}
+        self.calls = {name: [i for i in items if i.op == 'call'] for name, items in self.items.items()}
+        self.callers = {name: [] for name in self.calls}
+        for name, calls in self.calls.items():
+            for item in calls:
+                self.callers[item.imm].append(name)
+
+    def nearest(self, cause, copies={}):
+        """The functions that can reach an instruction with this cause, each with the first step of a shortest path."""
+        found, nearest = {}, {}
+        for name, items in self.items.items():
+            item = next((i for i in items if cause(name, i)), None)
             if item:
-                nearest[f.name] = Step(f.name, item, None, *(copies[f.name][id(item)] if effect == 'copy' else ()))
+                nearest[name] = Step(name, item, None, *copies.get(id(item), ()))
         # Extend to the callers, one call further each time, so the first path found is a shortest one.
         while nearest:
-            for name, step in nearest.items():
-                found[name][effect] = step
+            found.update(nearest)
             further = {}
-            for name in (caller for callee in nearest for caller in callers[callee]):
-                if effect not in found[name] and name not in further:
-                    item = next(i for i in calls[name] if i.imm in nearest)
+            for name in (caller for callee in nearest for caller in self.callers[callee]):
+                if name not in found and name not in further:
+                    item = next(i for i in self.calls[name] if i.imm in nearest)
                     further[name] = Step(name, item, nearest[item.imm])
             nearest = further
-    return found
+        return found
 
 
 def _copies(function, sizes):
@@ -97,22 +130,23 @@ def _copies(function, sizes):
 def enforce(program, module):
     """Raise a Diagnostic with every broken contract of a program and its IR."""
     if any(function.deny for function in program.functions):
-        errors = _broken(program, summarize(module))
+        errors = _broken(program, summarize(module), unclaimed(module))
         if errors:
             errors[0].others = errors[1:]
             raise errors[0]
 
 
-def _broken(program, found):
+def _broken(program, found, silent):
     denied, errors = {f.name: {effect.name for effect in f.deny} for f in program.functions}, []
     for function in program.functions:
         for effect in function.deny:
             first = found[function.name].get(effect.name)
             code, message = 'E0400', f'{function.name} denies {effect.name} but can reach it'
-            if not first and UNKNOWN in found[function.name]:
-                first = found[function.name][UNKNOWN]
+            if not first and function.name in silent[effect.name]:
+                first = silent[effect.name][function.name]
                 *_, last = path(first)
-                code, message = 'E0401', f'{function.name} denies {effect.name}, but nothing is known about {last.item.imm}'
+                code = 'E0401'
+                message = f'{function.name} denies {effect.name}, but {last.item.imm} has no @assume(no {effect.name})'
             # A function on the way that denies it too has its own error, and this one follows from it.
             if first and not any(effect.name in denied[step.function] for step in path(first.next)):
                 errors.append(Diagnostic(program.source, code, effect.span, message,
@@ -171,22 +205,29 @@ def to_text(module):
         text = '%s at %d:%d' % (what, *module.source.position(item.span.start))
         return text if item.op != 'call' or step.next else f'{text}, which leads back to {step.function}'
 
-    lines = []
+    lines, reached = [], foreign(module)
     for name, effects in summarize(module).items():
         lines.append(name)
         lines += [f'  {effect:<11} {", ".join(map(describe, path(step)))}' for effect, step in effects.items()]
-        if not effects:
+        trusted = [e for e in reached[name] if e.assumes]
+        lines += [f'  {"trusted":<11} {e.name}: {", ".join(f"no {effect}" for effect in e.assumes)}' for e in trusted]
+        if not effects and not trusted:
             lines.append('  none')
     return '\n'.join(lines)
 
 
+def _claims(externs):
+    return [{'name': e.name, 'assumes': e.assumes} for e in externs]
+
+
 def to_json(module):
+    reached = foreign(module)
     return {'schema': 'anvil-effects/0', 'functions': [{'name': name, 'effects': [{
         'effect': effect,
         'path': [{'function': step.function, 'op': step.item.op,
                   'callee': step.item.imm if step.item.op in ('call', 'foreign') else None,
                   'bytes': step.bytes, 'span': module.source.byte_span(step.item.span)} for step in path(first)],
-    } for effect, first in effects.items()]} for name, effects in summarize(module).items()]}
+    } for effect, first in effects.items()], 'foreign': _claims(reached[name])} for name, effects in summarize(module).items()]}
 
 
 def to_graph(program, module):
@@ -201,16 +242,26 @@ def to_graph(program, module):
             sites.setdefault(item.imm, []).append(place(item.span))
         return [{'callee': callee, 'sites': places} for callee, places in sites.items()]
 
-    found = summarize(module)
+    def result(name, effect):
+        if effect in found[name]:
+            return 'violated'
+        if name in silent[effect]:
+            return 'unknown'
+        return 'trusted' if reached[name] else 'verified'
+
+    def contract(name, effect):
+        answer = result(name, effect.name)
+        return {'effect': effect.name, 'kept': answer in ('verified', 'trusted'), 'result': answer, **place(effect.span)}
+
+    found, silent, reached = summarize(module), unclaimed(module), foreign(module)
     return {'schema': 'anvil-graph/0', 'file': module.source.name, 'functions': [{
         'name': tree.name, **place(tree.name_span), 'body': module.source.byte_span(tree.span),
         'params': [{'name': slot.name, 'type': slot.ty} for slot in function.slots[:function.params]],
         'result': function.result,
-        'denies': [{'effect': effect.name, 'kept': not {effect.name, UNKNOWN} & set(found[tree.name]), **place(effect.span)}
-                   for effect in tree.deny],
+        'denies': [contract(tree.name, effect) for effect in tree.deny],
         'effects': [{'effect': effect, 'path': [
             {'function': step.function, 'reason': _reason(step), 'bytes': step.bytes, **place(step.item.span)}
             for step in path(first)]} for effect, first in found[tree.name].items()],
-        'calls': calls(function),
+        'calls': calls(function), 'foreign': _claims(reached[tree.name]),
     } for tree, function in zip(program.functions, module.functions)],
-        'errors': [error.to_json()['errors'][0] for error in _broken(program, found)]}
+        'errors': [error.to_json()['errors'][0] for error in _broken(program, found, silent)]}

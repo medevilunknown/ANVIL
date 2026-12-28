@@ -1,0 +1,19 @@
+// quiet makes a claim about io only, and loud makes none.
+@assume(no io)
+extern "a.h" fn quiet() -> i64
+extern "a.h" fn loud()
+
+@deny(io, copy)
+fn main() { quiet() }
+
+@deny(io)
+fn both() { quiet() loud() }
+
+@assume(no io, no arithmetic)
+extern "a.h" fn calm()
+
+@deny(io, arithmetic)
+fn adds() {
+    calm()
+    print(1 + 1)
+}

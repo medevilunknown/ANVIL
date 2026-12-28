@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::ast::{self, Expr, ExprKind, Program, Stmt, StmtKind};
 use crate::checker::Facts;
+use crate::effects::Effect;
 use crate::layout::Type;
 use crate::ir::{
     BinaryOp, Block, BlockId, Constant, End, Extern, Function, Instruction, Module, Op, Register, Slot, SlotId, Struct, Terminator, UNNAMED,
@@ -24,7 +25,8 @@ pub fn lower(program: &Program, facts: &Facts) -> Module {
         header: e.header.clone(),
         params: e.params.iter().map(|p| Type::parse(&p.ty)).collect(),
         result: e.result.as_ref().map_or(Type::Unit, Type::parse),
-        span: e.span,
+        assumes: e.assume.iter().filter_map(|effect| Effect::parse(&effect.text)).collect(),
+        span: e.name.span,
     });
     let foreign = program.externs.iter().map(|e| e.name.text.as_str()).collect();
     let functions = program.functions.iter().map(|f| function(f, facts, &fields, &foreign)).collect();

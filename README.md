@@ -156,16 +156,18 @@ fn main() {
 
 This prints `7`. The C compiler compares the declaration with the header, so most wrong ones do not build. Add your own code with `--with FILE.c` and a library with `--lib NAME`. Only `i64` and `bool` can be passed so far. This is [experimental](docs/STATUS.md), and it needs gcc or clang.
 
-Anvil cannot see what C does, so it does not promise anything about it. With `@deny(io)` in front, `distance` is rejected:
+Anvil cannot see what C does, so it promises nothing about it. With `@deny(io)` in front, `distance` is rejected:
 
 ```text
-distance.mend:3:7: error[E0401]: distance denies io, but nothing is known about labs
+distance.mend:3:7: error[E0401]: distance denies io, but labs has no @assume(no io)
   3 | @deny(io)
     |       ^^
 distance.mend:5:12: note: distance calls labs, a C function
   5 |     return labs(a - b)
     |            ^^^^^^^^^^^
 ```
+
+If you know the answer, say so with `@assume(no io)` in front of the `extern`. The program is then accepted, and `anvil effects` shows what it relies on. Anvil does not test the claim yet.
 
 ## Look inside
 

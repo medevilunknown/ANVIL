@@ -2,7 +2,7 @@
 
 Start here in a new session, after `python3 -m tests.parallel`.
 
-1. The second step of [Mend RFC 0004](https://github.com/medevilunknown/Mend/blob/main/docs/rfcs/0004-calling-c.md): `@assume(no io)` on a C function, and results that say what is verified and what is trusted. After that come test builds that watch the claims, and arrays. The gaps of the first step are in [STATUS](STATUS.md).
+1. The third step of [Mend RFC 0004](https://github.com/medevilunknown/Mend/blob/main/docs/rfcs/0004-calling-c.md): test builds that watch each `@assume(no io)` and stop the program if it is false. After that come arrays and an example with a real library. The gaps in calling C are in [STATUS](STATUS.md).
 2. ([issue 9](https://github.com/medevilunknown/ANVIL/issues/9)) Decide how people get the Rust version: prebuilt executables from CI, and whether Mend pins a binary, a crate or keeps the Python copy. The Python version works offline without a build, so it stays pinned until this is settled.
 3. ([Mend issue 4](https://github.com/medevilunknown/Mend/issues/4)) Decide in a Mend RFC whether a discarded function result should be an error. It is accepted now.
 4. `ir.validate` in Python copies the set of defined registers along every path, so it is slow for one long function with many branches. The Rust version follows only registers used outside their own block. Port that back if it starts to matter.

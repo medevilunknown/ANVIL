@@ -7,7 +7,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::Program;
-use crate::ir::{self, Instruction, Module, Op};
+use crate::ir::{self, Extern, Instruction, Module, Op};
 use crate::layout::{measure, measure_all, Sizes, Type};
 use crate::source::{Diagnostic, Lines};
 
@@ -23,13 +23,16 @@ pub enum Effect {
     /// Copies an array or a structure that exists already. Making a value, passing
     /// it to a function and reading a part of it are not copies.
     Copy,
-    /// Calls C, which can do anything. No promise is kept by a function that has it.
+    /// Calls C, which can do anything, and the program does not claim that it has none of the others.
     Unknown,
 }
 
 impl Effect {
     pub const ALL: [Effect; 5] =
         [Effect::Io, Effect::Arithmetic, Effect::Recursion, Effect::Copy, Effect::Unknown];
+
+    /// Those that a contract can rule out.
+    const PROMISES: [Effect; 4] = [Effect::Io, Effect::Arithmetic, Effect::Recursion, Effect::Copy];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -43,7 +46,7 @@ impl Effect {
 
     /// An effect that a contract can rule out.
     pub fn parse(name: &str) -> Option<Effect> {
-        Effect::ALL.into_iter().find(|effect| effect.name() == name && *effect != Effect::Unknown)
+        Effect::PROMISES.into_iter().find(|effect| effect.name() == name)
     }
 }
 
@@ -73,22 +76,38 @@ pub struct Summary<'a> {
     copies: Vec<HashMap<*const Instruction, Copied>>,
     /// By effect, in the order of `Effect::ALL`, then by function.
     found: Vec<Vec<Link<'a>>>,
+    /// The way to a C function without a claim, by effect as in `Effect::PROMISES`, then by function.
+    unclaimed: Vec<Vec<Link<'a>>>,
+    /// The way to each C function of the module, then by function.
+    foreign: Vec<Vec<Link<'a>>>,
 }
 
 impl<'a> Summary<'a> {
     /// The effects of a function, each with a shortest path to its cause.
     pub fn of(&self, function: usize) -> Vec<(Effect, Vec<Step<'a>>)> {
-        let path = |effect: Effect, links: &[Link<'a>]| {
-            let (mut path, mut next) = (Vec::new(), Some(function));
-            while let Some((at, (item, callee))) = next.and_then(|at| links[at].map(|link| (at, link))) {
-                let copied = self.copies[at].get(&(item as *const _)).filter(|_| effect == Effect::Copy).copied();
-                path.push(Step { function: &self.module.functions[at].name, item, copied });
-                next = callee;
-            }
-            path
-        };
-        let effects = Effect::ALL.into_iter().zip(&self.found).map(|(effect, links)| (effect, path(effect, links)));
-        effects.filter(|(_, path)| !path.is_empty()).collect()
+        let effects = Effect::ALL.into_iter().zip(&self.found);
+        effects.map(|(e, links)| (e, self.path(function, links, e == Effect::Copy))).filter(|(_, p)| !p.is_empty()).collect()
+    }
+
+    /// The shortest path to a C function without a claim about this effect. Empty if there is none.
+    pub fn unclaimed(&self, function: usize, effect: Effect) -> Vec<Step<'a>> {
+        let at = Effect::PROMISES.iter().position(|promise| *promise == effect);
+        at.map_or(Vec::new(), |at| self.path(function, &self.unclaimed[at], false))
+    }
+
+    /// The C functions that a function can reach, in the order of the source.
+    pub fn foreign(&self, function: usize) -> Vec<&'a Extern> {
+        self.module.externs.iter().zip(&self.foreign).filter(|(_, links)| links[function].is_some()).map(|(e, _)| e).collect()
+    }
+
+    fn path(&self, function: usize, links: &[Link<'a>], copies: bool) -> Vec<Step<'a>> {
+        let (mut path, mut next) = (Vec::new(), Some(function));
+        while let Some((at, (item, callee))) = next.and_then(|at| links[at].map(|link| (at, link))) {
+            let copied = self.copies[at].get(&(item as *const _)).filter(|_| copies).copied();
+            path.push(Step { function: &self.module.functions[at].name, item, copied });
+            next = callee;
+        }
+        path
     }
 }
 
@@ -110,6 +129,11 @@ pub fn summarize(module: &Module) -> Summary<'_> {
     let fields = module.structs.iter().map(|s| (s.name.as_str().into(), s.fields.iter().map(|f| &f.ty).collect()));
     let sizes = measure_all(&fields.collect());
     let copies: Vec<_> = module.functions.iter().map(|function| copies(function, &sizes)).collect();
+    let externs: HashMap<_, _> = module.externs.iter().map(|e| (e.name.as_str(), e)).collect();
+    // Whether an instruction calls a C function of this kind.
+    let calls_one = |item: &Instruction, kind: &dyn Fn(&Extern) -> bool| {
+        matches!(&item.op, Op::Foreign(name, _) if kind(externs[name.as_str()]))
+    };
     let causes = |effect: Effect, n: usize, item: &Instruction| match effect {
         Effect::Io => matches!(item.op, Op::Print(_)),
         Effect::Arithmetic => match item.op {
@@ -119,11 +143,13 @@ pub fn summarize(module: &Module) -> Summary<'_> {
         },
         Effect::Recursion => callee(item).is_some_and(|to| circle[to] == circle[n]),
         Effect::Copy => copies[n].contains_key(&(item as *const _)),
-        Effect::Unknown => matches!(item.op, Op::Foreign(..)),
+        Effect::Unknown => {
+            calls_one(item, &|e| Effect::PROMISES.iter().any(|effect| !e.assumes.contains(effect)))
+        }
     };
-    let found: Vec<_> = Effect::ALL.into_iter().map(|effect| {
+    let nearest = |cause: &dyn Fn(usize, &Instruction) -> bool| {
         let mut found: Vec<Link<'_>> =
-            (0..count).map(|n| instructions(n).find(|item| causes(effect, n, item)).map(|item| (item, None))).collect();
+            (0..count).map(|n| instructions(n).find(|item| cause(n, item)).map(|item| (item, None))).collect();
         // Extend to the callers, one call further each time, so the first path found is a shortest one.
         let mut nearer: Vec<bool> = found.iter().map(Option::is_some).collect();
         let mut work: Vec<usize> = (0..count).filter(|n| nearer[*n]).collect();
@@ -139,8 +165,13 @@ pub fn summarize(module: &Module) -> Summary<'_> {
             work = further;
         }
         found
-    }).collect();
-    Summary { module, copies, found }
+    };
+    let found = Effect::ALL.into_iter().map(|effect| nearest(&|n, item| causes(effect, n, item))).collect();
+    let unclaimed = Effect::PROMISES.into_iter();
+    let unclaimed = unclaimed.map(|effect| nearest(&|_, item| calls_one(item, &|e| !e.assumes.contains(&effect)))).collect();
+    let each = module.externs.iter();
+    let foreign = each.map(|this| nearest(&|_, item| calls_one(item, &|e| e.name == this.name))).collect();
+    Summary { module, copies, found, unclaimed, foreign }
 }
 
 /// The instructions that copy a value.
@@ -214,18 +245,21 @@ pub fn broken(program: &Program, summary: &Summary<'_>) -> Vec<Diagnostic> {
     for (n, function) in program.functions.iter().enumerate().filter(|(_, function)| !function.deny.is_empty()) {
         let found = summary.of(n);
         for denied in &function.deny {
-            let reached = found.iter().find(|(effect, _)| effect.name() == denied.text);
-            let Some((effect, path)) = reached.or(found.iter().find(|(effect, _)| *effect == Effect::Unknown)) else {
+            let Some(effect) = Effect::parse(&denied.text) else { continue };
+            let reached = found.iter().find(|(other, _)| *other == effect).map(|(_, path)| path.clone());
+            let known = reached.is_some();
+            let path = reached.unwrap_or_else(|| summary.unclaimed(n, effect));
+            if path.is_empty() {
                 continue;
-            };
+            }
             // A function on the way that denies it too has its own error, and this one follows from it.
             if path[1..].iter().any(|step| denied_by.contains(&(step.function, denied.text.as_str()))) {
                 continue;
             }
             let denies = format!("{} denies {}", function.name.text, denied.text);
             let (code, message) = match path.last().map(|step| &step.item.op) {
-                Some(Op::Foreign(name, _)) if *effect == Effect::Unknown => {
-                    ("E0401", format!("{denies}, but nothing is known about {name}"))
+                Some(Op::Foreign(name, _)) if !known => {
+                    ("E0401", format!("{denies}, but {name} has no @assume(no {})", denied.text))
                 }
                 _ => ("E0400", format!("{denies} but can reach it")),
             };
@@ -285,7 +319,9 @@ pub fn to_text(module: &Module, text: &str) -> String {
             };
             out.push(format!("  {:<11} {}{end}", effect.name(), steps.join(", ")));
         }
-        if effects.is_empty() {
+        let trusted: Vec<_> = summary.foreign(n).into_iter().filter(|e| !e.assumes.is_empty()).collect();
+        out.extend(trusted.iter().map(|e| format!("  {:<11} {}: {}", "trusted", e.name, e.claims())));
+        if effects.is_empty() && trusted.is_empty() {
             out.push("  none".into());
         }
     }
