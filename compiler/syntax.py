@@ -227,6 +227,7 @@ class Function(Node):
 @dataclass(eq=False)
 class Extern(Node):
     """A C function, declared by the header with that name."""
+    assume: List[Effect]    # the effects that the program claims it does not have
     header: str
     name: str
     name_span: Span

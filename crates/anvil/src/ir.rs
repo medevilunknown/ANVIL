@@ -8,6 +8,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
+use crate::effects::Effect;
 use crate::layout::Type;
 use crate::source::{Lines, Span};
 
@@ -281,7 +282,17 @@ pub struct Extern {
     pub params: Vec<Type>,
     /// Unit if the function returns nothing.
     pub result: Type,
+    /// The effects that the program claims it does not have.
+    pub assumes: Vec<Effect>,
+    /// Of the name.
     pub span: Span,
+}
+
+impl Extern {
+    /// The claims as in the source, such as `no io, no copy`.
+    pub fn claims(&self) -> String {
+        self.assumes.iter().map(|effect| format!("no {}", effect.name())).collect::<Vec<_>>().join(", ")
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -295,9 +306,11 @@ pub struct Module {
 pub fn to_text(module: &Module, text: &str) -> String {
     let lines = Lines::new(text);
     let mut out = Vec::new();
-    for Extern { name, header, params, result, .. } in &module.externs {
+    for item in &module.externs {
+        let Extern { name, header, params, result, .. } = item;
+        let claims = if item.assumes.is_empty() { String::new() } else { format!(" assumes {}", item.claims()) };
         let params: Vec<_> = params.iter().map(Type::to_string).collect();
-        out.push(format!("extern \"{header}\" fn {name}({}) -> {result}", params.join(", ")));
+        out.push(format!("extern \"{header}\" fn {name}({}) -> {result}{claims}", params.join(", ")));
     }
     for Struct { name, fields } in &module.structs {
         let fields: Vec<_> = fields.iter().map(|field| format!("{}: {}", field.name, field.ty)).collect();

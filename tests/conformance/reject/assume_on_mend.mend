@@ -1,0 +1,2 @@
+@assume(no io)
+fn main() { }

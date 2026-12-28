@@ -149,6 +149,8 @@ pub struct Function {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Extern {
     pub span: Span,
+    /// The effects that the program claims it does not have.
+    pub assume: Vec<Name>,
     pub header: String,
     pub name: Name,
     pub params: Vec<Param>,

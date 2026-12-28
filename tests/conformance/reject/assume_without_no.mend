@@ -1,0 +1,3 @@
+@assume(io)
+extern "a.h" fn f()
+fn main() { }

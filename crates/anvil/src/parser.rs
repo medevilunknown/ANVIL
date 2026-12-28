@@ -107,10 +107,31 @@ impl Parser {
         while !self.at_end() {
             if self.at("struct") {
                 structs.push(self.structure()?);
-            } else if self.at("fn") || self.at("@") {
-                functions.push(self.function()?);
-            } else if matches!(&self.tokens[self.at].kind, Kind::Name(name) if name == "extern") {
-                externs.push(self.foreign()?);
+            } else if self.at("fn") {
+                functions.push(self.function(self.span(), Vec::new())?);
+            } else if self.at_word("extern") {
+                externs.push(self.foreign(self.span(), Vec::new())?);
+            } else if self.at("@") {
+                let start = self.span();
+                self.at += 1;
+                if self.at_word("deny") {
+                    let deny = self.effects(false)?;
+                    if self.at_word("extern") {
+                        return self.fail("a C function cannot be checked, so it takes @assume instead of @deny");
+                    }
+                    functions.push(self.function(start, deny)?);
+                } else if self.at_word("assume") {
+                    let assume = self.effects(true)?;
+                    if self.at("fn") {
+                        return self.fail("a Mend function is checked, so it takes @deny instead of @assume");
+                    }
+                    if !self.at_word("extern") {
+                        return self.fail("expected extern");
+                    }
+                    externs.push(self.foreign(start, assume)?);
+                } else {
+                    return self.fail("expected deny or assume after @");
+                }
             } else {
                 return self.fail("expected fn, struct or extern");
             }
@@ -118,8 +139,12 @@ impl Parser {
         Ok(Program { span: Span::new(0, self.span().end), externs, structs, functions })
     }
 
-    fn foreign(&mut self) -> Parsed<Extern> {
-        let start = self.span();
+    /// Whether a word follows that is special only here, and a name everywhere else.
+    fn at_word(&self, word: &str) -> bool {
+        matches!(&self.tokens[self.at].kind, Kind::Name(name) if name == word)
+    }
+
+    fn foreign(&mut self, start: Span, assume: Vec<Name>) -> Parsed<Extern> {
         self.at += 1;
         let Token { kind: Kind::Str(header), span } = &self.tokens[self.at] else {
             return self.fail("expected the name of a C header in quotes");
@@ -132,7 +157,7 @@ impl Parser {
         self.expect("fn")?;
         let (name, params, end, result) = self.signature()?;
         let end = result.as_ref().map_or(end, TypeNode::span);
-        Ok(Extern { span: start.to(end), header, name, params, result })
+        Ok(Extern { span: start.to(end), assume, header, name, params, result })
     }
 
     /// The name, the parameters, where they end, and the result.
@@ -173,23 +198,25 @@ impl Parser {
         Ok(found)
     }
 
-    fn function(&mut self) -> Parsed<Function> {
-        let start = self.span();
-        let deny = if self.accept("@") { self.contract()? } else { Vec::new() };
+    fn function(&mut self, start: Span, deny: Vec<Name>) -> Parsed<Function> {
         self.expect("fn")?;
         let (name, params, _, result) = self.signature()?;
         let body = self.block()?;
         Ok(Function { span: start.to(body.span), deny, name, params, result, body })
     }
 
-    fn contract(&mut self) -> Parsed<Vec<Name>> {
-        if !matches!(&self.tokens[self.at].kind, Kind::Name(name) if name == "deny") {
-            return self.fail("expected deny after @");
-        }
+    /// The effects after deny, or after assume, where each has a no in front.
+    fn effects(&mut self, claims: bool) -> Parsed<Vec<Name>> {
         self.at += 1;
         self.expect("(")?;
         let mut effects = Vec::new();
         while effects.is_empty() || !self.at(")") {
+            if claims {
+                if !self.at_word("no") {
+                    return self.fail("expected no and an effect, as in @assume(no io)");
+                }
+                self.at += 1;
+            }
             effects.push(self.name()?);
             if !self.accept(",") {
                 break;

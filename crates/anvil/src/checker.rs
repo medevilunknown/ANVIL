@@ -78,13 +78,7 @@ pub fn check(program: &Program) -> Result<Facts, Vec<Diagnostic>> {
         for (param, (ty, _)) in function.params.iter().zip(&signature.params) {
             report.lendable(param, ty);
         }
-        for (at, Name { text, span }) in function.deny.iter().enumerate() {
-            if Effect::parse(text).is_none() {
-                report.fail("E0206", *span, format!("unknown effect {text}, expected io, arithmetic, recursion or copy"));
-            } else if function.deny[..at].iter().any(|earlier| earlier.text == *text) {
-                report.fail("E0206", *span, format!("{text} is denied twice"));
-            }
-        }
+        report.effects(&function.deny, "denied");
     }
     let mut checker = Checker {
         signature: None,
@@ -152,6 +146,16 @@ impl<'a> Report<'a> {
         self.add(Diagnostic::new(code, span, message));
     }
 
+    fn effects(&mut self, effects: &[Name], verb: &str) {
+        for (at, Name { text, span }) in effects.iter().enumerate() {
+            if Effect::parse(text).is_none() {
+                self.fail("E0206", *span, format!("unknown effect {text}, expected io, arithmetic, recursion or copy"));
+            } else if effects[..at].iter().any(|earlier| earlier.text == *text) {
+                self.fail("E0206", *span, format!("{text} is {verb} twice"));
+            }
+        }
+    }
+
     fn lendable(&mut self, param: &Param, ty: &Known) {
         if let (true, Some(ty)) = (param.mutable, ty.as_ref().filter(|ty| !ty.is_composite())) {
             let message = format!("mut lends an array or a structure, found {ty}. Return the new value instead");
@@ -161,6 +165,7 @@ impl<'a> Report<'a> {
 
     /// Check the declaration of a C function. The C compiler compares it with the header.
     fn foreign(&mut self, function: &Extern, signature: &Signature) {
+        self.effects(&function.assume, "assumed");
         let other = |ty: &Known| ty.clone().filter(|ty| !matches!(ty, Type::I64 | Type::Bool));
         let mut names: HashMap<&str, Span> = HashMap::new();
         for (param, (ty, _)) in function.params.iter().zip(&signature.params) {

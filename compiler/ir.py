@@ -88,7 +88,8 @@ class Extern:
     header: str
     params: List[str]
     result: Optional[str]
-    span: Span
+    assumes: List[str]      # the effects that the program claims it does not have
+    span: Span              # of the name
 
 
 @dataclass
@@ -297,7 +298,8 @@ def to_text(module):
         return '' if item.imm is None else str(item.imm)
 
     for e in module.externs:
-        lines.append(f'extern "{e.header}" fn {e.name}({", ".join(e.params)}) -> {e.result or "unit"}')
+        claims = ' assumes ' + ', '.join(f'no {effect}' for effect in e.assumes) if e.assumes else ''
+        lines.append(f'extern "{e.header}" fn {e.name}({", ".join(e.params)}) -> {e.result or "unit"}{claims}')
     for s in module.structs:
         lines.append(f'struct {s.name} {{ ' + ', '.join(f'{f.name}: {f.ty}' for f in s.fields) + ' }')
     for f in module.functions:
@@ -324,7 +326,8 @@ def to_json(module):
         return [{'name': s.name, 'type': s.ty} for s in slots]
 
     return {'schema': 'anvil-ir/0', 'externs': [
-                {'name': e.name, 'header': e.header, 'params': e.params, 'result': e.result, 'span': span(e.span)}
+                {'name': e.name, 'header': e.header, 'params': e.params, 'result': e.result,
+                 'assumes': e.assumes, 'span': span(e.span)}
                 for e in module.externs],
             'structs': [{'name': s.name, 'fields': named(s.fields)} for s in module.structs],
             'functions': [{
