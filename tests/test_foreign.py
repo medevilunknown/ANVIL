@@ -285,6 +285,91 @@ fn main() { mixed() }
                 done = self.anvil(driver, 'run', name)
                 self.assertEqual((done.returncode, done.stdout, done.stderr), (0, b'3\n', b''))
 
+    WATCHED = '''#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+static inline int64_t quiet(int64_t n) { return n + 1; }
+static inline int64_t buffered(int64_t n) { printf("%d", (int)n); return n; }
+static inline int64_t direct(int64_t n) { return n + (write(1, "x", 1) != 1); }
+static inline int64_t errors(int64_t n) { fputs("x", stderr); return n; }
+static inline int64_t leaves(int64_t n) { puts("x"); exit((int)n); }
+static inline int64_t third(int64_t n) { if (n == 3) puts("x"); return n; }
+static inline int64_t ends(int64_t n) { exit((int)n); }
+static inline void nothing(void) { }
+'''
+
+    def claims(self, text, *flags):
+        (self.tmp / 'w.h').write_text(self.WATCHED)
+        name = self.write(text)
+        for driver in self.drivers:
+            done = self.anvil(driver, 'run', name, '--test-claims', *flags)
+            yield driver, (done.returncode, done.stdout, done.stderr.decode())
+
+    def test_a_false_claim_stops_the_program(self):
+        for function, count in (('buffered', 1), ('direct', 1), ('errors', 1), ('leaves', 1), ('third', 3)):
+            text = (f'@assume(no io)\nextern "w.h" fn {function}(n: i64) -> i64\nfn main() {{\n    let mut i = 1\n'
+                    f'    while i < 5 {{\n        print(i)\n        i = {function}(i) + 1\n    }}\n}}')
+            for driver, done in self.claims(text):
+                with self.subTest(function, driver=driver):
+                    # What the program itself printed before the call is still there. What the C function wrote is not.
+                    self.assertEqual(done, (101, b''.join(b'%d\n' % n for n in range(1, count + 1)),
+                                            f'trap: {function} wrote output, but the program assumes no io at 7:13\n'))
+            # Without the option, the claim is believed.
+            self.assertNotEqual(self.anvil('python', 'run', 'test.mend').returncode, 101)
+
+    def test_the_report_says_what_was_tested(self):
+        text = '''@assume(no io, no copy)
+extern "w.h" fn quiet(n: i64) -> i64
+@assume(no io)
+extern "w.h" fn nothing()
+@assume(no io)
+extern "w.h" fn third(n: i64) -> i64
+extern "w.h" fn buffered(n: i64) -> i64
+fn main() {
+    let mut i = 0
+    while i < 1000 { i = quiet(i) }
+    nothing()
+    print(buffered(i))
+}
+'''
+        for driver, done in self.claims(text):
+            with self.subTest(driver):
+                self.assertEqual(done, (0, b'10001000\n', '''claims: quiet: no io held in 1000 calls
+claims: quiet: no copy cannot be tested
+claims: nothing: no io held in 1 call
+claims: third: no io was not tested, because no call was made
+'''))
+
+    def test_the_report_comes_after_any_end(self):
+        report = 'claims: ends: no io held in 1 call\n'
+        start = '@assume(no io)\nextern "w.h" fn ends(n: i64) -> i64\nextern "w.h" fn quiet(n: i64) -> i64\n'
+        for driver, done in self.claims(start + 'fn main() { print(1) ends(7) }'):
+            with self.subTest('exit in C', driver=driver):
+                self.assertEqual(done, (7, b'1\n', report))
+        for driver, done in self.claims(start + 'fn main() { print(1 / quiet(-1)) }'):
+            with self.subTest('trap', driver=driver):
+                self.assertEqual(done, (101, b'', 'trap: division by zero at 4:19\n'
+                                                  'claims: ends: no io was not tested, because no call was made\n'))
+
+    def test_watched_programs_are_built_the_same_way(self):
+        (self.tmp / 'w.h').write_text(self.WATCHED)
+        claim = self.write('@assume(no io)\nextern "w.h" fn direct(n: i64) -> i64\nfn main() { direct(1) }')
+        plain = self.write('extern "w.h" fn direct(n: i64) -> i64\nfn main() { direct(1) }', 'plain.mend')
+        # Without a claim there is nothing to watch.
+        self.assertEqual(self.anvil('python', 'emit-c', plain, '--test-claims').stdout,
+                         self.anvil('python', 'emit-c', plain).stdout)
+        codes = [self.anvil(driver, 'emit-c', claim, '--test-claims').stdout for driver in self.drivers]
+        self.assertEqual(len(set(codes)), 1)
+        self.assertIn(b'anvil_watch', codes[0])
+        self.assertNotIn(b'anvil_watch', self.anvil('python', 'emit-c', claim).stdout)
+        for driver in self.drivers:
+            with self.subTest(driver):
+                self.assertEqual(self.anvil(driver, 'build', claim, '--test-claims').returncode, 0)
+                self.assertEqual(subprocess.run([str(self.tmp / 'build/test')], stderr=subprocess.PIPE).returncode, 101)
+                done = self.anvil(driver, 'check', claim, '--test-claims')
+                self.assertEqual((done.returncode, done.stderr), (1, b'anvil: --test-claims is only for run, build and emit-c\n'))
+
     def test_assume_and_no_are_not_reserved(self):
         name = self.write('fn no(assume: i64) -> i64 { return assume }\nfn main() { print(no(3)) }')
         for driver in self.drivers:
