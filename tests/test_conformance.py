@@ -35,13 +35,13 @@ def interpret(program):
     return bytes(out), 0, ''
 
 
-def native(program, flags=(), stack=None):
+def native(program, flags=(), stack=None, keep_checks=False):
     """stack is a limit in KiB. Without one, the size depends on the system."""
     module = anvil.to_module(program)
     with tempfile.TemporaryDirectory() as tmp:
         exe = Path(tmp) / 'program'
         subprocess.run([CC, *STRICT, *flags, '-x', 'c', '-', '-o', str(exe)],
-                       input=emit_c.emit(module).encode(), check=True)
+                       input=emit_c.emit(module, keep_checks=keep_checks).encode(), check=True)
         limit = ['sh', '-c', f'ulimit -s {stack} && exec "$0"'] if stack else []
         done = subprocess.run([*limit, str(exe)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20)
     return done.stdout, done.returncode, done.stderr.decode().strip()
@@ -66,7 +66,7 @@ class Conformance(unittest.TestCase):
         self.accepts(interpret, 1)
 
     def test_accepted_programs_unoptimized(self):
-        self.accepts(lambda p: native(p, ['-O0']), 4)
+        self.accepts(lambda p: native(p, ['-O0'], keep_checks=True), 4)
 
     def test_accepted_programs_optimized(self):
         self.accepts(lambda p: native(p, ['-O2']), 4)

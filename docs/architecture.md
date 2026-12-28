@@ -8,6 +8,7 @@ checker.py    names, types, mutability, return paths; annotates the tree
    ├─ interpreter.py   reference execution of the checked tree
 lowering.py   checked tree → typed IR (ir.py)
 ir.validate   structural and type checks on every module before use
+ranges.py     IR → the checks that can never fail
 emit_c.py     IR → C11
 layout.py     how types are written and how large their values are, for the stages above
 effects.py    what each function can do, through its calls
@@ -24,7 +25,7 @@ All files are in [compiler](../compiler). The language they implement is specifi
 3. **IR.** A function is a control flow graph. A *slot* holds a named binding and may be stored repeatedly. A *register* is assigned once. An array or structure lives only in a slot. A register refers to it or to a part of it: `index` and `part` go from a value to one inside it, `read` and `write` work on an `i64`, `bool` or `str`. Operands are evaluated left to right. `&&` and `||` become branches. An assignment makes the new value directly in its place, unless the value uses the variable that is assigned. Then it is finished in an unnamed slot and copied.
 4. **Validation.** `ir.validate` checks operand types, call signatures, branch targets, and that a register is defined on every path that uses it. A failure is a compiler bug, not a source error.
 5. **Effects.** Each IR instruction lists its own effects: `io` for print, `trap` for checked arithmetic, for `index`, and for calls, which stop when the stack is used up. `effects.py` adds up what a function can do through all its calls: `io`, `arithmetic` (a checked operator), `recursion` (it can reach a function that leads back to itself) and `copy` (a `copy` instruction, or a `fill` with an array or structure that exists already), with the size from `layout.py`. A fifth one, `unknown`, means that the function can reach a C function (`foreign` in the IR) and `@assume` does not rule out all four. A contract looks only at the claims for its own effect. Conditions are not evaluated, so a claim covers more than any run does, and a missing effect is a promise. A wrong index is not an effect: a function that denies `arithmetic` can still stop because of one. Each effect comes with a shortest path to its cause. `@deny(...)` before a function is a contract. `effects.enforce` runs after validation for every action except `emit-ast` and `graph`, and only once the program has no other errors. `graph` reports broken contracts instead of failing.
-6. **C backend.** Strings are emitted as fixed-width octal escapes, so source text cannot become C syntax. Signed overflow, division and array indexes are checked before the operation, so the generated arithmetic avoids C undefined behaviour. Loops are emitted with `goto`, because C11 lets a compiler assume some `while` loops terminate. Each C function that the program declares gets a wrapper `anvil_c_NAME`, in which the C compiler compares the declaration with the header. With `--test-claims` the wrapper also redirects the output during the call, if the program assumes that there is none.
+6. **C backend.** Strings are emitted as fixed-width octal escapes, so source text cannot become C syntax. Signed overflow, division and array indexes are checked before the operation, so the generated arithmetic avoids C undefined behaviour. `ranges.py` finds the checks that can never fail, and those are left out. It follows the smallest and largest value of each `i64` slot through the control flow graph, narrows them where a branch compares numbers, and gives up on very large functions. Only a `store` changes such a slot, so nothing else has to be considered. With `--keep-checks` every check stays, and the program must behave the same. Loops are emitted with `goto`, because C11 lets a compiler assume some `while` loops terminate. Each C function that the program declares gets a wrapper `anvil_c_NAME`, in which the C compiler compares the declaration with the header. With `--test-claims` the wrapper also redirects the output during the call, if the program assumes that there is none.
 7. **Driver.** `check`, `interpret` and the `emit` actions never start a C compiler. `run` uses a temporary executable. Generated programs are compiled at `-O2`. C files from `--with` are compiled along with them, and headers are also searched next to the program and next to those files.
 
 ## Interfaces for tools
@@ -67,10 +68,11 @@ The Rust checker does not annotate the tree. It returns `Facts`: the type of eac
 
 ## How correctness is tested
 
-- `tests/conformance/run`: programs with expected output and traps, executed by the interpreter and by native code at `-O0`, `-O2` and `-O2` with the portable arithmetic fallback.
+- `tests/conformance/run`: programs with expected output and traps, executed by the interpreter and by native code at `-O0` with `--keep-checks`, `-O2` and `-O2` with the portable arithmetic fallback.
 - `tests/conformance/reject`: programs with the code and position of every expected error. An extra follow-on error fails the test.
 - `test_c_agrees_about_sizes`: the C compiler confirms the size and alignment that `layout.py` gives for random structures, because the stack check depends on them.
 - `tests/generate.py`: seeded random programs comparing the interpreter with native code. Set `ANVIL_FUZZ=150` for a longer run.
+- `tests/test_ranges.py`: runs the IR of 3,300 generated programs with every check, and fails if one that was called unnecessary would have stopped the program.
 - `tests/test_effects.py`: the interpreter records what every function really does while the corpus and generated programs run. Anything the compiler did not claim fails the test. On random call graphs the claims must also be exact.
 
 `python3 -m tests.parallel` runs every test in a process of its own, as many at once as there are cores. `notebooks/tests.ipynb` does the same on Linux in Google Colab.

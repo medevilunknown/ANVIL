@@ -6,6 +6,7 @@ use std::fmt::Write;
 use crate::effects::Effect;
 use crate::ir::{BinaryOp, Constant, End, Extern, Function, Instruction, Module, Op, Register, Slot};
 use crate::layout::{measure, measure_struct, Array, Sizes, Type};
+use crate::ranges;
 use crate::source::Lines;
 
 const HEADER: &str = "\
@@ -270,29 +271,37 @@ struct Types {
     /// In the order they are assigned in the text, for declarations.
     ordered: Vec<(Register, Type)>,
     of: HashMap<Register, Type>,
+    /// The results of instructions whose check never fails.
+    unneeded: HashSet<Register>,
 }
 
 impl Types {
-    fn new(function: &Function) -> Self {
+    fn new(function: &Function, keep_checks: bool) -> Self {
         let items = function.blocks.iter().flat_map(|block| &block.instructions);
         let ordered: Vec<_> = items.filter_map(|item| item.result.clone()).collect();
-        Types { of: ordered.iter().cloned().collect(), ordered }
+        let unneeded = if keep_checks { HashSet::new() } else { ranges::unneeded(function) };
+        Types { of: ordered.iter().cloned().collect(), ordered, unneeded }
+    }
+
+    fn needs_check(&self, item: &Instruction) -> bool {
+        item.result.as_ref().map_or(true, |(register, _)| !self.unneeded.contains(register))
     }
 }
 
 /// The module must have passed validation. The text is the source it came
 /// from, which gives traps their line and column.
 /// With `test_claims`, the program stops when a C function that is assumed to have no output writes some.
-pub fn emit(module: &Module, text: &str, test_claims: bool) -> String {
+/// With `keep_checks`, it also has the checks that can never fail.
+pub fn emit(module: &Module, text: &str, test_claims: bool, keep_checks: bool) -> String {
     let watched = module.externs.iter().filter(|e| test_claims && e.assumes.contains(&Effect::Io));
     let watched: HashSet<_> = watched.map(|e| &*e.name).collect();
     let lines = Lines::new(text);
-    let functions: Vec<_> = module.functions.iter().map(|f| (f, Types::new(f))).collect();
+    let functions: Vec<_> = module.functions.iter().map(|f| (f, Types::new(f, keep_checks))).collect();
     let needed: HashSet<_> = functions
         .iter()
         .flat_map(|(f, types)| {
             let items = f.blocks.iter().flat_map(|block| &block.instructions);
-            items.filter_map(|item| Helper::needed_by(&item.op, types))
+            items.filter(|item| types.needs_check(item)).filter_map(|item| Helper::needed_by(&item.op, types))
         })
         .collect();
     // Functions that call others. A leaf uses the space that stays free, so calls to it are not checked.
@@ -629,6 +638,7 @@ fn instruction(item: &Instruction, f: &Function, types: &Types, lines: &Lines, s
             return format!("for (size_t i = 0; i < {length}; i++) r{place}->item[i] = {star}r{value}");
         }
         Op::Copy(place, source) => return format!("*r{place} = *r{source}"),
+        Op::Index(place, index) if !types.needs_check(item) => format!("&r{place}->item[r{index}]"),
         Op::Index(place, index) => {
             let (line, column) = lines.position(item.span.start);
             format!("&r{place}->item[anvil_index(r{index}, {}, {line}, {column})]", array(place).length)
@@ -653,11 +663,12 @@ fn instruction(item: &Instruction, f: &Function, types: &Types, lines: &Lines, s
         }
         Op::Not(value) => format!("!r{value}"),
         Op::Print(value) => format!("anvil_print_{}(r{value})", types.of[value]),
+        Op::Neg(value) if !types.needs_check(item) => format!("-r{value}"),
         Op::Neg(value) => {
             let (line, column) = lines.position(item.span.start);
             format!("anvil_neg(r{value}, {line}, {column})")
         }
-        Op::Binary(op, left, right) if op.is_arithmetic() => {
+        Op::Binary(op, left, right) if op.is_arithmetic() && types.needs_check(item) => {
             let (line, column) = lines.position(item.span.start);
             format!("anvil_{}(r{left}, r{right}, {line}, {column})", op.name())
         }
