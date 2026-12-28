@@ -1,0 +1,8 @@
+@deny(copy)
+fn keep(mut a: [2 of i64], b: [2 of i64]) {
+    a = b
+}
+fn main() {
+    let mut a = [1, 2]
+    keep(mut a, [3, 4])
+}

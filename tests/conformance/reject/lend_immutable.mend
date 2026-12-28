@@ -1,0 +1,12 @@
+fn change(mut a: [2 of i64]) {}
+fn look(a: [2 of i64]) {
+    change(mut a)
+}
+fn main() {
+    let a = [1, 2]
+    change(mut a)
+    change(mut a)
+    let mut rows = [[1, 2], [3, 4]]
+    change(mut rows)
+    change(mut b)
+}

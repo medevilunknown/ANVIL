@@ -124,10 +124,11 @@ impl Parser {
     fn declarations(&mut self, end: &str) -> Parsed<Vec<Param>> {
         let mut found = Vec::new();
         while !self.at(end) {
+            let mutable = end == ")" && self.accept("mut");
             let name = self.name()?;
             self.expect(":")?;
             let ty = self.ty()?;
-            found.push(Param { span: name.span.to(ty.span()), name: name.text, ty });
+            found.push(Param { span: name.span.to(ty.span()), name: name.text, mutable, ty });
             if !self.accept(",") {
                 break;
             }
@@ -449,6 +450,17 @@ impl Parser {
         Ok((Expr { span: start.to(end), kind }, depth + 1))
     }
 
+    fn lend(&mut self) -> Parsed<(Expr, usize)> {
+        let start = self.expect("mut")?;
+        let span = self.span();
+        let Some(name) = self.accept_name() else { return self.fail("expected the variable to change after mut") };
+        let (place, depth) = self.postfix(Expr { span, kind: ExprKind::Name(name.text) }, 1)?;
+        if depth >= MAX_DEPTH {
+            return self.too_deep(start);
+        }
+        Ok((Expr { span: start.to(place.span), kind: ExprKind::Lend(Box::new(place)) }, depth + 1))
+    }
+
     fn call(&mut self, name: Name) -> Parsed<(Expr, usize)> {
         self.enter()?;
         self.expect("(")?;
@@ -460,7 +472,7 @@ impl Parser {
             if named {
                 self.expect(":")?;
             }
-            let (value, value_depth) = self.binary(0)?;
+            let (value, value_depth) = if !named && self.at("mut") { self.lend()? } else { self.binary(0)? };
             match field {
                 Some(name) => fields.push(Init { span: name.span.to(value.span), name, value }),
                 None => args.push(value),

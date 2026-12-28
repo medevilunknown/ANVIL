@@ -234,26 +234,14 @@ impl Lowerer<'_> {
 
     /// The slot that a place is in.
     fn root(&self, place: &Expr) -> SlotId {
-        let mut node = place;
-        while let ExprKind::Index { base, .. } | ExprKind::Field { base, .. } = &node.kind {
-            node = base;
-        }
-        self.slot(node.span)
+        self.slot(place.root().expect("the parser starts a place with a name").span)
     }
 
     /// Whether an expression reads a slot.
     fn uses(&self, node: &Expr, slot: SlotId) -> bool {
-        let uses = |part: &Expr| self.uses(part, slot);
-        match &node.kind {
-            ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Str(_) => false,
+        match node.kind {
             ExprKind::Name(_) => self.slot(node.span) == slot,
-            ExprKind::Unary { operand: part, .. }
-            | ExprKind::Fill { value: part, .. }
-            | ExprKind::Field { base: part, .. } => uses(part),
-            ExprKind::Binary { left, right, .. } => uses(left) || uses(right),
-            ExprKind::Index { base, index } => uses(base) || uses(index),
-            ExprKind::Call { args: parts, .. } | ExprKind::Array(parts) => parts.iter().any(uses),
-            ExprKind::Make { fields, .. } => fields.iter().any(|init| uses(&init.value)),
+            _ => node.children().into_iter().any(|part| self.uses(part, slot)),
         }
     }
 
@@ -281,6 +269,7 @@ impl Lowerer<'_> {
     /// Where an array, a structure or a part of one is. A new value gets a slot.
     fn reference(&mut self, node: &Expr) -> Register {
         match &node.kind {
+            ExprKind::Lend(place) => return self.reference(place),
             ExprKind::Name(_) => return self.address(self.slot(node.span), node.span),
             ExprKind::Index { base, index } => {
                 let base = self.reference(base);
@@ -368,7 +357,7 @@ impl Lowerer<'_> {
                 Op::Const(Constant::I64(array.length.into()))
             }
             ExprKind::Index { .. } | ExprKind::Field { .. } => Op::Read(self.reference(node)),
-            ExprKind::Array(_) | ExprKind::Make { .. } | ExprKind::Fill { .. } => {
+            ExprKind::Array(_) | ExprKind::Make { .. } | ExprKind::Fill { .. } | ExprKind::Lend(_) => {
                 unreachable!("a value with parts is made in a place")
             }
             ExprKind::Unary { op, operand } => {

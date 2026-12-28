@@ -1,0 +1,10 @@
+fn change(mut a: [2 of i64], n: i64) {}
+fn look(a: [2 of i64], n: i64) {}
+fn main() {
+    let mut a = [1, 2]
+    let mut n = 1
+    change(a, n)
+    change([1, 2], n)
+    look(mut a, n)
+    look(a, mut n)
+}

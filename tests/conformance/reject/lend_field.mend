@@ -1,0 +1,2 @@
+struct Point { mut x: i64 }
+fn main() {}
