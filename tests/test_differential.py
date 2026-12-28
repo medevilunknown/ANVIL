@@ -86,11 +86,20 @@ def corpus():
     return sorted(CORPUS.rglob('*.mend')) + sorted(Path('examples').glob('*.mend'))
 
 
+def build_rust():
+    """On macOS cargo replaces the finished program on every build, even if nothing changed.
+
+    tests.parallel builds it once, because a test must not lose it to the build of another test.
+    """
+    if 'ANVIL_RUST_IS_BUILT' not in os.environ:
+        subprocess.run(['cargo', 'build', '--release', '--quiet', '--offline'], cwd=CRATE, check=True)
+
+
 @unittest.skipUnless(shutil.which('cargo'), 'cargo is not installed')
 class RustParity(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        subprocess.run(['cargo', 'build', '--release', '--quiet', '--offline'], cwd=CRATE, check=True)
+        build_rust()
 
     def compare(self, extra, python, *flags):
         """Give both implementations the corpus and extra sources. Returns the agreed results."""
