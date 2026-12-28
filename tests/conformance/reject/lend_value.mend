@@ -1,0 +1,2 @@
+fn change(mut a: [2 of i64]) {}
+fn main() { change(mut [1, 2]) }

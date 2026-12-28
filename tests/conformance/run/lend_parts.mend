@@ -1,0 +1,39 @@
+// Any part of a variable can be lent, also through several functions.
+struct Point { x: i64, y: i64 }
+struct Robot { name: str, at: Point, path: [2 of Point] }
+
+fn move(mut p: Point, by: i64) {
+    p.x = p.x + by
+}
+
+fn replace(mut p: Point) -> i64 {
+    let old = p.x
+    p = Point(x: p.y, y: p.x)
+    return old
+}
+
+fn walk(mut r: Robot) {
+    move(mut r.at, 1)
+    move(mut r.path[r.at.x], 10)
+    r.name = "moved"
+}
+
+fn clear(mut rows: [2 of [2 of i64]]) {
+    rows[1] = [2 of 7]
+}
+
+fn main() {
+    let start = Point(x: 0, y: 5)
+    let mut r = Robot(name: "new", at: start, path: [2 of start])
+    walk(mut r)
+    print(r.name)
+    print(r.at.x)
+    print(r.path[0].x)
+    print(r.path[1].x)
+    print(start.x)
+    print(replace(mut r.at))
+    print(r.at.x)
+    let mut rows = [[1, 2], [3, 4]]
+    clear(mut rows)
+    print(rows[0][1] + rows[1][0])
+}

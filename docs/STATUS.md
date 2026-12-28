@@ -10,6 +10,7 @@ Updated 2026-12-28. The compiler is an experimental bootstrap. No version has be
 | `let`, `let mut`, assignment, block scope | Implemented |
 | Arrays with a fixed length | Implemented: any element type, index checks, passing without a copy |
 | Structures | Implemented: fields of any type, values built by field name, assignment to a part such as `a.rows[1].x`. No comparison, printing or methods. The second step of [Mend RFC 0002](https://github.com/medevilunknown/Mend/blob/main/docs/rfcs/0002-arrays-and-structures.md) |
+| Changing in place | Experimental: `fn sort(mut a: [6 of i64])`, called as `sort(mut table)`. Arrays, structures and parts of them can be lent. [Mend RFC 0003](https://github.com/medevilunknown/Mend/blob/main/docs/rfcs/0003-changing-in-place.md) is a draft |
 | Functions, recursion, `if`, `while`, `return` | Implemented |
 | Overflow, division, index, call depth and array space checks | Implemented as runtime traps with source positions |
 | Typed IR, validator, text and JSON dumps | Implemented in Python. Rust version tested for equivalence |

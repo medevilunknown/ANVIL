@@ -1,0 +1,18 @@
+fn two(mut a: [2 of i64], mut b: [2 of i64]) {}
+fn read(mut a: [2 of i64], b: [2 of i64]) {}
+fn change(mut a: [2 of i64]) -> i64 { return 0 }
+fn after(a: [2 of i64], n: i64) {}
+fn main() {
+    let mut a = [1, 2]
+    let mut rows = [a, a]
+    two(mut a, mut a)
+    read(mut a, a)
+    after(a, change(mut a))
+    two(mut rows[0], mut rows[1])
+    read(mut rows[1], rows[0])
+    after(rows[0], 1 + change(mut rows[0]))
+    read(mut a, [a[0], a.len])
+    after([a[0], 1], change(mut a))
+    after([2 of change(mut a)], change(mut a))
+    two(mut a, mut rows[a[0]])
+}

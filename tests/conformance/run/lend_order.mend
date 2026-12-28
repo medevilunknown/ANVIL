@@ -1,0 +1,61 @@
+// What was read before a change keeps its value, and what is read later sees it.
+struct Pair { a: [2 of i64], b: i64 }
+
+fn bump(mut a: [2 of i64]) -> i64 {
+    a = [a[0] + 1, a[1] + 10]
+    return a[0]
+}
+
+fn both(mut a: [2 of i64], n: i64) -> [2 of i64] {
+    a[0] = a[0] + n
+    return a
+}
+
+fn flipped(mut a: [2 of i64]) -> [2 of i64] {
+    a[0] = a[0] + 2
+    return [a[1], a[0]]
+}
+
+fn same(a: [2 of i64]) -> [2 of i64] {
+    return a
+}
+
+fn sum(a: [2 of i64], n: i64) -> i64 {
+    return a[0] * 100 + a[1] + n * 10000
+}
+
+fn main() {
+    let mut a = [0, 0]
+    print(a[0] + bump(mut a) * 10 + a[0] * 100)
+
+    // A new value is finished before the next argument.
+    print(sum(same(a), bump(mut a)))
+    print(sum([a[0], a[1]], bump(mut a)))
+
+    // A field holds a copy, so the later change does not reach it.
+    let p = Pair(a: a, b: bump(mut a))
+    print(sum(p.a, p.b))
+    let twice = [[a, a], [a, same(a)]][1]
+    print(sum(twice[0], bump(mut a)))
+    print(sum(twice[1], a[0]))
+
+    // The index is found first, then the array is read.
+    let mut index = [0, 1]
+    print([same(index), index][bump(mut index) - 1][0])
+    print(index[index[0] - bump(mut index) + 1])
+
+    // The result goes where the lent value is.
+    a = both(mut a, 5)
+    print(a[0])
+    let mut rows = [a, a]
+    rows[0] = both(mut rows[1], 1)
+    print(rows[0][0] + rows[1][0])
+    rows[bump(mut rows[0]) - 12][1] = bump(mut rows[1])
+    print(rows[0][1])
+    print(rows[1][1])
+
+    // The new value is finished before it replaces the lent one.
+    let mut pair = [1, 2]
+    pair = flipped(mut pair)
+    print(pair[0] * 10 + pair[1])
+}

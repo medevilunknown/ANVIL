@@ -181,6 +181,13 @@ class RustParity(unittest.TestCase):
                         b'let c = g(x: b, y: b) let d = A(z: "", x: 1, y: true) d = d print(d == d) print(d != 1) print(f(d, d)) }',
             'structs5': b'struct unit { x: i64 } struct i64 { x: unit } struct main { x: i64 } struct a { x: main, y: main } '
                         b'fn a() {} fn main(b: a) -> unit {}',
+            'lend1': b'fn f(mut a: [1 of x], b: [1 of i64], mut n: i64, mut n: bool) { n = 1 b = a b[0] = 1 a[0] = n f(mut b, mut b, b, mut c) } '
+                     b'fn main() { f(mut a) f(a, mut a, mut a.b[mut], 1) }',
+            'lend2': b'fn f(mut a: [1 of x], b: [1 of i64], mut n: i64, mut n: bool) { n = 1 b = a b[0] = 1 a[0] = n f(mut b, mut b, b, mut c) } '
+                     b'fn main() { let mut a = [1] f(mut a) f(a, mut a, mut a.b, 1) f(mut a.len, a, mut a[0], mut a) g(mut a, a) f(mut a, a, a, b) }',
+            'lend3': b'struct S { a: [2 of i64], b: [2 of i64] } fn f(mut a: [2 of i64], b: [2 of i64]) -> i64 { return f(b, mut a) } '
+                     b'fn main() { let mut s = S(a: [1, 2], b: [3, f(mut s.a, s.b)]) print(f(mut s.a, s.b)) S(mut s) let q = f(mut s, mut s) '
+                     b'f(mut s.a, [f(mut s.b, [1, 2]), 1]) f(mut s.a, s) f(mut s.a, [s.a[0], s.a.len]) f(mut q, [1, 2]) }',
             'struct_chain': ('struct S0 { x: i64 } ' + ' '.join(f'struct S{n} {{ x: S{n - 1} }}' for n in range(1, 3000))
                              + ' fn main() {}').encode(),
             'struct_chain_back': (' '.join(f'struct S{n} {{ x: [1 of S{n + 1}] }}' for n in range(3000))
@@ -202,7 +209,7 @@ class RustParity(unittest.TestCase):
             return {error['code'] for r in rejected for error in r.get('errors', ())}
 
         semantic = {'E0200', 'E0201', 'E0202', 'E0203', 'E0204', 'E0205',
-                    'E0207', 'E0208', 'E0300', 'E0301', 'E0302', 'E0303', 'E0304', 'E0305', 'E0306'}
+                    'E0207', 'E0208', 'E0300', 'E0301', 'E0302', 'E0303', 'E0304', 'E0305', 'E0306', 'E0307', 'E0308'}
         self.assertLessEqual(semantic, codes(results))
         generated = results[-1700:-200]
         self.assertGreater(len(semantic & codes(generated)), 7, 'mistype reaches too few errors')

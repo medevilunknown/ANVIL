@@ -60,7 +60,9 @@ class Generator:
         calls = [f for f in self.functions if f[2] == ty]
         if calls and pick.random() < .2:
             name, params, _ = pick.choice(calls)
-            return f'{name}({", ".join(sub(t) for t in params)})'
+            args = self.arguments(params, scope, depth - 1)
+            if args is not None:
+                return f'{name}({", ".join(args)})'
         if pick.random() < .15:
             whole, name = pick.choice([(w, name) for w in COMPOSITES for name, t in parts(w) if t == ty] or [(None, None)])
             if whole:
@@ -90,6 +92,40 @@ class Generator:
                 return f'({sub(ty)} {pick.choice(["&&", "||", "==", "!="])} {sub(ty)})'
             return f'({sub("i64")} {pick.choice(["<", "<=", ">", ">=", "==", "!="])} {sub("i64")})'
         return sub(ty)
+
+    def arguments(self, params, scope, depth):
+        """Arguments for a call, or None if it needs a variable that does not exist.
+
+        Each variable belongs to one argument. Only that one can lend it or refer to it, others can read parts.
+        """
+        pick, args, owner = self.random, [], {}
+        variables = [name for name, (t, m) in scope.items() if m and composite(t)]
+        for at, (ty, lent) in enumerate(params):
+            if lent:
+                fit = [name for name in variables if name not in owner and self.ways(scope[name][0], ty)]
+                if not fit:
+                    return None
+                owner[pick.choice(fit)] = at
+        lender = {at: name for name, at in owner.items()}
+        for name in variables if params else ():
+            owner.setdefault(name, pick.randrange(len(params)))
+        for at, (ty, lent) in enumerate(params):
+            mine = {name: (t, m and owner.get(name, at) == at) for name, (t, m) in scope.items()
+                    if owner.get(name, at) == at or not composite(ty)}
+            if lent:
+                name = lender[at]
+                steps = pick.choice(self.ways(scope[name][0], ty))
+                args.append(f'mut {name}' + ''.join(self.step(t, field, mine, 1) for t, field in steps))
+            else:
+                args.append(self.expression(ty, mine, depth))
+        return args
+
+    def ways(self, ty, wanted):
+        """The steps from a type to each part that has the wanted type."""
+        found = [[]] if ty == wanted else []
+        for field, inner in parts(ty):
+            found += [[(ty, field), *rest] for rest in self.ways(inner, wanted)]
+        return found
 
     def make(self, ty, scope, depth):
         """A new structure, with the fields in any order."""
@@ -143,6 +179,15 @@ class Generator:
                 # The counter is readable but never offered for assignment.
                 lines += self.statements({**scope, counter: ('i64', False)}, depth - 1, 2)
                 lines += [f'{counter} = {counter} + 1', '}']
+            elif kind == 6 and any(lent for _, params, _ in self.functions for _, lent in params):
+                name, params, _ = pick.choice([f for f in self.functions if any(lent for _, lent in f[1])])
+                for ty in [ty for ty, lent in params if lent]:
+                    if pick.random() < .7:
+                        variable = self.fresh()
+                        lines.append(f'let mut {variable}: {ty} = {self.expression(ty, scope, 2)}')
+                        scope[variable] = (ty, True)
+                args = self.arguments(params, scope, 2)
+                lines += [f'{name}({", ".join(args)})'] if args else []
             else:
                 lines.append(f'print({self.expression(ty, scope, 3)})')
         return lines
@@ -152,10 +197,11 @@ class Generator:
         # The order of declarations does not matter.
         self.random.shuffle(text)
         for n in range(3):
-            params = [self.random.choice(['i64', 'bool', *PASSED]) for _ in range(self.random.randrange(3))]
+            params = [self.random.choice(['i64', 'bool', *PASSED]) for _ in range(self.random.randrange(4))]
+            params = [(t, composite(t) and self.random.random() < .5) for t in params]
             result = self.random.choice(['i64', 'bool', 'str', *PASSED])
-            scope = {self.fresh(): (t, False) for t in params}
-            signature = ', '.join(f'{name}: {t}' for name, (t, _) in scope.items())
+            scope = {self.fresh(): param for param in params}
+            signature = ', '.join(f'{"mut " if m else ""}{name}: {t}' for name, (t, m) in scope.items())
             text.append(f'fn f{n}({signature}) -> {result} {{')
             text += self.statements(scope, 1, 2)
             text += [f'return {self.expression(result, scope, 2)}', '}']
@@ -174,7 +220,7 @@ def mutate(text, seed):
     junk = ['(', ')', '{', '}', '"', '\\', '-', '<', '&', '9' * 19, '08', 'let', 'if', 'else', 'return',
             'é', '\t', '\n', '//', ',', '\\ud800', '->', 'fn', '=', '!', '\0', '\u00a0', '@', '@deny(io)', '@deny(',
             '[', ']', '.', '.len', ' of ', '[0]', '[2 of ', '[]', '[0 of 1]',
-            'struct', 'struct S {', 'a:', ': ', 'Pair(', '.a', ' = ']
+            'struct', 'struct S {', 'mut ', 'a:', ': ', 'Pair(', '.a', ' = ']
     for _ in range(pick.randint(1, 3)):
         at, size = pick.randrange(len(text) + 1), pick.choice([0, 0, 1, 5])
         text = text[:at] + pick.choice(junk) + text[at + size:]

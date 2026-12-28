@@ -1,0 +1,1 @@
+fn main() { let mut a = [1, 2] let b = mut a }

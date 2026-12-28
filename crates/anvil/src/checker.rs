@@ -64,11 +64,17 @@ pub fn check(program: &Program) -> Result<Facts, Vec<Diagnostic>> {
         .iter()
         .map(|function| Signature {
             name: &function.name,
-            params: function.params.iter().map(|p| report.annotation(&p.ty)).collect(),
+            params: function.params.iter().map(|p| (report.annotation(&p.ty), p.mutable)).collect(),
             result: function.result.as_ref().map_or(Some(Type::Unit), |ty| report.annotation(ty)),
         })
         .collect();
-    for function in &program.functions {
+    for (function, signature) in program.functions.iter().zip(&functions) {
+        for (param, (ty, mutable)) in function.params.iter().zip(&signature.params) {
+            if let (true, Some(ty)) = (mutable, ty.as_ref().filter(|ty| !ty.is_composite())) {
+                let message = format!("mut lends an array or a structure, found {ty}. Return the new value instead");
+                report.fail("E0307", param.name_span(), message);
+            }
+        }
         for (at, Name { text, span }) in function.deny.iter().enumerate() {
             if Effect::parse(text).is_none() {
                 report.fail("E0206", *span, format!("unknown effect {text}, expected io, arithmetic, recursion or copy"));
@@ -262,7 +268,8 @@ impl<'a> Report<'a> {
 
 struct Signature<'a> {
     name: &'a Name,
-    params: Vec<Known>,
+    /// Each with whether the caller lends a variable.
+    params: Vec<(Known, bool)>,
     result: Known,
 }
 
@@ -271,6 +278,7 @@ struct Binding {
     ty: Known,
     mutable: bool,
     span: Span,
+    param: bool,
 }
 
 struct Checker<'a, 'f> {
@@ -294,8 +302,9 @@ impl<'a, 'f> Checker<'a, 'f> {
         self.scopes = vec![HashMap::new()];
         self.no_binding.clear();
         self.value_returned = false;
-        for (param, ty) in function.params.iter().zip(&signature.params) {
-            self.declare(&param.name, Binding { ty: ty.clone(), mutable: false, span: param.name_span() });
+        for (param, (ty, mutable)) in function.params.iter().zip(&signature.params) {
+            let binding = Binding { ty: ty.clone(), mutable: *mutable, span: param.name_span(), param: true };
+            self.declare(&param.name, binding);
         }
         let returned = self.block(&function.body);
         if let (false, Some(result)) = (returned, signature.result.as_ref().filter(|ty| **ty != Type::Unit)) {
@@ -319,6 +328,7 @@ impl<'a, 'f> Checker<'a, 'f> {
                 ty: if binding.ty == earlier.ty { binding.ty } else { None },
                 mutable: binding.mutable || earlier.mutable,
                 span: earlier.span,
+                param: earlier.param,
             };
         }
         self.scopes.last_mut().expect("a function has a scope").insert(name, binding);
@@ -402,15 +412,15 @@ impl<'a, 'f> Checker<'a, 'f> {
                     }
                     None => self.value(value),
                 };
-                self.declare(&name.text, Binding { ty, mutable: *mutable, span: name.span });
+                self.declare(&name.text, Binding { ty, mutable: *mutable, span: name.span, param: false });
             }
             StmtKind::Assign { name, value } => {
                 let ty = self.resolve(&name.text, name.span).and_then(|binding| binding.ty);
-                self.assign(&name.text, name.span);
+                self.assign(&name.text, name.span, "assign to");
                 self.require(value, &ty);
             }
             StmtKind::AssignPlace { place, value } => {
-                let ty = self.place(place);
+                let ty = self.place(place, "assign to");
                 self.require(value, &ty);
             }
             StmtKind::Print(value) => {
@@ -438,21 +448,27 @@ impl<'a, 'f> Checker<'a, 'f> {
         false
     }
 
-    /// Check that a binding can be assigned.
-    fn assign(&mut self, name: &str, span: Span) {
+    /// Check that a binding can be changed.
+    fn assign(&mut self, name: &str, span: Span, what: &str) {
         let Some(binding) = self.lookup(name) else { return };
         // One missing mut is one error.
         if !std::mem::replace(&mut binding.mutable, true) {
             let declared = binding.span;
+            let hint = if !binding.param {
+                "declare it with let mut to allow assignment"
+            } else if binding.ty.as_ref().is_some_and(Type::is_composite) {
+                "write mut before it to change the variable of the caller"
+            } else {
+                "a parameter cannot change, copy it to a let mut binding"
+            };
             self.report.add(
-                Diagnostic::new("E0302", span, format!("cannot assign to immutable binding {name}"))
-                    .note(declared, "declare it with let mut to allow assignment"),
+                Diagnostic::new("E0302", span, format!("cannot {what} immutable binding {name}")).note(declared, hint),
             );
         }
     }
 
-    /// The type of the part that is assigned, after checking that it can be.
-    fn place(&mut self, node: &'a Expr) -> Known {
+    /// The type of the part that is assigned or lent, after checking that it can be.
+    fn place(&mut self, node: &'a Expr, what: &str) -> Known {
         let ty = self.expression(node);
         if let ExprKind::Field { base, name } = &node.kind {
             if ty.is_some() && self.facts.types[&base.span].array().is_some() {
@@ -460,12 +476,9 @@ impl<'a, 'f> Checker<'a, 'f> {
                 return None;
             }
         }
-        let mut root = node;
-        while let ExprKind::Index { base, .. } | ExprKind::Field { base, .. } = &root.kind {
-            root = base;
-        }
-        let ExprKind::Name(name) = &root.kind else { unreachable!("the parser starts a place with a name") };
-        self.assign(name, root.span);
+        let root = node.root().expect("the parser starts a place with a name");
+        let ExprKind::Name(name) = &root.kind else { unreachable!("a root is a name") };
+        self.assign(name, root.span, what);
         ty
     }
 
@@ -525,6 +538,7 @@ impl<'a, 'f> Checker<'a, 'f> {
                 if matches!(*op, "+" | "-" | "*" | "/" | "%") { Type::I64 } else { Type::Bool }
             }
             ExprKind::Call { name, args } => self.call(name, args)?,
+            ExprKind::Lend(place) => self.place(place, "lend")?,
             ExprKind::Make { name, fields } => self.make(name, fields)?,
             ExprKind::Array(items) => {
                 // The first element whose type is known decides for the others.
@@ -583,7 +597,7 @@ impl<'a, 'f> Checker<'a, 'f> {
 
     fn call(&mut self, name: &'a Name, args: &'a [Expr]) -> Known {
         let (functions, structs) = (self.functions, self.structs);
-        let mut params: &[Known] = &[];
+        let mut params: &[(Known, bool)] = &[];
         let result = match self.declared(name, "function") {
             None => None,
             Some(Item::Struct(at)) => {
@@ -605,9 +619,55 @@ impl<'a, 'f> Checker<'a, 'f> {
             }
         };
         for (at, arg) in args.iter().enumerate() {
-            self.require(arg, params.get(at).unwrap_or(&None));
+            self.require(arg, params.get(at).map_or(&None, |(ty, _)| ty));
+        }
+        for (arg, (_, wanted)) in args.iter().zip(params) {
+            let lent = matches!(arg.kind, ExprKind::Lend(_));
+            if lent && !wanted {
+                let message = format!("{} does not change this argument, remove mut", name.text);
+                self.report.fail("E0307", arg.span, message);
+            } else if *wanted && !lent {
+                let hint = if arg.root().is_some() { "write mut before it" } else { "so it needs a variable" };
+                self.report.fail("E0307", arg.span, format!("{} changes this argument, {hint}", name.text));
+            }
+        }
+        if !params.is_empty() {
+            self.alone(args);
         }
         result
+    }
+
+    /// Check that nothing else in a call refers to a variable that an argument lends.
+    ///
+    /// Then a function never has two names for something it can change.
+    fn alone(&mut self, args: &'a [Expr]) {
+        let mut lent = Vec::new();
+        for (at, arg) in args.iter().enumerate() {
+            collect_lent(arg, at, &mut lent);
+        }
+        if lent.is_empty() {
+            return;
+        }
+        // The uses of each variable, by the span that declares it.
+        let mut used: HashMap<Span, Vec<(usize, Span)>> = HashMap::new();
+        for (at, arg) in args.iter().enumerate() {
+            let Some(name) = arg.root() else { continue };
+            let Some(declared) = self.facts.uses.get(&name.span) else { continue };
+            let whole = self.facts.types.get(&arg.span).is_some_and(Type::is_composite);
+            if whole || matches!(arg.kind, ExprKind::Lend(_)) {
+                used.entry(*declared).or_default().push((at, name.span));
+            }
+        }
+        for (at, node) in lent {
+            let root = node.root().expect("the parser starts a place with a name");
+            let uses = self.facts.uses.get(&root.span).and_then(|declared| used.get(declared));
+            let Some((_, other)) = uses.and_then(|uses| uses.iter().find(|(n, _)| *n != at)) else { continue };
+            let ExprKind::Name(name) = &root.kind else { unreachable!("a root is a name") };
+            // One error for a call, because each use conflicts with the others.
+            let message = format!("{name} is lent here and used by another argument");
+            self.report.add(Diagnostic::new("E0308", node.span, message).note(*other, "also used here"));
+            return;
+        }
     }
 
     /// The type of a field that an expression names.
@@ -659,5 +719,15 @@ impl<'a, 'f> Checker<'a, 'f> {
             self.report.add(Diagnostic::new("E0301", name.span, message).note(found.name.span, "defined here"));
         }
         Some(Type::Struct(name.text.as_str().into()))
+    }
+}
+
+/// All that an expression lends, from left to right, with the number of the argument it is in.
+fn collect_lent<'a>(node: &'a Expr, at: usize, found: &mut Vec<(usize, &'a Expr)>) {
+    if matches!(node.kind, ExprKind::Lend(_)) {
+        found.push((at, node));
+    }
+    for part in node.children() {
+        collect_lent(part, at, found);
     }
 }

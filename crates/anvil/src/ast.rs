@@ -46,6 +46,34 @@ pub enum ExprKind {
     Fill { length: u32, value: Box<Expr> },
     Index { base: Box<Expr>, index: Box<Expr> },
     Field { base: Box<Expr>, name: Name },
+    /// An argument that the called function can change. The place is a Name, or an Index or Field that starts at one.
+    Lend(Box<Expr>),
+}
+
+impl Expr {
+    /// The expressions directly inside this one.
+    pub fn children(&self) -> Vec<&Expr> {
+        match &self.kind {
+            ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Str(_) | ExprKind::Name(_) => Vec::new(),
+            ExprKind::Unary { operand: part, .. }
+            | ExprKind::Fill { value: part, .. }
+            | ExprKind::Field { base: part, .. }
+            | ExprKind::Lend(part) => vec![part],
+            ExprKind::Binary { left, right, .. } => vec![left, right],
+            ExprKind::Index { base, index } => vec![base, index],
+            ExprKind::Call { args: parts, .. } | ExprKind::Array(parts) => parts.iter().collect(),
+            ExprKind::Make { fields, .. } => fields.iter().map(|init| &init.value).collect(),
+        }
+    }
+
+    /// The Name that a place starts at, or None if the expression is not a place.
+    pub fn root(&self) -> Option<&Expr> {
+        let mut node = if let ExprKind::Lend(place) = &self.kind { place } else { self };
+        while let ExprKind::Index { base, .. } | ExprKind::Field { base, .. } = &node.kind {
+            node = base;
+        }
+        matches!(node.kind, ExprKind::Name(_)).then_some(node)
+    }
 }
 
 /// The value for one field of a new structure.
@@ -87,6 +115,8 @@ pub enum StmtKind {
 pub struct Param {
     pub span: Span,
     pub name: String,
+    /// The caller lends a variable. Never for a field.
+    pub mutable: bool,
     pub ty: TypeNode,
 }
 

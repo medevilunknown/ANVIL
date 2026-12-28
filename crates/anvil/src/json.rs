@@ -235,7 +235,7 @@ fn named(name: &Name) -> [(&'static str, String); 2] {
 }
 
 fn param(p: &Param) -> String {
-    node("Param", p.span, &[("name", quote(&p.name)), ("type", ty(&p.ty))])
+    node("Param", p.span, &[("name", quote(&p.name)), ("mutable", p.mutable.to_string()), ("type", ty(&p.ty))])
 }
 
 fn structure(s: &Struct) -> String {
@@ -311,6 +311,7 @@ fn expr(e: &Expr) -> String {
             ("Make", vec![text, at, ("fields", fields)])
         }
         ExprKind::Array(items) => ("Array", vec![("items", list(items, expr))]),
+        ExprKind::Lend(place) => ("Lend", vec![("place", expr(place))]),
         ExprKind::Fill { length, value } => ("Fill", vec![("length", length.to_string()), ("value", expr(value))]),
         ExprKind::Index { base, index } => ("Index", vec![("base", expr(base)), ("index", expr(index))]),
         ExprKind::Field { base, name } => {

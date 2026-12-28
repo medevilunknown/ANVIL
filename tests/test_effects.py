@@ -89,12 +89,10 @@ class Observer(interpreter.Interpreter):
         self.name(value)
         return value
 
-    def value(self, node, env):
-        value = super().value(node, env)
-        if isinstance(node, (ast.Array, ast.Fill, ast.Make)):
-            if any(id(part) in self.owned for part in (value.values() if isinstance(value, dict) else value)):
-                self.note('copy')
-        return value
+    def give(self, value):
+        if id(value) in self.owned:
+            self.note('copy')
+        return super().give(value)
 
     def output(self, data):
         self.note('io')
@@ -108,11 +106,7 @@ class Observer(interpreter.Interpreter):
         for arg in args:
             self.name(arg)
         try:
-            result = super().call(name, args)
-            if id(result) in self.owned:
-                self.note('copy')
-                result = super().own(result)
-            return result
+            return super().call(name, args)
         finally:
             self.stack.pop()
 
