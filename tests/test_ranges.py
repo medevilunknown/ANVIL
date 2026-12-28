@@ -26,7 +26,7 @@ def kept(text):
     """The checks of all functions that are still made, as they appear in the C code."""
     code = emit_c.emit(module(text)).split('\nint main(void)')[0]
     bodies = code[code.index('mend_main(void);'):]
-    return re.findall(r'anvil_(add|sub|mul|div|rem|neg|index)\(', bodies)
+    return re.findall(r'anvil_(add|sub|mul|div|rem|neg|index|narrow)\(', bodies)
 
 
 class Stop(Exception):
@@ -111,6 +111,10 @@ class Machine:
         elif op in ('eq', 'ne', 'lt', 'le', 'gt', 'ge'):
             return {'eq': a[0] == a[1], 'ne': a[0] != a[1], 'lt': a[0] < a[-1], 'le': a[0] <= a[-1],
                     'gt': a[0] > a[-1], 'ge': a[0] >= a[-1]}[op]
+        elif op == 'widen':
+            return a[0]
+        elif op == 'narrow':
+            return self.checked(item, left_out, 0 <= a[0] <= 255, a[0])
         elif op == 'not':
             return not a[0]
         elif op == 'index':
@@ -158,6 +162,10 @@ def loops(seed):
             return f'-({value()})'
         if kind < .75:
             return 'list.len'
+        if kind < .8:
+            return f'i64(u8(0 + {value()}))'
+        if kind < .84:
+            return f'i64(u8({value()} % 256))'
         return f'({value()} {pick.choice("+++---*/%")} {value()})'
 
     def condition(depth=2):
@@ -232,6 +240,10 @@ class Ranges(unittest.TestCase):
             ('numbers', 'print(2 * 3 + 4) print(-(5))', []),
             ('too large', 'print(9223372036854775807 + 1)', ['add']),
             ('unknown', 'print(n + 1) print(n * 2) print(-n) print(n - 1)', ['add', 'mul', 'neg', 'sub']),
+            ('a byte', 'let b = u8(n) print(i64(b) + 1) let mut c = [256 of 0] c[i64(b)] = 1 print(u8(n))', ['narrow']),
+            ('a byte from an array', 'let c = [2 of u8(1)] let mut d = [256 of 0] d[i64(c[1])] = 1 print(u8(i64(c[0]) / 2))', []),
+            ('one too many for a byte', 'let b = u8(n) print(u8(i64(b) + 1)) print(u8(256 * i64(b)))', ['narrow'] * 3),
+            ('a remainder as a byte', 'if n >= 0 { print(u8(n % 256)) print(u8(n % 257)) } print(u8(n % 256))', ['narrow'] * 2),
             ('equal', 'if n == 3 { a[n] = 1 }', []),
             ('not', 'if !(n < 0) { if !(n >= 10) { a[n] = 1 } }', []),
         ]:

@@ -1,0 +1,51 @@
+struct Pixel { red: u8, green: u8, name: str, blue: u8 }
+
+// How often each byte appears. The index is always inside, because a byte has 256 values.
+@deny(io, recursion)
+fn tally(bytes: [6 of u8]) -> [256 of i64] {
+    let mut found = [256 of 0]
+    let mut i = 0
+    while i < bytes.len {
+        found[i64(bytes[i])] = found[i64(bytes[i])] + 1
+        i = i + 1
+    }
+    return found
+}
+
+fn brighter(mut row: [2 of Pixel], by: i64) {
+    let mut i = 0
+    while i < row.len {
+        row[i].red = u8((i64(row[i].red) + by) % 256)
+        i = i + 1
+    }
+}
+
+fn largest(a: u8, b: u8) -> u8 {
+    if a > b { return a }
+    return b
+}
+
+fn main() {
+    print(u8(0))
+    print(u8(255))
+    let small = u8(7)
+    let mut other: u8 = small
+    print(small == other)
+    other = u8(i64(other) * 30)
+    print(other)
+    print(i64(other) * 1000)
+    print(small < other && !(small >= other) && small != other)
+    print(largest(small, other))
+    let found = tally([u8(1), u8(255), u8(1), u8(0), u8(255), u8(1)])
+    print(found[0] * 100 + found[1] * 10 + found[255])
+    let mut row = [2 of Pixel(red: u8(250), green: u8(2), name: "p", blue: u8(3))]
+    brighter(mut row, 10)
+    print(row[1].red)
+    print(row[0].blue)
+    // The names are only special before a parenthesis.
+    let u8 = 5
+    let i64 = u8 + 1
+    print(i64)
+    print(u8(i64))
+    u8(3)
+}

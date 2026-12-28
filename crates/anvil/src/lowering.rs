@@ -360,6 +360,10 @@ impl Lowerer<'_> {
             ExprKind::Bool(value) => Op::Const(Constant::Bool(*value)),
             ExprKind::Str(value) => Op::Const(Constant::Str(value.clone())),
             ExprKind::Name(_) => Op::Load(self.slot(node.span)),
+            ExprKind::Call { name, args } if Type::conversion(&name.text).is_some() => {
+                let value = self.value(&args[0]);
+                if name.text == "u8" { Op::Narrow(value) } else { Op::Widen(value) }
+            }
             ExprKind::Call { name, args } => {
                 let args = args.iter().map(|arg| self.operand(arg)).collect();
                 self.called(&name.text, args)

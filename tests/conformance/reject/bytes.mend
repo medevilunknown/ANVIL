@@ -1,0 +1,28 @@
+fn u8() {}
+fn i64(n: i64) {}
+fn f(n: i64) {}
+fn main() {
+    let b: u8 = 10
+    let c = u8(10)
+    print(c + 1)
+    print(1 + c)
+    print(c + c)
+    print(-c)
+    print(c == 10)
+    print(10 < c)
+    print(c < 10)
+    print(u8(256))
+    print(u8(-1))
+    print(u8(true))
+    print(u8(c))
+    print(i64(3))
+    print(u8())
+    print(i64(c, c))
+    f(c)
+    let mut a = [2 of c]
+    print(a[c])
+    a[0] = 1
+    print(u8(mut a))
+    print(!c)
+    print("a" == "b")
+}

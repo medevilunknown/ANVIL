@@ -1,0 +1,8 @@
+fn next(b: u8) -> u8 {
+    return u8(i64(b) + 1)
+}
+
+fn main() {
+    print(next(u8(254)))
+    print(next(u8(255)))
+}

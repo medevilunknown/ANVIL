@@ -3,16 +3,17 @@ import random
 import re
 
 EDGE = [0, 1, 2, 3, 7, -1, -2, 2 ** 31, 2 ** 62, 2 ** 63 - 1, -2 ** 63]
-SCALARS = ['i64', 'i64', 'bool', 'str']
+SCALARS = ['i64', 'i64', 'u8', 'bool', 'str']
 STRUCTS = {
     'Pair': {'a': 'i64', 'b': 'bool'},
+    'Dot': {'x': 'u8', 'y': 'i64', 'z': 'u8'},
     'Item': {'name': 'str', 'pair': 'Pair', 'len': 'i64'},
     'Board': {'on': 'bool', 'rows': '[2 of [3 of i64]]', 'items': '[2 of Item]'},
 }
-COMPOSITES = ['[1 of i64]', '[2 of i64]', '[3 of i64]', '[2 of bool]', '[200 of bool]', '[2 of str]',
+COMPOSITES = ['[1 of i64]', '[2 of i64]', '[3 of i64]', '[2 of bool]', '[200 of bool]', '[2 of str]', '[3 of u8]', '[2 of Dot]', 'Dot',
               '[2 of [3 of i64]]', '[3 of Pair]', '[2 of Item]', 'Pair', 'Item', 'Board']
 # Those that parameters and results have.
-PASSED = ['[2 of i64]', '[3 of i64]', '[200 of bool]', '[2 of [3 of i64]]', '[2 of Item]', 'Pair', 'Item', 'Board']
+PASSED = ['[3 of u8]', 'Dot', '[2 of i64]', '[3 of i64]', '[200 of bool]', '[2 of [3 of i64]]', '[2 of Item]', 'Pair', 'Item', 'Board']
 
 
 def split(ty):
@@ -54,6 +55,8 @@ class Generator:
                 return f'[{length} of {self.expression(element, scope, 0)}]'
             if ty == 'i64':
                 return str(pick.choice(EDGE) if pick.random() < .04 else pick.randint(-20, 20))
+            if ty == 'u8':
+                return f'u8({pick.choice([0, 1, 7, 128, 255])})'
             return pick.choice(['true', 'false']) if ty == 'bool' else pick.choice(['"a"', '"é\\n"', '""'])
         def sub(t):
             return self.expression(t, scope, depth - 1)
@@ -79,18 +82,24 @@ class Generator:
                 return f'{sub(pick.choice([c for c in COMPOSITES if c[0] == "["]))}.len'
             if pick.random() < .1:
                 return f'-({sub(ty)})'
+            if pick.random() < .1:
+                return f'i64({sub("u8")})'
             if pick.random() < .2:
                 # Mostly safe divisors, so many programs run to completion.
                 divisor = sub(ty) if pick.random() < .1 else pick.choice(['3', '-4', '7'])
                 return f'({sub(ty)} {pick.choice("/%")} {divisor})'
             return f'({sub(ty)} {pick.choice("+-*")} {sub(ty)})'
+        if ty == 'u8':
+            # Mostly numbers that fit. The checker rejects a literal that does not, so a literal gets an operator.
+            return f'u8(0 + {sub("i64")})' if pick.random() < .1 else f'u8(({sub("i64")} % 100) + {pick.randint(99, 156)})'
         if ty == 'bool':
             kind = pick.randrange(4)
             if kind == 0:
                 return '!' + sub(ty)
             if kind == 1:
                 return f'({sub(ty)} {pick.choice(["&&", "||", "==", "!="])} {sub(ty)})'
-            return f'({sub("i64")} {pick.choice(["<", "<=", ">", ">=", "==", "!="])} {sub("i64")})'
+            number = 'u8' if pick.random() < .2 else 'i64'
+            return f'({sub(number)} {pick.choice(["<", "<=", ">", ">=", "==", "!="])} {sub(number)})'
         return sub(ty)
 
     def arguments(self, params, scope, depth):
@@ -197,9 +206,9 @@ class Generator:
         # The order of declarations does not matter.
         self.random.shuffle(text)
         for n in range(3):
-            params = [self.random.choice(['i64', 'bool', *PASSED]) for _ in range(self.random.randrange(4))]
+            params = [self.random.choice(['i64', 'u8', 'bool', *PASSED]) for _ in range(self.random.randrange(4))]
             params = [(t, composite(t) and self.random.random() < .5) for t in params]
-            result = self.random.choice(['i64', 'bool', 'str', *PASSED])
+            result = self.random.choice(['i64', 'u8', 'bool', 'str', *PASSED])
             scope = {self.fresh(): param for param in params}
             signature = ', '.join(f'{"mut " if m else ""}{name}: {t}' for name, (t, m) in scope.items())
             text.append(f'fn f{n}({signature}) -> {result} {{')
@@ -220,14 +229,14 @@ def mutate(text, seed):
     junk = ['(', ')', '{', '}', '"', '\\', '-', '<', '&', '9' * 19, '08', 'let', 'if', 'else', 'return',
             'é', '\t', '\n', '//', ',', '\\ud800', '->', 'fn', '=', '!', '\0', '\u00a0', '@', '@deny(io)', '@deny(',
             '[', ']', '.', '.len', ' of ', '[0]', '[2 of ', '[]', '[0 of 1]',
-            'struct', 'struct S {', 'mut ', 'a:', ': ', 'Pair(', '.a', ' = ']
+            'struct', 'struct S {', 'mut ', 'a:', ': ', 'Pair(', '.a', ' = ', 'u8(', 'i64(']
     for _ in range(pick.randint(1, 3)):
         at, size = pick.randrange(len(text) + 1), pick.choice([0, 0, 1, 5])
         text = text[:at] + pick.choice(junk) + text[at + size:]
     return text
 
 
-SWAPS = [('i64', 'bool', 'str', 'unit'), ('true', '1', '"a"'), ('mut ', ''), ('return ', 'print'),
+SWAPS = [('i64', 'u8', 'bool', 'str', 'unit'), ('u8(', 'i64(', 'f0(', '(', 'u8(300 + ', 'u8(256), u8('), ('true', '1', '"a"'), ('mut ', ''), ('return ', 'print'),
          ('[2 of i64]', '[3 of i64]', '[2 of bool]', '[2 of [1 of i64]]', 'i64'), ('.len', '.size', '[0]', '[7]', '[-1]'),
          ('+', '-', '*', '<', '>=', '==', '!=', '&&', '||'), ('main', 'f0', 'f1', 'f2', 'f9'),
          ('Pair', 'Item', 'Board', 'i64', 'f0', 'Pear'), ('a:', 'b:', 'on:', 'name:'), ('.a', '.b', '.pair', '.rows', '[0]', '.len')]

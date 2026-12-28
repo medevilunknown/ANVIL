@@ -115,7 +115,7 @@ class Observer(interpreter.Interpreter):
         return super().fit(value, node)
 
     def trap(self, reason, node):
-        if reason != 'index out of range':
+        if reason not in ('index out of range', 'number does not fit in u8'):
             self.note('arithmetic')
         super().trap(reason, node)
 
@@ -244,6 +244,12 @@ fn main() {}
             ('update denies recursion but can reach it', ['update calls step, which leads back to update']),
             ('update denies arithmetic but can reach it', ['update calls step', 'step uses +, which may trap'])])
         self.assertEqual(caught.exception.notes[1][0], (text.index('print'), text.index(' update(n) }')))
+
+    def test_a_conversion_is_not_arithmetic(self):
+        found = summary('fn f(n: i64) -> u8 { return u8(n) } fn main() { let b = f(300) let n = i64(b) }')
+        self.assertEqual((found['f'], found['main']), ({}, {}))
+        found = summary('fn f(n: i64) -> u8 { return u8(n + 1) } fn main() { }')
+        self.assertEqual(set(found['f']), {'arithmetic'})
 
     def test_long_call_chains(self):
         n = 5000

@@ -125,6 +125,10 @@ pub enum Op {
     Binary(BinaryOp, Register, Register),
     Neg(Register),
     Not(Register),
+    /// Make a u8 from an i64, after checking that it fits.
+    Narrow(Register),
+    /// Make an i64 from a u8.
+    Widen(Register),
     Print(Register),
     /// A call that gives an array or structure takes the place for it as an extra last argument.
     Call(String, Vec<Register>),
@@ -138,7 +142,7 @@ pub enum Op {
     Index(Register, Register),
     /// Of the element or field with a constant number.
     Part(Register, usize),
-    /// The i64, bool or str that a register refers to.
+    /// The i64, u8, bool or str that a register refers to.
     Read(Register),
     Write(Register, Register),
     /// Write one value to every element. An array or structure is given by reference.
@@ -156,6 +160,8 @@ impl Op {
             Op::Binary(op, ..) => op.name(),
             Op::Neg(_) => "neg",
             Op::Not(_) => "not",
+            Op::Narrow(_) => "narrow",
+            Op::Widen(_) => "widen",
             Op::Print(_) => "print",
             Op::Call(..) => "call",
             Op::Foreign(..) => "foreign",
@@ -175,7 +181,7 @@ impl Op {
         match self {
             Op::Const(_) | Op::Load(_) | Op::Address(_) | Op::Result => Vec::new(),
             Op::Store(_, arg) | Op::Neg(arg) | Op::Not(arg) | Op::Print(arg) => vec![*arg],
-            Op::Part(arg, _) | Op::Read(arg) => vec![*arg],
+            Op::Part(arg, _) | Op::Read(arg) | Op::Narrow(arg) | Op::Widen(arg) => vec![*arg],
             Op::Binary(_, left, right) => vec![*left, *right],
             Op::Index(first, second) | Op::Write(first, second) | Op::Fill(first, second) | Op::Copy(first, second) => {
                 vec![*first, *second]
@@ -190,7 +196,7 @@ impl Op {
         match self {
             Op::Print(_) => &["io"],
             Op::Foreign(..) => &["unknown"],
-            Op::Neg(_) | Op::Call(..) | Op::Index(..) => &["trap"],
+            Op::Neg(_) | Op::Call(..) | Op::Index(..) | Op::Narrow(_) => &["trap"],
             Op::Binary(op, ..) if op.is_arithmetic() => &["trap"],
             _ => &[],
         }
@@ -497,11 +503,14 @@ impl Validator<'_> {
             Op::Load(slot) => (vec![], self.scalar_slot(&item.op, *slot)?),
             Op::Store(slot, _) => (vec![self.scalar_slot(&item.op, *slot)?], Type::Unit),
             Op::Binary(op, ..) if op.is_arithmetic() => (vec![Type::I64; 2], Type::I64),
-            // Equality also compares two bools.
+            // Two bytes can be compared as well. Equality also compares two bools.
+            Op::Binary(..) if args[0] == Type::U8 => (vec![Type::U8; 2], Type::Bool),
             Op::Binary(BinaryOp::Eq | BinaryOp::Ne, ..) if args[0] == Type::Bool => (vec![Type::Bool; 2], Type::Bool),
             Op::Binary(..) => (vec![Type::I64; 2], Type::Bool),
             Op::Neg(_) => (vec![Type::I64], Type::I64),
             Op::Not(_) => (vec![Type::Bool], Type::Bool),
+            Op::Narrow(_) => (vec![Type::I64], Type::U8),
+            Op::Widen(_) => (vec![Type::U8], Type::I64),
             Op::Print(_) if matches!(args[0], Type::Ref(_)) => return Err(format!("print of {}", args[0])),
             Op::Print(_) => (args.clone(), Type::Unit),
             Op::Address(slot) => match self.slot(*slot)? {
@@ -521,8 +530,8 @@ impl Validator<'_> {
                     }
                     (Op::Fill(..), Type::Array(array)) => (vec![place.clone(), array.element.passed()], Type::Unit),
                     (Op::Part(_, number), _) => (vec![place.clone()], self.part(ty, *number)?.reference()),
-                    (Op::Read(_), Type::I64 | Type::Bool | Type::Str) => (vec![place.clone()], (**ty).clone()),
-                    (Op::Write(..), Type::I64 | Type::Bool | Type::Str) => {
+                    (Op::Read(_), Type::I64 | Type::U8 | Type::Bool | Type::Str) => (vec![place.clone()], (**ty).clone()),
+                    (Op::Write(..), Type::I64 | Type::U8 | Type::Bool | Type::Str) => {
                         (vec![place.clone(), (**ty).clone()], Type::Unit)
                     }
                     (Op::Copy(..), Type::Array(_) | Type::Struct(_)) => (vec![place.clone(); 2], Type::Unit),
