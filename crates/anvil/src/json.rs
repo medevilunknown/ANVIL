@@ -79,6 +79,7 @@ pub fn effects(module: &Module) -> String {
                     ("function", quote(step.function)),
                     ("op", quote(step.item.op.name())),
                     ("callee", callee),
+                    ("bytes", step.copied.map_or("null".into(), |copied| copied.bytes.to_string())),
                     ("span", span(step.item.span)),
                 ])
             });

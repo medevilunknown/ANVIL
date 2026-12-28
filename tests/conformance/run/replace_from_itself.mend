@@ -1,0 +1,54 @@
+// A new value may use the value it replaces in any way. All of it is read before any of it changes.
+struct Pair { a: i64, b: i64 }
+struct Box { pair: Pair, list: [2 of i64] }
+
+fn swapped(p: Pair) -> Pair { return Pair(a: p.b, b: p.a) }
+fn first(p: Pair) -> i64 { return p.a }
+
+fn show(p: Pair) {
+    print(p.a)
+    print(p.b)
+}
+
+fn main() {
+    let mut p = Pair(a: 1, b: 2)
+    p = Pair(a: p.b, b: p.a)
+    show(p)
+    p = swapped(p)
+    show(p)
+    // In an operator, a minus sign, a call, and nested values.
+    p = Pair(a: p.a + 10, b: 0 - p.a)
+    show(p)
+    p = Pair(a: -p.b, b: first(p))
+    show(p)
+    let mut list = [1, 0]
+    // Only in the index.
+    list = [0, [7, 8][list[0]]]
+    print(list[0])
+    print(list[1])
+    list = [list[1], [list[0], 5][0]]
+    print(list[0])
+    print(list[1])
+    list = [9, [3 of list[0]][2]]
+    print(list[1])
+    // A part that is replaced using another part of the same value.
+    let mut box = Box(pair: Pair(a: 1, b: 2), list: [3, 4])
+    box.pair = Pair(a: box.list[1], b: box.pair.a)
+    show(box.pair)
+    box.pair = swapped(box.pair)
+    show(box.pair)
+    box = Box(list: [box.pair.a, box.pair.b], pair: Pair(a: box.list[0], b: box.list[1]))
+    show(box.pair)
+    print(box.list[0])
+    print(box.list[1])
+    let mut rows = [[1, 2], [3, 4]]
+    rows = [rows[1], rows[0]]
+    print(rows[0][0])
+    print(rows[1][1])
+    rows[0] = [rows[0][1], rows[0][0]]
+    print(rows[0][0])
+    print(rows[0][1])
+    rows = [2 of [rows[1][1], rows[0][0]]]
+    print(rows[1][0])
+    print(rows[1][1])
+}

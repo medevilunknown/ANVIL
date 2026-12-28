@@ -8,14 +8,14 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from compiler import anvil, effects, interpreter, lowering
+from compiler import anvil, effects, interpreter, lowering, syntax as ast
 from compiler.source import Diagnostic, Source
 from tests import generate, test_differential
 from tests.test_conformance import frontend, load
 from tests.test_differential import corpus, python_ir
 from tests.test_rust_driver import ANVIL
 
-ALL = {'io', 'arithmetic', 'recursion'}
+ALL = {'io', 'arithmetic', 'recursion', 'copy'}
 
 
 def summary(text):
@@ -47,12 +47,13 @@ def call_graph(seed):
     rng = random.Random(seed)
     count = rng.randint(2, 9)
     calls = {n: [rng.randrange(count) for _ in range(rng.choice((0, 1, 1, 2)))] for n in range(count)}
-    own = {n: {e for e in ('io', 'arithmetic') if rng.random() < 0.2} for n in range(count)}
+    own = {n: {e for e in ('io', 'arithmetic', 'copy') if rng.random() < 0.2} for n in range(count)}
     text = ''
     for n in range(count):
         body = ''.join(f'if a {{ f{g}(b, c, d, false) }} ' for g in calls[n])
         body += 'print("x") ' if 'io' in own[n] else ''
         body += 'let x = 1 + 2 ' if 'arithmetic' in own[n] else ''
+        body += 'let p = [1] let q = p ' if 'copy' in own[n] else ''
         text += f'fn f{n}(a: bool, b: bool, c: bool, d: bool) {{ {body}}}\n'
     return text + 'fn main() { f0(true, true, true, true) }', calls, own
 
@@ -63,10 +64,33 @@ class Observer(interpreter.Interpreter):
     def __init__(self, program, write, seen):
         super().__init__(program, self.output)
         self.sink, self.seen, self.stack = write, seen, []
+        # Values that have a name, or are part of one. They stay referenced, so no id is used twice.
+        self.owned = {}
 
     def note(self, effect):
         for name in self.stack:
             self.seen.setdefault(name, set()).add(effect)
+
+    def name(self, value):
+        if isinstance(value, (dict, list)):
+            self.owned[id(value)] = value
+            for part in value.values() if isinstance(value, dict) else value:
+                self.name(part)
+
+    def own(self, value):
+        """Giving a second name to something that has one takes a copy."""
+        if id(value) in self.owned:
+            self.note('copy')
+        value = super().own(value)
+        self.name(value)
+        return value
+
+    def value(self, node, env):
+        value = super().value(node, env)
+        if isinstance(node, (ast.Array, ast.Fill, ast.Make)):
+            if any(id(part) in self.owned for part in (value.values() if isinstance(value, dict) else value)):
+                self.note('copy')
+        return value
 
     def output(self, data):
         self.note('io')
@@ -77,8 +101,14 @@ class Observer(interpreter.Interpreter):
         self.stack.append(name)
         if again:
             self.note('recursion')
+        for arg in args:
+            self.name(arg)
         try:
-            return super().call(name, args)
+            result = super().call(name, args)
+            if id(result) in self.owned:
+                self.note('copy')
+                result = super().own(result)
+            return result
         finally:
             self.stack.pop()
 
@@ -128,6 +158,37 @@ class Effects(unittest.TestCase):
 
     def test_an_index_is_not_arithmetic(self):
         self.assertEqual(claims(summary('fn main() { let mut a = [1, 2] let i = 9 a[i] = a[i] }')), {'main': set()})
+
+    def test_what_is_a_copy(self):
+        start = 'struct P { x: i64, y: i64 } struct Q { on: bool, p: P } fn made(p: P) -> P { return P(x: p.y, y: p.x) } '
+        for body, size in (
+                ('let b = a', 16), ('let b = a.x', None), ('let b = q.p', 16), ('let b = list[1]', 16),
+                ('let b = q', 24), ('let b = list', 32), ('let b = [a, a]', 16), ('let b = [3 of a]', 48),
+                ('let b = Q(p: a, on: true)', 16), ('let b = [2 of [3 of 0]]', None), ('let b = [3 of P(x: 1, y: 2)]', None),
+                ('let b = made(a)', None), ('made(a)', None), ('let b = made([a][0]).x', 16), ('let b = made(made(a))', None),
+                ('a = P(x: 1, y: 2)', None), ('a = q.p', 16), ('a = made(q.p)', None), ('q.p = made(a)', None),
+                # The new value needs the old one, so it cannot be made in its place.
+                ('a = made(a)', 16), ('a = P(x: a.y, y: a.x)', 16), ('list[0] = made(list[1])', 16),
+                ('list = [2 of made(list[0])]', None), ('list = [2 of list[1]]', 32), ('a.x = a.y', None)):
+            found = summary(start + 'fn main() { let mut a = P(x: 1, y: 2) let mut q = Q(on: true, p: P(x: 1, y: 2)) '
+                                    'let mut list = [2 of P(x: 1, y: 2)] ' + body + ' }')['main']
+            with self.subTest(body):
+                self.assertEqual(found['copy'].bytes if 'copy' in found else None, size)
+
+    def test_a_result_with_a_name_is_copied(self):
+        self.assertEqual(claims(summary('fn f(a: [2 of i64]) -> [2 of i64] { return a } fn main() { let b = f([1, 2]) }')),
+                         {'f': {'copy'}, 'main': {'copy'}})
+
+    def test_a_denied_copy_says_how_large_it_is(self):
+        text = '''fn turned(b: [4 of [4 of i64]]) -> [4 of [4 of i64]] { return [b[3], b[2], b[1], b[0]] }
+@deny(copy) fn step(b: [4 of [4 of i64]]) { let mut c = [4 of [4 of 0]] c = turned(b) }
+@deny(copy) fn again(b: i64) { let mut p = [b, 2] p = [p[1], p[0]] }
+fn main() {}'''
+        with self.assertRaises(Diagnostic) as caught:
+            anvil.to_module(frontend(Source('test.mend', text.encode())))
+        self.assertEqual([(e.message, [note for _, note in e.notes]) for e in caught.exception.errors], [
+            ('step denies copy but can reach it', ['step calls turned', 'turned copies 32 bytes']),
+            ('again denies copy but can reach it', ['again copies 16 bytes, because the new value uses the old one'])])
 
     def test_conditions_are_not_evaluated(self):
         self.assertEqual(claims(summary('fn main() { if false { print(1) } }')), {'main': {'io'}})
@@ -226,6 +287,8 @@ class RustEffects(test_differential.RustParity):
 fn loop() { loop() }
 fn main() {
     show(1 + 2)
+    let a = [1, 2]
+    let b = a
 }
 '''
         with tempfile.TemporaryDirectory() as tmp:
@@ -242,14 +305,16 @@ loop
 main
   io          show at 6:5, print at 2:5
   arithmetic  + at 6:10
+  copy        copy of 16 bytes at 8:13
 ''')
                     done = subprocess.run([*command, 'effects', '--json', str(path)], stdout=subprocess.PIPE, check=True)
                     call, shown = text.index('show(1'), text.index('print')
                     main = json.loads(done.stdout)['functions'][2]
                     self.assertEqual(main['name'], 'main')
                     self.assertEqual(main['effects'][0], {'effect': 'io', 'path': [
-                        {'function': 'main', 'op': 'call', 'callee': 'show', 'span': [call, call + 11]},
-                        {'function': 'show', 'op': 'print', 'callee': None, 'span': [shown, shown + 8]}]})
+                        {'function': 'main', 'op': 'call', 'callee': 'show', 'bytes': None, 'span': [call, call + 11]},
+                        {'function': 'show', 'op': 'print', 'callee': None, 'bytes': None, 'span': [shown, shown + 8]}]})
+                    self.assertEqual(main['effects'][2]['path'][0]['bytes'], 16)
                     # Checking and interpreting enforce contracts too.
                     bad = Path(tmp) / 'bad.mend'
                     bad.write_text('@deny(io) fn main() { print(1) }')

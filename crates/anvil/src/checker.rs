@@ -71,7 +71,7 @@ pub fn check(program: &Program) -> Result<Facts, Vec<Diagnostic>> {
     for function in &program.functions {
         for (at, Name { text, span }) in function.deny.iter().enumerate() {
             if Effect::parse(text).is_none() {
-                report.fail("E0206", *span, format!("unknown effect {text}, expected io, arithmetic or recursion"));
+                report.fail("E0206", *span, format!("unknown effect {text}, expected io, arithmetic, recursion or copy"));
             } else if function.deny[..at].iter().any(|earlier| earlier.text == *text) {
                 report.fail("E0206", *span, format!("{text} is denied twice"));
             }

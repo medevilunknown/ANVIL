@@ -2,7 +2,7 @@
 
 Start here in a new session, after `python3 -m tests.parallel`.
 
-1. The `copy` effect, step 3 of [Mend RFC 0002](https://github.com/medevilunknown/Mend/blob/main/docs/rfcs/0002-arrays-and-structures.md). In the IR, `copy` also appears where a new value is finished before it replaces the old one, as in `a = f(a)`, and `fill` copies when its value is an array or structure. The effect should describe the source, so the lowering has to mark which copies the source asked for. `anvil effects` should show the size, which `layout.measure` gives.
+1. Changing a value in place, question 1 of [Mend RFC 0002](https://github.com/medevilunknown/Mend/blob/main/docs/rfcs/0002-arrays-and-structures.md). It needs an accepted design in Mend first. The `copy` effect now shows where it would help: `board = step(board)` copies the whole board, because `step` reads the old one while it makes the new one.
 2. ([issue 9](https://github.com/medevilunknown/ANVIL/issues/9)) Decide how people get the Rust version: prebuilt executables from CI, and whether Mend pins a binary, a crate or keeps the Python copy. The Python version works offline without a build, so it stays pinned until this is settled.
 3. ([Mend issue 4](https://github.com/medevilunknown/Mend/issues/4)) Decide in a Mend RFC whether a discarded function result should be an error. It is accepted now.
 4. `ir.validate` in Python copies the set of defined registers along every path, so it is slow for one long function with many branches. The Rust version follows only registers used outside their own block. Port that back if it starts to matter.

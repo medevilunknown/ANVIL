@@ -7,7 +7,8 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::Program;
-use crate::ir::{Instruction, Module, Op};
+use crate::ir::{self, Instruction, Module, Op};
+use crate::layout::{measure, measure_all, Sizes, Type};
 use crate::source::{Diagnostic, Lines};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,16 +20,20 @@ pub enum Effect {
     /// Can reach a function that leads back to itself, so the depth of its
     /// calls has no limit known here.
     Recursion,
+    /// Copies an array or a structure that exists already. Making a value, passing
+    /// it to a function and reading a part of it are not copies.
+    Copy,
 }
 
 impl Effect {
-    pub const ALL: [Effect; 3] = [Effect::Io, Effect::Arithmetic, Effect::Recursion];
+    pub const ALL: [Effect; 4] = [Effect::Io, Effect::Arithmetic, Effect::Recursion, Effect::Copy];
 
     pub fn name(self) -> &'static str {
         match self {
             Effect::Io => "io",
             Effect::Arithmetic => "arithmetic",
             Effect::Recursion => "recursion",
+            Effect::Copy => "copy",
         }
     }
 
@@ -42,6 +47,15 @@ impl Effect {
 pub struct Step<'a> {
     pub function: &'a str,
     pub item: &'a Instruction,
+    pub copied: Option<Copied>,
+}
+
+/// What a copying instruction copies.
+#[derive(Clone, Copy, Debug)]
+pub struct Copied {
+    pub bytes: u64,
+    /// A copy only because the new value uses the one it replaces.
+    pub rebuilt: bool,
 }
 
 /// For one function, the instruction that has the effect or calls towards it,
@@ -50,6 +64,8 @@ type Link<'a> = Option<(&'a Instruction, Option<usize>)>;
 
 pub struct Summary<'a> {
     module: &'a Module,
+    /// The instructions that copy, by function.
+    copies: Vec<HashMap<*const Instruction, Copied>>,
     /// By effect, in the order of `Effect::ALL`, then by function.
     found: Vec<Vec<Link<'a>>>,
 }
@@ -57,15 +73,16 @@ pub struct Summary<'a> {
 impl<'a> Summary<'a> {
     /// The effects of a function, each with a shortest path to its cause.
     pub fn of(&self, function: usize) -> Vec<(Effect, Vec<Step<'a>>)> {
-        let path = |links: &[Link<'a>]| {
+        let path = |effect: Effect, links: &[Link<'a>]| {
             let (mut path, mut next) = (Vec::new(), Some(function));
             while let Some((at, (item, callee))) = next.and_then(|at| links[at].map(|link| (at, link))) {
-                path.push(Step { function: &self.module.functions[at].name, item });
+                let copied = self.copies[at].get(&(item as *const _)).filter(|_| effect == Effect::Copy).copied();
+                path.push(Step { function: &self.module.functions[at].name, item, copied });
                 next = callee;
             }
             path
         };
-        let effects = Effect::ALL.into_iter().zip(self.found.iter().map(|links| path(links)));
+        let effects = Effect::ALL.into_iter().zip(&self.found).map(|(effect, links)| (effect, path(effect, links)));
         effects.filter(|(_, path)| !path.is_empty()).collect()
     }
 }
@@ -85,6 +102,9 @@ pub fn summarize(module: &Module) -> Summary<'_> {
         }
     }
     let circle = circles(&calls, &callers);
+    let fields = module.structs.iter().map(|s| (s.name.as_str().into(), s.fields.iter().map(|f| &f.ty).collect()));
+    let sizes = measure_all(&fields.collect());
+    let copies: Vec<_> = module.functions.iter().map(|function| copies(function, &sizes)).collect();
     let causes = |effect: Effect, n: usize, item: &Instruction| match effect {
         Effect::Io => matches!(item.op, Op::Print(_)),
         Effect::Arithmetic => match item.op {
@@ -93,8 +113,9 @@ pub fn summarize(module: &Module) -> Summary<'_> {
             _ => false,
         },
         Effect::Recursion => callee(item).is_some_and(|to| circle[to] == circle[n]),
+        Effect::Copy => copies[n].contains_key(&(item as *const _)),
     };
-    let found = Effect::ALL.into_iter().map(|effect| {
+    let found: Vec<_> = Effect::ALL.into_iter().map(|effect| {
         let mut found: Vec<Link<'_>> =
             (0..count).map(|n| instructions(n).find(|item| causes(effect, n, item)).map(|item| (item, None))).collect();
         // Extend to the callers, one call further each time, so the first path found is a shortest one.
@@ -112,8 +133,30 @@ pub fn summarize(module: &Module) -> Summary<'_> {
             work = further;
         }
         found
-    });
-    Summary { module, found: found.collect() }
+    }).collect();
+    Summary { module, copies, found }
+}
+
+/// The instructions that copy a value.
+fn copies(function: &ir::Function, sizes: &Sizes) -> HashMap<*const Instruction, Copied> {
+    let (mut types, mut unnamed, mut found) = (HashMap::new(), HashSet::new(), HashMap::new());
+    for item in function.blocks.iter().flat_map(|block| &block.instructions) {
+        if let Some((register, Type::Ref(ty))) = &item.result {
+            types.insert(*register, &**ty);
+            if matches!(item.op, Op::Address(slot) if function.slots[slot].name == ir::UNNAMED) {
+                unnamed.insert(*register);
+            }
+        }
+        let (to, from) = match item.op {
+            Op::Copy(to, from) => (to, from),
+            // Filling an array with a new value makes the elements. With an old one it copies.
+            Op::Fill(to, from) if types.contains_key(&from) && !unnamed.contains(&from) => (to, from),
+            _ => continue,
+        };
+        let copied = Copied { bytes: measure(types[&to], sizes).size, rebuilt: unnamed.contains(&from) };
+        found.insert(item as *const _, copied);
+    }
+    found
 }
 
 /// Label the functions so that two have the same label if each can reach the other (Kosaraju).
@@ -176,6 +219,10 @@ pub fn enforce(program: &Program, module: &Module) -> Result<(), Vec<Diagnostic>
 
 fn reason(step: &Step<'_>, last: bool) -> String {
     let name = step.function;
+    if let Some(Copied { bytes, rebuilt }) = step.copied {
+        let why = if rebuilt { ", because the new value uses the old one" } else { "" };
+        return format!("{name} copies {bytes} bytes{why}");
+    }
     match &step.item.op {
         Op::Call(callee, _) if last => format!("{name} calls {callee}, which leads back to {name}"),
         Op::Call(callee, _) => format!("{name} calls {callee}"),
@@ -196,18 +243,19 @@ pub fn to_text(module: &Module, text: &str) -> String {
             let steps: Vec<_> = path
                 .iter()
                 .map(|step| {
-                    let what = match &step.item.op {
-                        Op::Call(name, _) => name,
-                        Op::Binary(op, ..) => op.symbol(),
-                        Op::Neg(_) => "-",
-                        op => op.name(),
+                    let what = match (&step.item.op, step.copied) {
+                        (_, Some(copied)) => format!("copy of {} bytes", copied.bytes),
+                        (Op::Call(name, _), _) => name.clone(),
+                        (Op::Binary(op, ..), _) => op.symbol().into(),
+                        (Op::Neg(_), _) => "-".into(),
+                        (op, _) => op.name().into(),
                     };
                     let (line, column) = lines.position(step.item.span.start);
                     format!("{what} at {line}:{column}")
                 })
                 .collect();
             let end = match path.last() {
-                Some(Step { function, item }) if matches!(item.op, Op::Call(..)) => {
+                Some(Step { function, item, .. }) if matches!(item.op, Op::Call(..)) => {
                     format!(", which leads back to {function}")
                 }
                 _ => String::new(),

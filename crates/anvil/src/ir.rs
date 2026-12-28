@@ -12,6 +12,9 @@ use crate::layout::Type;
 use crate::source::{Lines, Span};
 
 /// Indexes into a function's registers, slots and blocks.
+/// The name of a slot for a value that has none in the source.
+pub const UNNAMED: &str = "[]";
+
 pub type Register = usize;
 pub type SlotId = usize;
 pub type BlockId = usize;

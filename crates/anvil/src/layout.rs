@@ -125,6 +125,25 @@ pub fn measure(ty: &Type, structs: &Sizes) -> Measure {
     Measure { size, align, depth: 0 }
 }
 
+/// Measure every structure, given the types of the fields of each. The checker has limited how deep they go.
+pub fn measure_all(fields: &HashMap<Rc<str>, Vec<&Type>>) -> Sizes {
+    fn visit(name: &Rc<str>, fields: &HashMap<Rc<str>, Vec<&Type>>, found: &mut Sizes) {
+        if found.contains_key(name) {
+            return;
+        }
+        for ty in &fields[name] {
+            if let Type::Struct(inner) = ty.innermost() {
+                visit(inner, fields, found);
+            }
+        }
+        let measure = measure_struct(fields[name].iter().copied(), found);
+        found.insert(name.clone(), measure);
+    }
+    let mut found = Sizes::new();
+    fields.keys().for_each(|name| visit(name, fields, &mut found));
+    found
+}
+
 /// A structure with fields of these types, laid out in order as in C.
 pub fn measure_struct<'a>(types: impl Iterator<Item = &'a Type>, structs: &Sizes) -> Measure {
     let mut whole = Measure { size: 0, align: 1, depth: 0 };
