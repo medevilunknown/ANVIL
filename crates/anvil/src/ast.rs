@@ -12,7 +12,8 @@ pub struct Name {
 #[derive(Debug, PartialEq, Eq)]
 pub enum TypeNode {
     Named(Name),
-    Array { span: Span, length: u32, element: Box<TypeNode> },
+    /// Without a length, it can have any.
+    Array { span: Span, length: Option<u32>, element: Box<TypeNode> },
 }
 
 impl TypeNode {

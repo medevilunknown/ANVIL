@@ -77,7 +77,7 @@ This prints `95`. The length is part of the type, and `[50 of false]` makes 50 c
 trap: index out of range at 5:12
 ```
 
-`let b = a` gives `b` its own elements. Passing an array to a function copies nothing, and no program can tell, because a function cannot change what it is given.
+`let b = a` gives `b` its own elements. Passing an array to a function copies nothing, and no program can tell, because a function cannot change what it is given. A parameter can also leave the length open: `fn largest(a: [i64])` accepts an array of `i64` of any length.
 
 ## Structures
 

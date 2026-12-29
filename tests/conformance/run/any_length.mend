@@ -1,0 +1,76 @@
+// A parameter without a length takes arrays of every length.
+struct Point { x: i64, y: u8 }
+struct Game { rows: [2 of [3 of i64]], names: [2 of str] }
+
+@deny(io, copy)
+fn sum(a: [i64]) -> i64 {
+    let mut total = 0
+    let mut i = 0
+    while i < a.len {
+        total = total + a[i]
+        i = i + 1
+    }
+    return total
+}
+
+@deny(io, copy)
+fn sort(mut a: [i64]) {
+    let mut end = a.len
+    while end > 1 {
+        let mut i = 1
+        while i < end {
+            if a[i - 1] > a[i] {
+                let old = a[i]
+                a[i] = a[i - 1]
+                a[i - 1] = old
+            }
+            i = i + 1
+        }
+        end = end - 1
+    }
+}
+
+@deny(copy)
+fn sorted_sum(mut a: [i64], times: i64) -> i64 {
+    sort(mut a)
+    if times == 0 { return sum(a) + a[0] }
+    return sorted_sum(mut a, times - 1)
+}
+
+fn show(a: [i64]) { let mut i = 0 while i < a.len { print(a[i]) i = i + 1 } }
+fn all(a: [bool]) -> bool { let mut i = 0 while i < a.len { if !a[i] { return false } i = i + 1 } return true }
+fn last(words: [str]) -> str { return words[words.len - 1] }
+fn bytes(a: [u8]) -> i64 { return i64(a[0]) + a.len }
+fn corner(rows: [[3 of i64]]) -> i64 { return rows[rows.len - 1][2] + sum(rows[0]) + rows[0].len }
+fn swap_rows(mut rows: [[3 of i64]]) { let old = rows[0] rows[0] = rows[1] rows[1] = old }
+fn far(mut points: [Point], from: Point) -> i64 {
+    points[1].x = points[0].x + from.x
+    points[0] = from
+    return points[1].x * points.len
+}
+fn double(a: [i64]) -> [2 of i64] { return [a[0] * 2, a[a.len - 1] * 2] }
+
+fn main() {
+    let mut small = [3, 1, 2]
+    let mut large = [5, -4, 9, 0, 7, 7, 1]
+    sort(mut small)
+    sort(mut large)
+    show(small)
+    show(large)
+    print(sum(small) + sum(large))
+    print(sum([10 of 4]))
+    print(sorted_sum(mut large, 3))
+    print(all([true, true]) && !all([3 of false]))
+    print(last(["one", "two", "three"]))
+    print(bytes([5 of u8(200)]))
+    let mut game = Game(rows: [[1, 2, 3], [4, 5, 6]], names: ["left", "right"])
+    print(corner(game.rows))
+    swap_rows(mut game.rows)
+    sort(mut game.rows[0])
+    print(corner(game.rows))
+    print(last(game.names))
+    let mut points = [4 of Point(x: 1, y: u8(2))]
+    print(far(mut points, Point(x: 10, y: u8(3))))
+    print(points[0].x)
+    show(double(double([1, 2, 3])))
+}

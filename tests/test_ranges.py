@@ -111,14 +111,16 @@ class Machine:
         elif op in ('eq', 'ne', 'lt', 'le', 'gt', 'ge'):
             return {'eq': a[0] == a[1], 'ne': a[0] != a[1], 'lt': a[0] < a[-1], 'le': a[0] <= a[-1],
                     'gt': a[0] > a[-1], 'ge': a[0] >= a[-1]}[op]
-        elif op == 'widen':
+        elif op in ('widen', 'view'):
             return a[0]
+        elif op == 'length':
+            return len(a[0][0][a[0][1]])
         elif op == 'narrow':
             return self.checked(item, left_out, 0 <= a[0] <= 255, a[0])
         elif op == 'not':
             return not a[0]
         elif op == 'index':
-            length = split_array(target(types[item.args[0]]))[0]
+            length = len(a[0][0][a[0][1]])
             return self.checked(item, left_out, 0 <= a[1] < length, (a[0][0][a[0][1]], a[1]))
         elif op != 'print':
             value = exact(op, *a)
@@ -195,7 +197,7 @@ def loops(seed):
                 lines.append(f'{name} = {value()}')
         return lines
 
-    return '\n'.join(['fn step(mut list: [10 of i64], n: i64) -> i64 {',
+    return '\n'.join(['fn step(mut list: %s, n: i64) -> i64 {' % pick.choice(['[10 of i64]', '[i64]']),
                       *(f'let mut {name} = {pick.choice([number(), "n"])}' for name in names),
                       *statements(3), f'return {value()}', '}',
                       'fn main() {', 'let mut list = [10 of 1]',
@@ -249,6 +251,18 @@ class Ranges(unittest.TestCase):
         ]:
             with self.subTest(name):
                 text = 'fn g(n: i64) -> i64 { return n } fn f(mut a: [10 of i64], n: i64) { %s } fn main() { let mut a = [10 of 0] f(mut a, 3) }'
+                self.assertEqual(kept(text % body), expected)
+
+    def test_checks_for_an_array_of_any_length(self):
+        for name, body, expected in [
+            ('every element', 'let mut i = 0 while i < a.len { a[i] = i i = i + 1 }', ['index']),
+            ('backwards', 'let mut i = a.len while i > 0 { i = i - 1 a[i] = i }', ['index']),
+            ('a literal', 'print(a[0]) print(a[9])', ['index'] * 2),
+            ('the length is not negative', 'print(-a.len) print(a.len - 1)', []),
+            ('the length can be large', 'print(a.len + 1)', ['add']),
+        ]:
+            with self.subTest(name):
+                text = 'fn f(mut a: [i64]) { %s } fn main() { let mut a = [10 of 0] f(mut a) }'
                 self.assertEqual(kept(text % body), expected)
 
     def test_no_check_that_is_left_out_ever_fails(self):

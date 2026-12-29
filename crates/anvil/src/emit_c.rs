@@ -390,7 +390,7 @@ fn foreign(externs: &[Extern], lines: &Lines, watched: &HashSet<&str>) -> String
                 Type::I64 => "&i64_given_to_a_C_bool",
                 Type::U8 => "&u8_given_to_a_C_bool",
                 Type::Bool => "true",
-                Type::Ref(array) if array.array().is_some_and(|array| array.element == Type::U8) => {
+                Type::Ref(array) if array.element() == Some(&Type::U8) => {
                     "&bytes_given_to_a_C_bool"
                 }
                 _ => "&array_given_to_a_C_bool",
@@ -403,8 +403,15 @@ fn foreign(externs: &[Extern], lines: &Lines, watched: &HashSet<&str>) -> String
                 "static inline void anvil_i64_{name}(void) {{ {given}(void)({name})({args}); }}"
             ));
         }
-        let is_list = |ty: &Type| matches!(ty, Type::Ref(_));
-        let args = params.iter().enumerate().map(|(n, ty)| format!("a{n}{}", if is_list(ty) { "->item" } else { "" }));
+        // An array of any length arrives as the address of its first element.
+        let plain = |ty: &Type| match ty.target().and_then(Type::any_length) {
+            Some(element) => element.clone().reference(),
+            None => ty.clone(),
+        };
+        let params: Vec<_> = params.iter().map(plain).collect();
+        let is_list = |ty: &Type| ty.target().is_some();
+        let item = |ty: &Type| if ty.target().and_then(Type::array).is_some() { "->item" } else { "" };
+        let args = params.iter().enumerate().map(|(n, ty)| format!("a{n}{}", item(ty)));
         let args: Vec<_> = args.collect();
         let params = params.iter().zip(lends).enumerate().map(|(n, (ty, lent))| {
             format!("{}{}", if is_list(ty) && !lent { "const " } else { "" }, declare(ty, &format!("a{n}")))
@@ -492,6 +499,10 @@ fn definitions(module: &Module, structs: &Structs) -> Vec<String> {
                 define(&array.element, structs, seen, out);
                 format!("{}[{}];", declare(&array.element, "item"), array.length)
             }
+            Type::Any(element) => {
+                define(element, structs, seen, out);
+                declare(&(**element).clone().reference(), "item") + "; int64_t size;"
+            }
             Type::Struct(name) => {
                 let fields = structs[&**name];
                 fields.iter().for_each(|field| define(&field.ty, structs, seen, out));
@@ -500,7 +511,8 @@ fn definitions(module: &Module, structs: &Structs) -> Vec<String> {
             }
             _ => unreachable!("only these have parts"),
         };
-        out.push(format!("typedef struct {{ {body} }} {};", c_type(ty)));
+        let name = if ty.any_length().is_some() { c_type(&ty.clone().reference()) } else { c_type(ty) };
+        out.push(format!("typedef struct {{ {body} }} {name};"));
         seen.insert(ty.clone());
     }
     let (mut seen, mut out) = (HashSet::new(), Vec::new());
@@ -553,7 +565,13 @@ fn c_type(ty: &Type) -> String {
         Type::Str => "anvil_str".into(),
         Type::Unit => "void".into(),
         Type::Struct(name) => format!("mend_{name}"),
+        Type::Ref(ty) if ty.any_length().is_some() => c_type(ty),
         Type::Ref(ty) => c_type(ty) + " *",
+        Type::Any(element) => {
+            // An address and a length. Other names have a number in this place.
+            let name = c_type(element);
+            format!("anvil_any_{}", name.strip_prefix("anvil_").unwrap_or(&name))
+        }
         Type::Array(_) => {
             // Every length comes before the name of the innermost type, so two types never share a name. A structure
             // and a function cannot either.
@@ -602,7 +620,7 @@ fn function(f: &Function, types: &Types, lines: &Lines, frames: &Frames) -> Stri
         let zero = match slot.ty {
             Type::Bool => " = false",
             Type::Str => " = {0, 0}",
-            Type::Array(_) | Type::Struct(_) => "",
+            Type::Array(_) | Type::Any(_) | Type::Struct(_) => "",
             _ => " = 0",
         };
         line(format!("  {}{zero};", declare(&slot.ty, &format!("s{n}"))));
@@ -656,15 +674,27 @@ fn instruction(item: &Instruction, f: &Function, types: &Types, lines: &Lines, s
             return format!("for (size_t i = 0; i < {length}; i++) r{place}->item[i] = {star}r{value}");
         }
         Op::Copy(place, source) => return format!("*r{place} = *r{source}"),
-        Op::Index(place, index) if !types.needs_check(item) => format!("&r{place}->item[r{index}]"),
+        Op::Index(place, index) if !types.needs_check(item) => {
+            let dot = if target(place).any_length().is_some() { "." } else { "->" };
+            format!("&r{place}{dot}item[r{index}]")
+        }
         Op::Index(place, index) => {
             let (line, column) = lines.position(item.span.start);
-            format!("&r{place}->item[anvil_index(r{index}, {}, {line}, {column})]", array(place).length)
+            match target(place).array() {
+                Some(array) => format!("&r{place}->item[anvil_index(r{index}, {}, {line}, {column})]", array.length),
+                None => format!("&r{place}.item[anvil_index(r{index}, r{place}.size, {line}, {column})]"),
+            }
         }
         Op::Part(place, number) => match target(place) {
             Type::Struct(name) => format!("&r{place}->mend_{}", structs[&**name][*number].name),
             _ => format!("&r{place}->item[{number}]"),
         },
+        Op::View(place) => {
+            let array = array(place);
+            let ty = Type::Any(array.element.clone().into());
+            format!("({}){{r{place}->item, {}}}", c_type(&ty), array.length)
+        }
+        Op::Length(place) => format!("r{place}.size"),
         Op::Read(place) => format!("*r{place}"),
         Op::Address(slot) if *slot < f.params => format!("s{slot}"),
         Op::Address(slot) => format!("&s{slot}"),
@@ -676,7 +706,8 @@ fn instruction(item: &Instruction, f: &Function, types: &Types, lines: &Lines, s
             format!("mend_{name}({})", args.join(", "))
         }
         Op::Foreign(name, args) => {
-            let args: Vec<_> = args.iter().map(|arg| format!("r{arg}")).collect();
+            let any = |arg| types.of[arg].target().and_then(Type::any_length).is_some();
+            let args: Vec<_> = args.iter().map(|arg| format!("r{arg}{}", if any(arg) { ".item" } else { "" })).collect();
             format!("anvil_c_{name}({})", args.join(", "))
         }
         Op::Not(value) => format!("!r{value}"),

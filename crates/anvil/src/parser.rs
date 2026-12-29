@@ -232,8 +232,12 @@ impl Parser {
             return Ok(TypeNode::Named(self.name()?));
         }
         self.enter()?;
-        let Kind::Int(length) = self.tokens[self.at].kind else { return self.fail(LITERAL_LENGTH) };
-        let length = self.length(length)?;
+        let length = match self.tokens[self.at].kind {
+            Kind::Int(length) => Some(self.length(length)?),
+            Kind::Name(_) if !self.is_of(self.at + 1) && !self.is_of(self.at) => None,
+            Kind::Fixed("[") if !self.is_of(self.at) => None,
+            _ => return self.fail(LITERAL_LENGTH),
+        };
         let element = Box::new(self.ty()?);
         self.leave();
         let end = self.expect("]")?;

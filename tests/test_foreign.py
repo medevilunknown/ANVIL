@@ -225,6 +225,7 @@ static inline int64_t narrow(const int32_t *list) { return list[0]; }
 static inline int64_t natural(const uint64_t *list) { return list[0] != 0; }
 static inline int64_t flag(bool b) { return b; }
 static inline int64_t number(int64_t n) { return n; }
+static inline void letters(unsigned char *list, int64_t n) { for (int64_t i = 0; i < n; i++) list[i] = (unsigned char)(250 + i); }
 static inline int64_t nested(const int64_t (*rows)[2]) { return rows[1][1]; }
 '''
 
@@ -250,6 +251,32 @@ fn main() {
                 with self.subTest(driver, flags=flags):
                     done = self.anvil(driver, 'run', name, *flags)
                     self.assertEqual((done.returncode, done.stdout, done.stderr), (0, b'10\n20\n11\n10\n7\n', b''))
+        self.assertEqual(*(self.anvil(driver, 'emit-c', name).stdout for driver in ('python', list(self.drivers)[-1])))
+        for action in (('emit-ir', name, '--json'), ('emit-ast', name), ('effects', name, '--json')):
+            self.assertEqual(*(json.loads(self.anvil(d, *action).stdout) for d in ('python', list(self.drivers)[-1])))
+
+    def test_arrays_of_any_length(self):
+        (self.tmp / 'arrays.h').write_text(self.ARRAYS)
+        name = self.write('''extern "arrays.h" fn sum(list: [i64], n: i64) -> i64
+extern "arrays.h" fn twice(from: [i64], mut to: [i64], n: i64)
+extern "arrays.h" fn any(memory: [i64]) -> i64
+extern "arrays.h" fn letters(mut list: [u8], n: i64)
+struct Game { score: i64, rows: [2 of [3 of i64]] }
+fn total(list: [i64]) -> i64 { return sum(list, list.len) }
+fn double(from: [i64], mut to: [i64]) { if from.len <= to.len { twice(from, mut to, from.len) } }
+fn main() {
+    print(total([1, 2, 3])) print(total([100 of 2])) print(sum([4, 5], 2)) print(any([0]))
+    let mut game = Game(score: 7, rows: [2 of [1, 1, 1]])
+    double([5, 6], mut game.rows[1]) print(total(game.rows[1])) print(total(game.rows[0])) print(game.score)
+    let mut bytes = [3 of u8(0)]
+    letters(mut bytes, bytes.len) print(bytes[2])
+}
+''')
+        for driver in self.drivers:
+            for flags in ((), ('--test-claims',)):
+                with self.subTest(driver, flags=flags):
+                    done = self.anvil(driver, 'run', name, *flags)
+                    self.assertEqual((done.returncode, done.stdout, done.stderr), (0, b'6\n200\n9\n1\n23\n3\n7\n252\n', b''))
         self.assertEqual(*(self.anvil(driver, 'emit-c', name).stdout for driver in ('python', list(self.drivers)[-1])))
         for action in (('emit-ir', name, '--json'), ('emit-ast', name), ('effects', name, '--json')):
             self.assertEqual(*(json.loads(self.anvil(d, *action).stdout) for d in ('python', list(self.drivers)[-1])))
@@ -316,6 +343,11 @@ fn main() {
         for what, text in {'C may change what is not lent': 'changes(a: [2 of i64]) -> i64', 'smaller elements': 'narrow(a: [2 of i64]) -> i64',
                            'elements without a sign': 'natural(a: [2 of i64]) -> i64', 'an array for a bool': 'flag(a: [2 of i64]) -> i64',
                            'a lent array for a bool': 'flag(mut a: [2 of i64]) -> i64', 'an array for a number': 'number(a: [2 of i64]) -> i64',
+                           'C may change what is not lent, any length': 'changes(a: [i64]) -> i64',
+                           'smaller elements, any length': 'narrow(a: [i64]) -> i64',
+                           'elements without a sign, any length': 'natural(a: [i64]) -> i64',
+                           'any length for a bool': 'flag(mut a: [i64]) -> i64', 'any length for a number': 'number(a: [i64]) -> i64',
+                           'bytes of any length for numbers': 'sum(a: [u8], n: i64) -> i64',
                            'a number for an array': 'sum(a: i64, n: i64) -> i64', 'rows': 'nested(a: [4 of i64]) -> i64'}.items():
             name = self.write(f'extern "arrays.h" fn {text}\nfn main() {{ }}')
             for driver in self.drivers:

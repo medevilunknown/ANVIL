@@ -18,6 +18,8 @@ pub enum Type {
     /// The result of a function that returns nothing. It has no name in source.
     Unit,
     Array(Rc<Array>),
+    /// An array of any length with these elements, which only a parameter can have. A reference to it has the length.
+    Any(Rc<Type>),
     /// A structure, by name.
     Struct(Rc<str>),
     /// A register that refers to a value. Only in the IR.
@@ -39,6 +41,21 @@ impl Type {
         if let Type::Array(array) = self { Some(array) } else { None }
     }
 
+    /// The element type of an array of any length.
+    pub fn any_length(&self) -> Option<&Type> {
+        if let Type::Any(element) = self { Some(element) } else { None }
+    }
+
+    /// The element type of any array.
+    pub fn element(&self) -> Option<&Type> {
+        self.array().map(|array| &array.element).or(self.any_length())
+    }
+
+    /// What a register refers to.
+    pub fn target(&self) -> Option<&Type> {
+        if let Type::Ref(ty) = self { Some(ty) } else { None }
+    }
+
     /// The type inside all arrays.
     pub fn innermost(&self) -> &Type {
         let mut ty = self;
@@ -50,7 +67,7 @@ impl Type {
 
     /// Whether values of the type have parts: an array or a structure.
     pub fn is_composite(&self) -> bool {
-        matches!(self, Type::Array(_) | Type::Struct(_))
+        matches!(self, Type::Array(_) | Type::Any(_) | Type::Struct(_))
     }
 
     /// The type of a register that refers to such a value.
@@ -94,7 +111,8 @@ impl Type {
             TypeNode::Named(name) => {
                 Type::scalar(&name.text).unwrap_or_else(|| Type::Struct(name.text.as_str().into()))
             }
-            TypeNode::Array { length, element, .. } => Type::array_of(*length, Type::parse(element)),
+            TypeNode::Array { length: Some(length), element, .. } => Type::array_of(*length, Type::parse(element)),
+            TypeNode::Array { length: None, element, .. } => Type::Any(Rc::new(Type::parse(element))),
         }
     }
 }
@@ -108,6 +126,7 @@ impl fmt::Display for Type {
             Type::Str => f.write_str("str"),
             Type::Unit => f.write_str("unit"),
             Type::Array(array) => write!(f, "[{} of {}]", array.length, array.element),
+            Type::Any(element) => write!(f, "[{element}]"),
             Type::Struct(name) => f.write_str(name),
             Type::Ref(ty) => write!(f, "&{ty}"),
         }
@@ -137,7 +156,7 @@ pub fn measure(ty: &Type, structs: &Sizes) -> Measure {
             return Measure { size: size.saturating_mul(array.length.into()), align, depth: depth + 1 };
         }
         Type::Struct(name) => return structs[name],
-        Type::Unit | Type::Ref(_) => unreachable!("only values are measured"),
+        Type::Unit | Type::Any(_) | Type::Ref(_) => unreachable!("only values are measured"),
     };
     Measure { size, align, depth: 0 }
 }
