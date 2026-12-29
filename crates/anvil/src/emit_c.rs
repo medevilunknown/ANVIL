@@ -209,21 +209,112 @@ const TRUNCATE: &str = r#"static inline int64_t anvil_truncate(double value, int
   return (int64_t)value;
 }"#;
 
-const PRINT_F64: &str = r#"/* The fewest digits that give the same number when read back. */
+const OUTPUT: &str = r#"/* Without this, the C library allocates memory for the first output. On a terminal every line appears at once. */
+#if defined(__unix__) || defined(__APPLE__)
+#include <unistd.h>
+static void anvil_output(void) {
+  static char buffer[1 << 16];
+  setvbuf(stdout, buffer, isatty(1) ? _IOLBF : _IOFBF, sizeof buffer);
+}
+#else
+static void anvil_output(void) {}
+#endif"#;
+
+const PRINT_F64: &str = r#"/* Whole numbers with n parts of 32 bits, the smallest first. */
+static void anvil_times(int n, uint32_t *a, uint32_t factor, int count) {
+  while (count > 0) {
+    uint32_t step = 1;
+    for (; count > 0 && step <= UINT32_MAX / factor; count--) step *= factor;
+    uint64_t carry = 0;
+    for (int i = 0; i < n; i++) {
+      carry += (uint64_t)a[i] * step;
+      a[i] = (uint32_t)carry;
+      carry >>= 32;
+    }
+  }
+}
+
+/* Whether a + b is more than c, less, or the same: 1, -1 or 0. */
+static int anvil_order(int n, const uint32_t *a, const uint32_t *b, const uint32_t *c) {
+  int64_t left = 0;
+  for (int i = n - 1; i >= 0; i--) {
+    left = left * 4294967296 + a[i] + b[i] - c[i];
+    if (left > 0) return 1;
+    if (left < -1) return -1;
+  }
+  return (int)left;
+}
+
+/* The fewest digits that give the same number when read back. The C library could do it, but it allocates memory.
+   The number is rest / unit. Whatever is less than half a step away, up or down, is read back as this number. */
 static void anvil_print_f64(double value) {
-  char text[32];
-  int digits = 0;
-  if (value != value || value > DBL_MAX || value < -DBL_MAX) {
-    if (puts(value != value ? "nan" : value > 0 ? "inf" : "-inf") < 0) exit(1);
+  static const uint32_t zero[36];
+  uint32_t rest[36] = {0}, unit[36] = {4}, up[36] = {2}, down[36] = {2};
+  union { double value; uint64_t bits; } both = {value};
+  uint64_t part = both.bits & 0xfffffffffffff;
+  int e = (int)(both.bits >> 52 & 0x7ff), size = 0, count = 0, power;
+  char digits[18], text[32];
+  if (both.bits >> 63 && value == value) text[size++] = '-';
+  if (e == 0x7ff || (e == 0 && part == 0)) {
+    if (printf("%.*s%s\n", size, text, e == 0 ? "0.0" : part ? "nan" : "inf") < 0) exit(1);
     return;
   }
-  do snprintf(text, sizeof text, "%.*e", digits, value);
-  while (strtod(text, NULL) != value && ++digits < 17);
-  const char *power = text;
-  while (*power != 'e') power++;
-  int e = atoi(power + 1);
-  if ((e >= -5 && e < 16 ? printf("%.*f\n", digits - e > 1 ? digits - e : 1, value)
-                         : printf("%.*e\n", digits > 1 ? digits : 1, value)) < 0) exit(1);
+  /* The step below a power of two is half as large. */
+  if (e > 1 && part == 0) down[0] = 1;
+  if (e > 0) part |= (uint64_t)1 << 52;
+  else e = 1;
+  bool even = part % 2 == 0;
+  rest[0] = (uint32_t)(part << 2);
+  rest[1] = (uint32_t)(part >> 30);
+  e -= 1075;
+  /* Enough for every number below, at most 36. */
+  int n = (abs(e) + 65) / 32 + 1;
+  power = e - 1;
+  for (uint64_t left = part; left; left >>= 1) power++;
+  /* From the power of two to the power of ten. It can be one too small. */
+  power = (power * 78913 - (power < 0 ? 262143 : 0)) / 262144;
+  uint32_t *upper[] = {rest, up, down};
+  anvil_times(n, unit, 2, -e);
+  anvil_times(n, unit, 10, power + 1);
+  for (int i = 0; i < 3; i++) {
+    anvil_times(n, upper[i], 2, e);
+    anvil_times(n, upper[i], 10, -power - 1);
+  }
+  if (anvil_order(n, rest, zero, unit) >= 0) {
+    power++;
+    anvil_times(n, unit, 10, 1);
+  }
+  for (bool done = false; !done;) {
+    int digit = 0;
+    for (int i = 0; i < 3; i++) anvil_times(n, upper[i], 10, 1);
+    for (; anvil_order(n, rest, zero, unit) >= 0; digit++) {
+      int64_t left = 0;
+      for (int i = 0; i < n; i++) {
+        left += (int64_t)rest[i] - unit[i];
+        rest[i] = (uint32_t)left;
+        left = left < 0 ? -1 : 0;
+      }
+    }
+    int half = anvil_order(n, rest, rest, unit);
+    if (half > 0 || (half == 0 && digit % 2)) {
+      done = anvil_order(n, rest, up, unit) >= !even;
+      digit += done;
+    } else {
+      done = anvil_order(n, rest, zero, down) < even;
+    }
+    digits[count++] = (char)('0' + digit);
+  }
+  if (digits[0] > '9') {
+    digits[0] = '1';
+    power++;
+  }
+  bool plain = power >= -5 && power < 16;
+  int point = plain ? power : 0;
+  for (int i = point < 0 ? point : 0; i < count || i <= point + 1; i++) {
+    text[size++] = i >= 0 && i < count ? digits[i] : '0';
+    if (i == point) text[size++] = '.';
+  }
+  if ((plain ? printf("%.*s\n", size, text) : printf("%.*se%c%02d\n", size, text, power < 0 ? '-' : '+', abs(power))) < 0) exit(1);
 }"#;
 
 /// The same results on every computer, as in compiler/emit_c.py.
@@ -375,6 +466,10 @@ pub fn emit(module: &Module, text: &str, test_claims: bool, keep_checks: bool) -
     if checked {
         parts.push(LIMITS.into());
     }
+    let prints = needed.iter().any(|helper| matches!(helper, Helper::Print(_)));
+    if prints {
+        parts.push(OUTPUT.into());
+    }
     parts.push(STRING.into());
     if is_watched {
         parts.push(WATCH.into());
@@ -405,7 +500,10 @@ pub fn emit(module: &Module, text: &str, test_claims: bool, keep_checks: bool) -
     let declarations: Vec<_> = module.functions.iter().map(|f| signature(f, &frames) + ";").collect();
     parts.push(declarations.join("\n"));
     parts.extend(functions.iter().map(|(f, types)| function(f, types, &lines, &frames)));
-    let mut start = String::from(if is_watched { "  anvil_watch();\n" } else { "" });
+    let mut start = String::from(if prints { "  anvil_output();\n" } else { "" });
+    if is_watched {
+        start += "  anvil_watch();\n";
+    }
     if checked {
         start += "  anvil_start();\n";
     }
