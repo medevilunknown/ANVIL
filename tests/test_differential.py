@@ -4,6 +4,7 @@ ANVIL_FUZZ sets the number of native programs, default 16.
 """
 import json
 import os
+import random
 import shutil
 import subprocess
 import tempfile
@@ -143,6 +144,17 @@ class RustParity(unittest.TestCase):
             extra[f'types{n}'] = ('fn main() { let a: ' + '[1 of ' * n + 'i64' + ']' * n + ' = 1 }').encode()
             extra[f'blocks{n}'] = ('fn main() {' + 'if true {' * n + '}' * n + '}').encode()
             extra[f'elseif{n}'] = ('fn main() { if true {} ' + 'else if true {} ' * n + '}').encode()
+        pick = random.Random(1)
+        # Halfway between two fractions, the smallest and largest ones, and wrong spellings.
+        fractions = ['1.00000000000000011102230246251565', '1.00000000000000011102230246251566', '2.4703282292062327e-324',
+                     '2.4703282292062328e-324', '2.2250738585072011e-308', '1.7976931348623158e308', '1.7976931348623159e308',
+                     '0.' + '0' * 400 + '1', '9' * 400 + '.0', '1.0e99999999999999999999', '0.0e99999999999999999999', '1.0e-99999999999999999999',
+                     '1.', '.5', '1.5.2', '1.5e', '1.5e+', '1.5e-', '1.5e+x', '1.5e5x', '1.5E+05', '01.5', '00.0', '1e5', '1.5f',
+                     '1_0.5', '1.5_0', '1.5e1.5', '-1.5', '- 1.5', '--1.5', '1.e5', 'a.5', '1.len', '1.5.len', '1.5\u00e9', '1.\u0663']
+        fractions += [f'{pick.randrange(10 ** pick.randrange(1, 20))}.{pick.randrange(10 ** pick.randrange(1, 25))}e{pick.randint(-330, 310)}'
+                      for _ in range(300)]
+        for n, text in enumerate(fractions):
+            extra[f'fraction{n}'] = f'fn main() {{ print({text}) }}'.encode()
         for seed in range(400):
             text = generate.program(seed)
             extra[f'valid{seed}'] = text.encode()

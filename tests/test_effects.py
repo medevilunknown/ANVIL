@@ -111,11 +111,12 @@ class Observer(interpreter.Interpreter):
             self.stack.pop()
 
     def fit(self, value, node):
-        self.note('arithmetic')
+        if isinstance(value, int):
+            self.note('arithmetic')
         return super().fit(value, node)
 
     def trap(self, reason, node):
-        if reason not in ('index out of range', 'number does not fit in u8'):
+        if reason not in ('index out of range', 'number does not fit in u8', 'number does not fit in i64'):
             self.note('arithmetic')
         super().trap(reason, node)
 
@@ -251,10 +252,14 @@ fn main() {}
         found = summary('fn f(n: i64) -> u8 { return u8(n + 1) } fn main() { }')
         self.assertEqual(set(found['f']), {'arithmetic'})
 
+    def test_fractions_are_not_checked_arithmetic(self):
+        found = summary('fn f(x: f64) -> i64 { return i64(-x * 2.0 / f64(3) + 1.0) } fn main() { }')
+        self.assertEqual(found['f'], {})
+
     def test_long_call_chains(self):
         n = 5000
-        chain = ''.join(f'fn f{i}() {{ f{i + 1}() }} ' for i in range(n))
-        found = summary(chain + f'fn f{n}() {{ print(1) }} fn main() {{ f0() }}')
+        chain = ''.join(f'fn step{i}() {{ step{i + 1}() }} ' for i in range(n))
+        found = summary(chain + f'fn step{n}() {{ print(1) }} fn main() {{ step0() }}')
         self.assertEqual(len(shape(found['main']['io'])), n + 2)
 
     def test_no_run_does_more_than_claimed(self):

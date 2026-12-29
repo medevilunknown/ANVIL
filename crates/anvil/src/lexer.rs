@@ -7,6 +7,8 @@ pub enum Kind {
     Name(String),
     /// At most 2^63. The parser accepts 2^63 only directly after a minus sign.
     Int(u64),
+    /// A number with a fraction, as the bits of an f64.
+    Float(u64),
     Str(String),
     /// A keyword or punctuation, identified by its spelling.
     Fixed(&'static str),
@@ -50,8 +52,19 @@ pub fn tokenize(text: &str) -> Result<Vec<Token>, Box<Diagnostic>> {
                 }
             }
             b'0'..=b'9' => {
-                let word = word(text, &mut at);
-                Kind::Int(integer(word, Span::new(start, at))?)
+                word(text, &mut at);
+                let digit = |at: usize| bytes.get(at).is_some_and(u8::is_ascii_digit);
+                if bytes.get(at) == Some(&b'.') && digit(at + 1) {
+                    at += 1;
+                    word(text, &mut at);
+                    if matches!(bytes[at - 1], b'e' | b'E') && matches!(bytes.get(at), Some(b'+' | b'-')) && digit(at + 1) {
+                        at += 1;
+                        word(text, &mut at);
+                    }
+                    Kind::Float(fraction(&text[start..at], Span::new(start, at))?)
+                } else {
+                    Kind::Int(integer(&text[start..at], Span::new(start, at))?)
+                }
             }
             b'"' => Kind::Str(string(text, &mut at)?),
             _ => match SYMBOLS.iter().find(|s| text[at..].starts_with(**s)) {
@@ -94,6 +107,22 @@ fn integer(word: &str, span: Span) -> Result<u64, Box<Diagnostic>> {
     match word.parse::<u64>() {
         Ok(value) if value <= 1 << 63 => Ok(value),
         _ => fail("integer literal does not fit in i64"),
+    }
+}
+
+fn fraction(word: &str, span: Span) -> Result<u64, Box<Diagnostic>> {
+    let fail = |message: &str| Err(Diagnostic::new("E0003", span, message));
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    let (whole, rest) = word.split_once('.').expect("the caller found a point");
+    let (part, power) = rest.split_once(['e', 'E']).unwrap_or((rest, "0"));
+    let power = power.strip_prefix(['+', '-']).unwrap_or(power);
+    let zeros = whole.len() > 1 && whole.starts_with('0');
+    if zeros || !digits(whole) || !digits(part) || !digits(power) {
+        return fail("invalid number literal, write it like 0.5 or 1.5e-7");
+    }
+    match word.parse::<f64>() {
+        Ok(value) if value.is_finite() => Ok(value.to_bits()),
+        _ => fail("number literal does not fit in f64"),
     }
 }
 

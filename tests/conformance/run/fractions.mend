@@ -1,0 +1,45 @@
+struct Point { x: f64, near: bool, y: f64 }
+
+fn mean(a: [f64]) -> f64 {
+    let mut total = 0.0
+    let mut i = 0
+    while i < a.len { total = total + a[i] i = i + 1 }
+    return total / f64(a.len)
+}
+
+// Newton's method. No library is needed.
+fn root(x: f64) -> f64 {
+    let mut guess = x
+    let mut n = 0
+    while n < 60 { guess = (guess + x / guess) / 2.0 n = n + 1 }
+    return guess
+}
+
+fn move_by(mut p: Point, step: f64) { p.x = p.x + step p.y = -p.y }
+
+@deny(io, arithmetic, recursion, copy)
+fn mix(a: f64, b: f64) -> f64 { return a * 0.25 + b * 0.75 - 1.0 / 3.0 }
+
+// Too hard for a C compiler to work out in advance.
+fn later(n: i64, x: f64) -> f64 { if n == 0 { return x } return later(n - 1, x) }
+
+fn main() {
+    print(1.5) print(0.1 + 0.2) print(100.0) print(-2.50) print(1.0 / 3.0)
+    print(0.00001) print(0.000001) print(1234567890123456.0) print(1.0e16) print(1.0e100) print(1.5E-7)
+    print(5.0e-324) print(1.7976931348623157e308) print(2.2250738585072014e-308) print(5.684341886080802e-14)
+    let zero = 0.0
+    print(zero) print(-zero) print(1.0 / zero) print(-1.0 / zero) print(zero / zero) print(-(zero / zero))
+    let nan = zero / zero
+    print(nan == nan) print(nan != nan) print(nan < 1.0) print(!(nan < 1.0)) print(nan >= 1.0) print(zero == -zero)
+    print(mean([1.0, 2.0, 4.0])) print(mean([7 of 0.1])) print(root(2.0)) print(mix(3.0, 4.0))
+    let mut p = Point(x: 1.25, near: true, y: 2.0)
+    move_by(mut p, 0.5)
+    print(p.x) print(p.y) print(p.near)
+    print(f64(3)) print(f64(9007199254740993)) print(f64(-9223372036854775808)) print(f64(9223372036854775807))
+    print(i64(2.9)) print(i64(-2.9)) print(i64(-0.5)) print(i64(9223372036854774784.0)) print(i64(-9223372036854775808.0))
+    print(1.0e308 * 10.0) print(1.0e-300 * 1.0e-300)
+    // The result of one step is rounded before the next one, on every computer.
+    let a = later(3, 1.0000000000000002)
+    print(a * a - later(2, 1.0000000000000004))
+    print(1.0 - 0.9 == 0.1)
+}

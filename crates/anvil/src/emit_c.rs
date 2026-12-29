@@ -5,7 +5,7 @@ use std::fmt::Write;
 
 use crate::effects::Effect;
 use crate::ir::{BinaryOp, Constant, End, Extern, Function, Instruction, Module, Op, Register, Slot};
-use crate::layout::{measure, measure_struct, Array, Sizes, Type};
+use crate::layout::{hexadecimal, measure, measure_struct, Array, Sizes, Type};
 use crate::ranges;
 use crate::source::Lines;
 
@@ -204,6 +204,47 @@ const PRINT_BOOL: &str = r#"static void anvil_print_bool(bool value) {
   if (puts(value ? "true" : "false") < 0) exit(1);
 }"#;
 
+const TRUNCATE: &str = r#"static inline int64_t anvil_truncate(double value, int line, int column) {
+  if (!(value >= -9223372036854775808.0 && value < 9223372036854775808.0)) anvil_trap("number does not fit in i64", line, column);
+  return (int64_t)value;
+}"#;
+
+const PRINT_F64: &str = r#"/* The fewest digits that give the same number when read back. */
+static void anvil_print_f64(double value) {
+  char text[32];
+  int digits = 0;
+  if (value != value || value > DBL_MAX || value < -DBL_MAX) {
+    if (puts(value != value ? "nan" : value > 0 ? "inf" : "-inf") < 0) exit(1);
+    return;
+  }
+  do snprintf(text, sizeof text, "%.*e", digits, value);
+  while (strtod(text, NULL) != value && ++digits < 17);
+  const char *power = text;
+  while (*power != 'e') power++;
+  int e = atoi(power + 1);
+  if ((e >= -5 && e < 16 ? printf("%.*f\n", digits - e > 1 ? digits - e : 1, value)
+                         : printf("%.*e\n", digits > 1 ? digits : 1, value)) < 0) exit(1);
+}"#;
+
+/// The same results on every computer, as in compiler/emit_c.py.
+const FLOATS: &str = r#"#include <float.h>
+#ifdef __FAST_MATH__
+#error "f64 needs a C compiler without -ffast-math"
+#endif
+#ifdef __clang__
+#pragma STDC FP_CONTRACT OFF
+#endif
+_Static_assert(FLT_EVAL_METHOD == 0 && DBL_MANT_DIG == 53, "f64 needs arithmetic with exactly 64 bits");"#;
+
+/// To find a C bool that gets a double, which both compilers can report.
+const FLOAT_BOOLS: &str = r#"#ifdef __clang__
+#pragma GCC diagnostic ignored "-Wpointer-bool-conversion"
+#pragma GCC diagnostic error "-Wfloat-conversion"
+#else
+#pragma GCC diagnostic ignored "-Waddress"
+#pragma GCC diagnostic error "-Wtraditional-conversion"
+#endif"#;
+
 const PRINT_STR: &str = r"static void anvil_print_str(anvil_str value) {
   if (fwrite(value.data, 1, value.size, stdout) != value.size || putchar('\n') < 0) exit(1);
 }";
@@ -216,11 +257,12 @@ enum Helper {
     Neg,
     Index,
     Narrow,
+    Truncate,
     /// Of a value of this type.
     Print(&'static str),
 }
 
-const HELPERS: [Helper; 11] = [
+const HELPERS: [Helper; 13] = [
     Helper::Binary(BinaryOp::Add),
     Helper::Binary(BinaryOp::Sub),
     Helper::Binary(BinaryOp::Mul),
@@ -229,7 +271,9 @@ const HELPERS: [Helper; 11] = [
     Helper::Neg,
     Helper::Index,
     Helper::Narrow,
+    Helper::Truncate,
     Helper::Print("i64"),
+    Helper::Print("f64"),
     Helper::Print("bool"),
     Helper::Print("str"),
 ];
@@ -241,6 +285,7 @@ impl Helper {
             Op::Neg(_) => Some(Helper::Neg),
             Op::Index(..) => Some(Helper::Index),
             Op::Narrow(_) => Some(Helper::Narrow),
+            Op::Truncate(_) => Some(Helper::Truncate),
             Op::Print(value) => Some(Helper::Print(printed(&types.of[value]))),
             _ => None,
         }
@@ -264,6 +309,8 @@ impl Helper {
             Helper::Neg => NEG.into(),
             Helper::Index => INDEX.into(),
             Helper::Narrow => NARROW.into(),
+            Helper::Truncate => TRUNCATE.into(),
+            Helper::Print("f64") => PRINT_F64.into(),
             Helper::Print("i64") => PRINT_I64.into(),
             Helper::Print("bool") => PRINT_BOOL.into(),
             Helper::Print(_) => PRINT_STR.into(),
@@ -332,6 +379,9 @@ pub fn emit(module: &Module, text: &str, test_claims: bool, keep_checks: bool) -
     if is_watched {
         parts.push(WATCH.into());
     }
+    if functions.iter().any(|(_, types)| types.ordered.iter().any(|(_, ty)| *ty == Type::F64)) {
+        parts.push(FLOATS.into());
+    }
     let definitions = definitions(module, &frames.structs);
     if !definitions.is_empty() {
         parts.push(definitions.join("\n"));
@@ -368,12 +418,30 @@ pub fn emit(module: &Module, text: &str, test_claims: bool, keep_checks: bool) -
 }
 
 /// The arguments of calls that look for a C bool. The name appears in the error.
-const GIVEN: [(&str, &str); 4] = [
+const GIVEN: [(&str, &str); 7] = [
     ("int64_t", "i64_given_to_a_C_bool"),
     ("uint8_t", "u8_given_to_a_C_bool"),
+    ("double", "f64_given_to_a_C_bool"),
     ("int64_t", "array_given_to_a_C_bool"),
     ("uint8_t", "bytes_given_to_a_C_bool"),
+    ("double", "fractions_given_to_a_C_bool"),
+    ("bool", "bool_given"),
 ];
+
+/// The variable in `GIVEN` for a parameter of this type.
+fn given(ty: &Type) -> &'static str {
+    match ty.target().and_then(Type::element) {
+        Some(Type::U8) => "bytes_given_to_a_C_bool",
+        Some(Type::F64) => "fractions_given_to_a_C_bool",
+        Some(_) => "array_given_to_a_C_bool",
+        None => match ty {
+            Type::U8 => "u8_given_to_a_C_bool",
+            Type::F64 => "f64_given_to_a_C_bool",
+            Type::Bool => "bool_given",
+            _ => "i64_given_to_a_C_bool",
+        },
+    }
+}
 
 /// A function around each C function. Only these use the header.
 fn foreign(externs: &[Extern], lines: &Lines, watched: &HashSet<&str>) -> String {
@@ -381,27 +449,24 @@ fn foreign(externs: &[Extern], lines: &Lines, watched: &HashSet<&str>) -> String
     let headers = externs.iter().map(|e| &e.header).filter(|header| seen.insert(*header));
     let mut out: Vec<_> = headers.map(|header| format!("#include \"{header}\"")).collect();
     out.push(FOREIGN.into());
-    let mut probes = Vec::new();
+    let (mut probes, mut floats) = (Vec::new(), Vec::new());
     for Extern { name, params, lends, result, span, .. } in externs {
         // Errors of the C compiler name the line of the declaration.
         let line = format!("#line {} \"Mend source\"", lines.position(span.start).0);
         if params.iter().any(|ty| *ty != Type::Bool) {
-            let args = params.iter().map(|ty| match ty {
-                Type::I64 => "&i64_given_to_a_C_bool",
-                Type::U8 => "&u8_given_to_a_C_bool",
-                Type::Bool => "true",
-                Type::Ref(array) if array.element() == Some(&Type::U8) => {
-                    "&bytes_given_to_a_C_bool"
-                }
-                _ => "&array_given_to_a_C_bool",
-            });
-            let args = args.collect::<Vec<_>>().join(", ");
-            let given = GIVEN.iter().filter(|(_, name)| args.contains(name));
-            let given: String = given.map(|(ty, name)| format!("{ty} {name} = 0; ")).collect();
+            // A number for a double has no address that fits.
+            let address = |ty: &Type| if *ty == Type::F64 { given(ty).into() } else { format!("&{}", given(ty)) };
+            let names = GIVEN.iter().filter(|(_, name)| params.iter().any(|ty| given(ty) == *name));
+            let values: String = names.map(|(ty, name)| format!("{ty} {name} = 0; ")).collect();
+            let plain = |ty: &Type| if *ty == Type::Bool { "true".into() } else { address(ty) };
+            let args = params.iter().map(plain).collect::<Vec<_>>().join(", ");
             probes.push(line.clone());
-            probes.push(format!(
-                "static inline void anvil_i64_{name}(void) {{ {given}(void)({name})({args}); }}"
-            ));
+            probes.push(format!("static inline void anvil_i64_{name}(void) {{ {values}(void)({name})({args}); }}"));
+            if params.contains(&Type::F64) {
+                let args = params.iter().map(address).collect::<Vec<_>>().join(", ");
+                floats.push(line.clone());
+                floats.push(format!("static inline void anvil_f64_{name}(void) {{ {values}(void)({name})({args}); }}"));
+            }
         }
         // An array of any length arrives as the address of its first element.
         let plain = |ty: &Type| match ty.target().and_then(Type::any_length) {
@@ -447,6 +512,10 @@ fn foreign(externs: &[Extern], lines: &Lines, watched: &HashSet<&str>) -> String
     if !probes.is_empty() {
         out.push(BOOLS.into());
         out.append(&mut probes);
+    }
+    if !floats.is_empty() {
+        out.push(FLOAT_BOOLS.into());
+        out.append(&mut floats);
     }
     out.push("#line 1 \"generated C\"".into());
     out.push("#pragma GCC diagnostic pop".into());
@@ -560,6 +629,7 @@ fn array_bytes(f: &Function, sizes: &Sizes) -> u64 {
 fn c_type(ty: &Type) -> String {
     match ty {
         Type::I64 => "int64_t".into(),
+        Type::F64 => "double".into(),
         Type::U8 => "uint8_t".into(),
         Type::Bool => "bool".into(),
         Type::Str => "anvil_str".into(),
@@ -712,6 +782,13 @@ fn instruction(item: &Instruction, f: &Function, types: &Types, lines: &Lines, s
         }
         Op::Not(value) => format!("!r{value}"),
         Op::Widen(value) => format!("r{value}"),
+        Op::Round(value) => format!("(double)r{value}"),
+        Op::NegFraction(value) => format!("-r{value}"),
+        Op::Fraction(op, left, right) => format!("r{left} {} r{right}", op.symbol()),
+        Op::Truncate(value) => {
+            let (line, column) = lines.position(item.span.start);
+            format!("anvil_truncate(r{value}, {line}, {column})")
+        }
         Op::Narrow(value) if !types.needs_check(item) => format!("(uint8_t)r{value}"),
         Op::Narrow(value) => {
             let (line, column) = lines.position(item.span.start);
@@ -739,6 +816,7 @@ fn instruction(item: &Instruction, f: &Function, types: &Types, lines: &Lines, s
 fn printed(ty: &Type) -> &'static str {
     match ty {
         Type::I64 | Type::U8 => "i64",
+        Type::F64 => "f64",
         Type::Bool => "bool",
         _ => "str",
     }
@@ -747,6 +825,7 @@ fn printed(ty: &Type) -> &'static str {
 fn literal(value: &Constant) -> String {
     match value {
         Constant::Bool(value) => value.to_string(),
+        Constant::F64(bits) => hexadecimal(*bits),
         // The digits of the smallest value do not fit before the sign applies.
         Constant::I64(i64::MIN) => "INT64_MIN".into(),
         Constant::I64(value) => format!("INT64_C({value})"),

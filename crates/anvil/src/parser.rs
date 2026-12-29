@@ -403,6 +403,10 @@ impl Parser {
                 let kind = ExprKind::Int(0i64.wrapping_sub_unsigned(value));
                 return Ok((Expr { span: start.to(span), kind }, 1));
             }
+            if let Token { kind: Kind::Float(bits), span } = self.tokens[self.at] {
+                self.at += 1;
+                return Ok((Expr { span: start.to(span), kind: ExprKind::Float(bits ^ 1 << 63) }, 1));
+            }
         }
         self.enter()?;
         let (operand, depth) = self.unary()?;
@@ -460,6 +464,7 @@ impl Parser {
                     return Err(Diagnostic::new("E0003", span, message));
                 }
             },
+            Kind::Float(bits) => ExprKind::Float(*bits),
             Kind::Str(value) => ExprKind::Str(value.clone()),
             Kind::Fixed("true") => ExprKind::Bool(true),
             Kind::Fixed("false") => ExprKind::Bool(false),

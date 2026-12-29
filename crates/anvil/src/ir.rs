@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use crate::effects::Effect;
-use crate::layout::Type;
+use crate::layout::{hexadecimal, Type};
 use crate::source::{Lines, Span};
 
 /// Indexes into a function's registers, slots and blocks.
@@ -23,6 +23,8 @@ pub type BlockId = usize;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Constant {
     I64(i64),
+    /// The bits of an f64.
+    F64(u64),
     Bool(bool),
     Str(String),
 }
@@ -31,6 +33,7 @@ impl Constant {
     pub fn ty(&self) -> Type {
         match self {
             Constant::I64(_) => Type::I64,
+            Constant::F64(_) => Type::F64,
             Constant::Bool(_) => Type::Bool,
             Constant::Str(_) => Type::Str,
         }
@@ -42,6 +45,7 @@ impl fmt::Display for Constant {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let text = match self {
             Constant::I64(value) => return write!(f, "{value}"),
+            Constant::F64(bits) => return f.write_str(&hexadecimal(*bits)),
             Constant::Bool(value) => return write!(f, "{value}"),
             Constant::Str(value) => value,
         };
@@ -124,6 +128,13 @@ pub enum Op {
     Store(SlotId, Register),
     Binary(BinaryOp, Register, Register),
     Neg(Register),
+    /// Add, subtract, multiply or divide two f64. It never stops the program.
+    Fraction(BinaryOp, Register, Register),
+    NegFraction(Register),
+    /// Make the nearest f64 from an i64.
+    Round(Register),
+    /// Make an i64 from an f64, after checking that it fits.
+    Truncate(Register),
     Not(Register),
     /// Make a u8 from an i64, after checking that it fits.
     Narrow(Register),
@@ -142,7 +153,7 @@ pub enum Op {
     Index(Register, Register),
     /// Of the element or field with a constant number.
     Part(Register, usize),
-    /// The i64, u8, bool or str that a register refers to.
+    /// The number, bool or str that a register refers to.
     Read(Register),
     Write(Register, Register),
     /// Write one value to every element. An array or structure is given by reference.
@@ -163,6 +174,13 @@ impl Op {
             Op::Store(..) => "store",
             Op::Binary(op, ..) => op.name(),
             Op::Neg(_) => "neg",
+            Op::Fraction(BinaryOp::Add, ..) => "fadd",
+            Op::Fraction(BinaryOp::Sub, ..) => "fsub",
+            Op::Fraction(BinaryOp::Mul, ..) => "fmul",
+            Op::Fraction(..) => "fdiv",
+            Op::NegFraction(_) => "fneg",
+            Op::Round(_) => "round",
+            Op::Truncate(_) => "truncate",
             Op::Not(_) => "not",
             Op::Narrow(_) => "narrow",
             Op::Widen(_) => "widen",
@@ -187,9 +205,9 @@ impl Op {
         match self {
             Op::Const(_) | Op::Load(_) | Op::Address(_) | Op::Result => Vec::new(),
             Op::Store(_, arg) | Op::Neg(arg) | Op::Not(arg) | Op::Print(arg) => vec![*arg],
-            Op::View(arg) | Op::Length(arg) => vec![*arg],
+            Op::View(arg) | Op::Length(arg) | Op::NegFraction(arg) | Op::Round(arg) | Op::Truncate(arg) => vec![*arg],
             Op::Part(arg, _) | Op::Read(arg) | Op::Narrow(arg) | Op::Widen(arg) => vec![*arg],
-            Op::Binary(_, left, right) => vec![*left, *right],
+            Op::Binary(_, left, right) | Op::Fraction(_, left, right) => vec![*left, *right],
             Op::Index(first, second) | Op::Write(first, second) | Op::Fill(first, second) | Op::Copy(first, second) => {
                 vec![*first, *second]
             }
@@ -203,7 +221,7 @@ impl Op {
         match self {
             Op::Print(_) => &["io"],
             Op::Foreign(..) => &["unknown"],
-            Op::Neg(_) | Op::Call(..) | Op::Index(..) | Op::Narrow(_) => &["trap"],
+            Op::Neg(_) | Op::Call(..) | Op::Index(..) | Op::Narrow(_) | Op::Truncate(_) => &["trap"],
             Op::Binary(op, ..) if op.is_arithmetic() => &["trap"],
             _ => &[],
         }
@@ -514,6 +532,11 @@ impl Validator<'_> {
             Op::Load(slot) => (vec![], self.scalar_slot(&item.op, *slot)?),
             Op::Store(slot, _) => (vec![self.scalar_slot(&item.op, *slot)?], Type::Unit),
             Op::Binary(op, ..) if op.is_arithmetic() => (vec![Type::I64; 2], Type::I64),
+            Op::Fraction(..) => (vec![Type::F64; 2], Type::F64),
+            Op::NegFraction(_) => (vec![Type::F64], Type::F64),
+            Op::Round(_) => (vec![Type::I64], Type::F64),
+            Op::Truncate(_) => (vec![Type::F64], Type::I64),
+            Op::Binary(..) if args[0] == Type::F64 => (vec![Type::F64; 2], Type::Bool),
             // Two bytes can be compared as well. Equality also compares two bools.
             Op::Binary(..) if args[0] == Type::U8 => (vec![Type::U8; 2], Type::Bool),
             Op::Binary(BinaryOp::Eq | BinaryOp::Ne, ..) if args[0] == Type::Bool => (vec![Type::Bool; 2], Type::Bool),
@@ -547,8 +570,8 @@ impl Validator<'_> {
                     (Op::Length(_), Type::Any(_)) => (vec![place.clone()], Type::I64),
                     (Op::Fill(..), Type::Array(array)) => (vec![place.clone(), array.element.passed()], Type::Unit),
                     (Op::Part(_, number), _) => (vec![place.clone()], self.part(ty, *number)?.reference()),
-                    (Op::Read(_), Type::I64 | Type::U8 | Type::Bool | Type::Str) => (vec![place.clone()], (**ty).clone()),
-                    (Op::Write(..), Type::I64 | Type::U8 | Type::Bool | Type::Str) => {
+                    (Op::Read(_), Type::I64 | Type::F64 | Type::U8 | Type::Bool | Type::Str) => (vec![place.clone()], (**ty).clone()),
+                    (Op::Write(..), Type::I64 | Type::F64 | Type::U8 | Type::Bool | Type::Str) => {
                         (vec![place.clone(), (**ty).clone()], Type::Unit)
                     }
                     (Op::Copy(..), Type::Array(_) | Type::Struct(_)) => (vec![place.clone(); 2], Type::Unit),

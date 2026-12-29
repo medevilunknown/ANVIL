@@ -8,7 +8,7 @@ use crate::ast::{Block, Expr, ExprKind, Extern, Function, Name, Param, Program, 
 use crate::checker::Facts;
 use crate::effects::{self, Effect};
 use crate::ir::{self, Constant, Module, Op, Slot, Terminator};
-use crate::layout::Type;
+use crate::layout::{hexadecimal, Type};
 use crate::source::{Diagnostic, Lines, Span};
 
 pub fn program(program: &Program) -> String {
@@ -177,6 +177,7 @@ fn ir_block(block: &ir::Block) -> String {
     let instructions = list(&block.instructions, |item| {
         let imm = match &item.op {
             Op::Const(Constant::I64(value)) => value.to_string(),
+            Op::Const(Constant::F64(bits)) => quote(&hexadecimal(*bits)),
             Op::Const(Constant::Bool(value)) => value.to_string(),
             Op::Const(Constant::Str(value)) => quote(value),
             Op::Load(slot) | Op::Store(slot, _) | Op::Address(slot) => slot.to_string(),
@@ -328,6 +329,7 @@ fn statement(s: &Stmt) -> String {
 fn expr(e: &Expr) -> String {
     let (kind, fields) = match &e.kind {
         ExprKind::Int(value) => ("Int", vec![("value", value.to_string())]),
+        ExprKind::Float(bits) => ("Float", vec![("value", quote(&hexadecimal(*bits)))]),
         ExprKind::Bool(value) => ("Bool", vec![("value", value.to_string())]),
         ExprKind::Str(value) => ("Str", vec![("value", quote(value))]),
         ExprKind::Name(name) => ("Name", vec![("name", quote(name))]),

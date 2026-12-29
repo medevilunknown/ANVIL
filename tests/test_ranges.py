@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from compiler import anvil, checker, emit_c, parsing, ranges
+from compiler import anvil, checker, emit_c, interpreter, parsing, ranges
 from compiler.layout import split_array, target
 from compiler.source import Source
 from tests import generate
@@ -26,7 +26,7 @@ def kept(text):
     """The checks of all functions that are still made, as they appear in the C code."""
     code = emit_c.emit(module(text)).split('\nint main(void)')[0]
     bodies = code[code.index('mend_main(void);'):]
-    return re.findall(r'anvil_(add|sub|mul|div|rem|neg|index|narrow)\(', bodies)
+    return re.findall(r'anvil_(add|sub|mul|div|rem|neg|index|narrow|truncate)\(', bodies)
 
 
 class Stop(Exception):
@@ -53,7 +53,7 @@ class Machine:
         if split_array(ty):
             length, element = split_array(ty)
             return [self.new(element) for _ in range(length)]
-        return [self.new(f) for f in self.fields[ty]] if ty in self.fields else {'bool': False, 'str': ''}.get(ty, 0)
+        return [self.new(f) for f in self.fields[ty]] if ty in self.fields else {'bool': False, 'str': '', 'f64': 0.0}.get(ty, 0)
 
     def copied(self, value):
         return [self.copied(v) for v in value] if isinstance(value, list) else value
@@ -117,6 +117,14 @@ class Machine:
             return len(a[0][0][a[0][1]])
         elif op == 'narrow':
             return self.checked(item, left_out, 0 <= a[0] <= 255, a[0])
+        elif op == 'truncate':
+            fits = -2.0 ** 63 <= a[0] < 2.0 ** 63
+            return self.checked(item, left_out, fits, int(a[0]) if fits else None)
+        elif op == 'round':
+            return float(a[0])
+        elif op in ('fadd', 'fsub', 'fmul', 'fdiv', 'fneg'):
+            return {'fadd': lambda x, y: x + y, 'fsub': lambda x, y: x - y, 'fmul': lambda x, y: x * y,
+                    'fdiv': interpreter._divide, 'fneg': lambda x: -x}[op](*a)
         elif op == 'not':
             return not a[0]
         elif op == 'index':
