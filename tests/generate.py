@@ -14,9 +14,17 @@ COMPOSITES = ['[1 of i64]', '[2 of i64]', '[3 of i64]', '[2 of bool]', '[200 of 
               '[2 of [3 of i64]]', '[3 of Pair]', '[2 of Item]', 'Pair', 'Item', 'Board']
 # Those that parameters and results have.
 PASSED = ['[3 of u8]', 'Dot', '[2 of i64]', '[3 of i64]', '[200 of bool]', '[2 of [3 of i64]]', '[2 of Item]', 'Pair', 'Item', 'Board']
+# Only parameters can have any length.
+VIEWS = ['[i64]', '[i64]', '[u8]', '[bool]', '[str]', '[Dot]', '[[3 of i64]]', '[Item]']
+
+
+def view(ty):
+    return ty[0] == '[' and not ty[1].isdigit()
 
 
 def split(ty):
+    if view(ty):
+        return None, ty[1:-1]
     length, element = ty[1:-1].split(' of ', 1)
     return int(length), element
 
@@ -45,6 +53,9 @@ class Generator:
     def expression(self, ty, scope, depth):
         pick = self.random
         known = [n for n, (t, _) in scope.items() if t == ty]
+        if view(ty):
+            fixed = pick.choice([c for c in COMPOSITES if c[0] == '[' and split(c)[1] == split(ty)[1]])
+            return pick.choice(known) if known and pick.random() < .5 else self.expression(fixed, scope, depth)
         if depth == 0 or pick.random() < .15:
             if known and pick.random() < .7:
                 return pick.choice(known)
@@ -67,6 +78,9 @@ class Generator:
             if args is not None:
                 return f'{name}({", ".join(args)})'
         if pick.random() < .15:
+            looks = [n for n, (t, _) in scope.items() if view(t) and split(t)[1] == ty]
+            if looks and pick.random() < .5:
+                return f'{pick.choice(looks)}[{self.index(None, scope, depth - 1)}]'
             whole, name = pick.choice([(w, name) for w in COMPOSITES for name, t in parts(w) if t == ty] or [(None, None)])
             if whole:
                 return sub(whole) + self.step(whole, name, scope, depth - 1)
@@ -78,6 +92,9 @@ class Generator:
                 return f'[{length} of {sub(element)}]'
             return f'[{", ".join(sub(element) for _ in range(length))}]'
         if ty == 'i64':
+            looks = [n for n, (t, _) in scope.items() if view(t)]
+            if looks and pick.random() < .1:
+                return f'{pick.choice(looks)}.len'
             if pick.random() < .05:
                 return f'{sub(pick.choice([c for c in COMPOSITES if c[0] == "["]))}.len'
             if pick.random() < .1:
@@ -131,7 +148,7 @@ class Generator:
 
     def ways(self, ty, wanted):
         """The steps from a type to each part that has the wanted type."""
-        found = [[]] if ty == wanted else []
+        found = [[]] if ty == wanted or view(wanted) and ty[0] == '[' and split(ty)[1] == split(wanted)[1] else []
         for field, inner in parts(ty):
             found += [[(ty, field), *rest] for rest in self.ways(inner, wanted)]
         return found
@@ -148,7 +165,7 @@ class Generator:
 
     def index(self, length, scope, depth):
         """Mostly inside the array. A literal always is, because the checker knows it."""
-        inside = self.random.randrange(length)
+        inside = self.random.randrange(length or self.random.choice([1, 1, 1, 1, 2, 3]))
         if self.random.random() < .5:
             return str(inside)
         if self.random.random() < .8:
@@ -161,7 +178,7 @@ class Generator:
             kind, ty = pick.randrange(8), pick.choice(SCALARS)
             if kind <= 1 and pick.random() < .4:
                 ty = pick.choice(COMPOSITES)
-            mutable = [n for n, (_, m) in scope.items() if m]
+            mutable = [n for n, (t, m) in scope.items() if m and not (kind == 2 and view(t))]
             if kind <= 1:
                 name, mut = self.fresh(), pick.random() < .6
                 lines.append(f'let {"mut " if mut else ""}{name}: {ty} = {self.expression(ty, scope, 3)}')
@@ -193,6 +210,8 @@ class Generator:
                 for ty in [ty for ty, lent in params if lent]:
                     if pick.random() < .7:
                         variable = self.fresh()
+                        if view(ty):
+                            ty = pick.choice([c for c in COMPOSITES if c[0] == '[' and split(c)[1] == split(ty)[1]])
                         lines.append(f'let mut {variable}: {ty} = {self.expression(ty, scope, 2)}')
                         scope[variable] = (ty, True)
                 args = self.arguments(params, scope, 2)
@@ -206,7 +225,7 @@ class Generator:
         # The order of declarations does not matter.
         self.random.shuffle(text)
         for n in range(3):
-            params = [self.random.choice(['i64', 'u8', 'bool', *PASSED]) for _ in range(self.random.randrange(4))]
+            params = [self.random.choice(['i64', 'u8', 'bool', *PASSED, *VIEWS]) for _ in range(self.random.randrange(4))]
             params = [(t, composite(t) and self.random.random() < .5) for t in params]
             result = self.random.choice(['i64', 'u8', 'bool', 'str', *PASSED])
             scope = {self.fresh(): param for param in params}
@@ -237,7 +256,7 @@ def mutate(text, seed):
 
 
 SWAPS = [('i64', 'u8', 'bool', 'str', 'unit'), ('u8(', 'i64(', 'f0(', '(', 'u8(300 + ', 'u8(256), u8('), ('true', '1', '"a"'), ('mut ', ''), ('return ', 'print'),
-         ('[2 of i64]', '[3 of i64]', '[2 of bool]', '[2 of [1 of i64]]', 'i64'), ('.len', '.size', '[0]', '[7]', '[-1]'),
+         ('[2 of i64]', '[i64]', '[3 of i64]', '[2 of bool]', '[2 of [1 of i64]]', 'i64'), ('.len', '.size', '[0]', '[7]', '[-1]'),
          ('+', '-', '*', '<', '>=', '==', '!=', '&&', '||'), ('main', 'f0', 'f1', 'f2', 'f9'),
          ('Pair', 'Item', 'Board', 'i64', 'f0', 'Pear'), ('a:', 'b:', 'on:', 'name:'), ('.a', '.b', '.pair', '.rows', '[0]', '.len')]
 

@@ -1,0 +1,32 @@
+struct Keep { all: [i64] }
+fn give(a: [i64]) -> [i64] { return a }
+fn nested(a: [3 of [i64]], b: [[i64]]) { }
+fn fixed(a: [3 of i64]) { }
+fn look(a: [i64]) { }
+fn change(mut a: [i64]) { }
+fn use(a: [i64], mut b: [i64], flags: [bool]) -> [2 of i64] {
+    let c = a
+    let d = [a]
+    let e = [2 of a]
+    let f: [i64] = a
+    b = [1, 2]
+    fixed(a)
+    look(flags)
+    look(5)
+    look([3 of true])
+    look(mut b)
+    change(b)
+    change(mut a)
+    a[0] = 1
+    b.len = 3
+    print(a[-1])
+    print(a)
+    look(a.size)
+    print(a == b)
+    return b
+}
+fn twice(mut a: [i64], b: [i64]) { twice(mut a, a) twice(mut a, b) }
+fn main() {
+    let mut rows = [2 of [3 of 0]]
+    twice(mut rows[0], rows[1])
+}

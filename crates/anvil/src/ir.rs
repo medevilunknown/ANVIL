@@ -149,6 +149,10 @@ pub enum Op {
     Fill(Register, Register),
     /// Write the array or structure of the second reference to the first.
     Copy(Register, Register),
+    /// Add the length to a reference to an array, for a parameter that takes any length.
+    View(Register),
+    /// What a view added.
+    Length(Register),
 }
 
 impl Op {
@@ -173,6 +177,8 @@ impl Op {
             Op::Write(..) => "write",
             Op::Fill(..) => "fill",
             Op::Copy(..) => "copy",
+            Op::View(_) => "view",
+            Op::Length(_) => "length",
         }
     }
 
@@ -181,6 +187,7 @@ impl Op {
         match self {
             Op::Const(_) | Op::Load(_) | Op::Address(_) | Op::Result => Vec::new(),
             Op::Store(_, arg) | Op::Neg(arg) | Op::Not(arg) | Op::Print(arg) => vec![*arg],
+            Op::View(arg) | Op::Length(arg) => vec![*arg],
             Op::Part(arg, _) | Op::Read(arg) | Op::Narrow(arg) | Op::Widen(arg) => vec![*arg],
             Op::Binary(_, left, right) => vec![*left, *right],
             Op::Index(first, second) | Op::Write(first, second) | Op::Fill(first, second) | Op::Copy(first, second) => {
@@ -420,6 +427,10 @@ impl Validator<'_> {
                 return Err(format!("b{n}: unknown block b{target}"));
             }
         }
+        let own = self.function.slots.iter().skip(self.function.params);
+        if let Some(slot) = own.into_iter().find(|slot| slot.ty.any_length().is_some()) {
+            return Err(format!("only a parameter can have the type {}", slot.ty));
+        }
         self.uses()?;
         for (n, block) in blocks.iter().enumerate() {
             let checked = block.instructions.iter().try_for_each(|item| self.instruction(item));
@@ -521,13 +532,19 @@ impl Validator<'_> {
                 ty if ty.is_composite() => (vec![], ty.clone().reference()),
                 ty => return Err(format!("result place in a function that returns {ty}")),
             },
-            Op::Index(..) | Op::Part(..) | Op::Read(_) | Op::Write(..) | Op::Fill(..) | Op::Copy(..) => {
+            Op::Index(..) | Op::Part(..) | Op::Read(_) | Op::Write(..) | Op::Fill(..) | Op::Copy(..) | Op::View(_)
+            | Op::Length(_) => {
                 let place = args[0].clone();
                 let Type::Ref(ty) = &place else { return Err(format!("{name} needs a reference, found {place}")) };
                 match (&item.op, &**ty) {
-                    (Op::Index(..), Type::Array(array)) => {
-                        (vec![place.clone(), Type::I64], array.element.clone().reference())
+                    (Op::Index(..), Type::Array(_) | Type::Any(_)) => {
+                        let element = ty.element().expect("both are arrays").clone();
+                        (vec![place.clone(), Type::I64], element.reference())
                     }
+                    (Op::View(_), Type::Array(array)) => {
+                        (vec![place.clone()], Type::Any(array.element.clone().into()).reference())
+                    }
+                    (Op::Length(_), Type::Any(_)) => (vec![place.clone()], Type::I64),
                     (Op::Fill(..), Type::Array(array)) => (vec![place.clone(), array.element.passed()], Type::Unit),
                     (Op::Part(_, number), _) => (vec![place.clone()], self.part(ty, *number)?.reference()),
                     (Op::Read(_), Type::I64 | Type::U8 | Type::Bool | Type::Str) => (vec![place.clone()], (**ty).clone()),

@@ -30,18 +30,30 @@ pub fn lower(program: &Program, facts: &Facts) -> Module {
         span: e.name.span,
     });
     let foreign = program.externs.iter().map(|e| e.name.text.as_str()).collect();
-    let functions = program.functions.iter().map(|f| function(f, facts, &fields, &foreign)).collect();
+    let mut params: Params = program.functions.iter().map(|f| (f.name.text.as_str(), types(&f.params))).collect();
+    params.extend(program.externs.iter().map(|e| (e.name.text.as_str(), types(&e.params))));
+    let functions = program.functions.iter().map(|f| function(f, facts, &fields, &foreign, &params)).collect();
     Module { externs: externs.collect(), structs, functions }
+}
+
+/// The types of the parameters of each function.
+type Params<'a> = HashMap<&'a str, Vec<Type>>;
+
+fn types(params: &[ast::Param]) -> Vec<Type> {
+    params.iter().map(|p| Type::parse(&p.ty)).collect()
 }
 
 /// The number and type of each field, by the names of the structure and the field.
 type Fields = HashMap<String, HashMap<String, (usize, Type)>>;
 
-fn function(source: &ast::Function, facts: &Facts, fields: &Fields, foreign: &HashSet<&str>) -> Function {
+fn function(
+    source: &ast::Function, facts: &Facts, fields: &Fields, foreign: &HashSet<&str>, params: &Params,
+) -> Function {
     let mut lowerer = Lowerer {
         facts,
         fields,
         foreign,
+        params,
         slots: Vec::new(),
         bindings: HashMap::new(),
         blocks: Vec::new(),
@@ -82,6 +94,7 @@ struct Lowerer<'a> {
     fields: &'a Fields,
     /// The names of the C functions.
     foreign: &'a HashSet<&'a str>,
+    params: &'a Params<'a>,
     slots: Vec<Slot>,
     /// Slots by the span that declares the binding.
     bindings: HashMap<Span, SlotId>,
@@ -280,6 +293,20 @@ impl Lowerer<'_> {
         if self.is_composite(node) { self.reference(node) } else { self.value(node) }
     }
 
+    fn arguments(&mut self, name: &str, args: &[Expr]) -> Vec<Register> {
+        let params = self.params;
+        let pairs = args.iter().zip(&params[name]);
+        let pairs = pairs.map(|(arg, ty)| {
+            let register = self.operand(arg);
+            if ty.any_length().is_some() && self.facts.types[&arg.span].array().is_some() {
+                self.compute(Op::View(register), ty.clone().reference(), arg.span)
+            } else {
+                register
+            }
+        });
+        pairs.collect()
+    }
+
     /// Where an array, a structure or a part of one is. A new value gets a slot.
     fn reference(&mut self, node: &Expr) -> Register {
         match &node.kind {
@@ -341,7 +368,7 @@ impl Lowerer<'_> {
                 self.push(Op::Fill(place, value), None, node.span);
             }
             ExprKind::Call { name, args } => {
-                let mut args: Vec<_> = args.iter().map(|arg| self.operand(arg)).collect();
+                let mut args = self.arguments(&name.text, args);
                 args.push(place);
                 self.push(Op::Call(name.text.clone(), args), None, node.span);
             }
@@ -365,8 +392,11 @@ impl Lowerer<'_> {
                 if name.text == "u8" { Op::Narrow(value) } else { Op::Widen(value) }
             }
             ExprKind::Call { name, args } => {
-                let args = args.iter().map(|arg| self.operand(arg)).collect();
+                let args = self.arguments(&name.text, args);
                 self.called(&name.text, args)
+            }
+            ExprKind::Field { base, .. } if self.facts.types[&base.span].any_length().is_some() => {
+                Op::Length(self.reference(base))
             }
             ExprKind::Field { base, .. } if self.facts.types[&base.span].array().is_some() => {
                 if !matches!(base.kind, ExprKind::Name(_)) {
@@ -402,7 +432,7 @@ impl Lowerer<'_> {
             self.operand(node);
             return;
         }
-        let args = args.iter().map(|arg| self.operand(arg)).collect();
+        let args = self.arguments(&name.text, args);
         self.push(self.called(&name.text, args), None, node.span);
     }
 

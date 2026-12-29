@@ -4,10 +4,11 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::rc::Rc;
 
 use crate::ast::{Block, Expr, ExprKind, Extern, Function, Init, Name, Param, Program, Stmt, StmtKind, Struct, TypeNode};
 use crate::effects::Effect;
-use crate::layout::{measure, measure_struct, Array, Measure, Sizes, Type, LIMIT};
+use crate::layout::{measure, measure_struct, Measure, Sizes, Type, LIMIT};
 use crate::parser::MAX_DEPTH;
 use crate::source::{Diagnostic, Span};
 
@@ -68,7 +69,7 @@ pub fn check(program: &Program) -> Result<Facts, Vec<Diagnostic>> {
         .chain(program.externs.iter().map(|e| (&e.name, &e.params, &e.result)))
         .map(|(name, params, result)| Signature {
             name,
-            params: params.iter().map(|p| (report.annotation(&p.ty), p.mutable)).collect(),
+            params: params.iter().map(|p| (report.parameter(&p.ty), p.mutable)).collect(),
             result: result.as_ref().map_or(Some(Type::Unit), |ty| report.annotation(ty)),
         })
         .collect();
@@ -168,7 +169,7 @@ impl<'a> Report<'a> {
     fn foreign(&mut self, function: &Extern, signature: &Signature) {
         self.effects(&function.assume, "assumed");
         let other = |ty: &Known| ty.clone().filter(|ty| !matches!(ty, Type::I64 | Type::U8 | Type::Bool));
-        let is_list = |ty: &Type| ty.array().is_some_and(|array| array.element.convertible().is_some());
+        let is_list = |ty: &Type| ty.element().is_some_and(|element| element.convertible().is_some());
         let mut names: HashMap<&str, Span> = HashMap::new();
         for (param, (ty, _)) in function.params.iter().zip(&signature.params) {
             if let Some(ty) = other(ty).filter(|ty| !is_list(ty)) {
@@ -285,7 +286,12 @@ impl<'a> Report<'a> {
     /// The type an annotation names, reporting it if there is none.
     fn named(&mut self, node: &TypeNode) -> Known {
         match node {
-            TypeNode::Array { length, element, .. } => Some(Type::array_of(*length, self.named(element)?)),
+            TypeNode::Array { length: Some(length), element, .. } => Some(Type::array_of(*length, self.named(element)?)),
+            TypeNode::Array { length: None, element, span } => {
+                self.named(element);
+                self.fail("E0311", *span, "only a parameter can be an array without a length so far");
+                None
+            }
             TypeNode::Named(Name { text, span }) => match self.names.get(text.as_str()) {
                 _ if Type::scalar(text).is_some() => Type::scalar(text),
                 Some(Some(Item::Struct(_))) => Some(Type::Struct(text.as_str().into())),
@@ -301,6 +307,15 @@ impl<'a> Report<'a> {
     fn annotation(&mut self, node: &TypeNode) -> Known {
         let ty = self.named(node);
         self.fits(ty, node.span())
+    }
+
+    /// The type of a parameter, which can be an array of any length.
+    fn parameter(&mut self, node: &TypeNode) -> Known {
+        let TypeNode::Array { length: None, element, span } = node else { return self.annotation(node) };
+        let element = self.named(element)?;
+        let measure = measure(&Type::array_of(1, element.clone()), &self.sizes);
+        let ty = Type::Any(Rc::new(element));
+        self.within_limits(&ty, measure, *span).then_some(ty)
     }
 }
 
@@ -391,7 +406,8 @@ impl<'a, 'f> Checker<'a, 'f> {
     fn require_unless(&mut self, node: &'a Expr, expected: &Known, also: &Known) -> Known {
         let found = self.expression(node);
         if let (Some(ty), Some(wanted)) = (&found, expected) {
-            if ty != wanted && found != *also {
+            let fits = wanted.any_length().is_some_and(|element| ty.element() == Some(element));
+            if ty != wanted && found != *also && !fits {
                 self.mismatch(node.span, wanted, ty);
             }
         }
@@ -416,17 +432,35 @@ impl<'a, 'f> Checker<'a, 'f> {
         ty
     }
 
+    /// Check an expression whose value gets a place of its own.
+    fn kept(&mut self, node: &'a Expr) -> Known {
+        let ty = self.value(node)?;
+        if ty.any_length().is_some() {
+            let message = "an array of any length can only be used during the call, not kept";
+            self.report.fail("E0311", node.span, message);
+            return None;
+        }
+        Some(ty)
+    }
+
     /// Check an index into a value of some type and return the type of the element.
     fn indexed(&mut self, ty: &Known, span: Span, index: &'a Expr) -> Known {
-        let array = ty.as_ref().and_then(Type::array);
-        if let (Some(ty), None) = (&ty, array) {
+        let element = ty.as_ref().and_then(Type::element);
+        if let (Some(ty), None) = (&ty, element) {
             self.report.fail("E0300", span, format!("expected an array, found {ty}"));
         }
         self.require(index, &Some(Type::I64));
-        let Array { length, element } = array?;
+        let element = element?;
         if let ExprKind::Int(value) = index.kind {
-            if !(0..i64::from(*length)).contains(&value) {
-                self.report.fail("E0305", index.span, format!("index {value} is outside an array of {length}"));
+            match ty.as_ref().and_then(Type::array) {
+                Some(array) if !(0..i64::from(array.length)).contains(&value) => {
+                    let message = format!("index {value} is outside an array of {}", array.length);
+                    self.report.fail("E0305", index.span, message);
+                }
+                None if value < 0 => {
+                    self.report.fail("E0305", index.span, format!("index {value} is outside every array"));
+                }
+                _ => {}
             }
         }
         Some(element.clone())
@@ -456,14 +490,20 @@ impl<'a, 'f> Checker<'a, 'f> {
                         self.require(value, &ty);
                         ty
                     }
-                    None => self.value(value),
+                    None => self.kept(value),
                 };
                 self.declare(&name.text, Binding { ty, mutable: *mutable, span: name.span, param: false });
             }
             StmtKind::Assign { name, value } => {
                 let ty = self.resolve(&name.text, name.span).and_then(|binding| binding.ty);
-                self.assign(&name.text, name.span, "assign to");
-                self.require(value, &ty);
+                if ty.as_ref().and_then(Type::any_length).is_some() {
+                    let message = format!("{} can have any length, so only its elements can be assigned", name.text);
+                    self.report.fail("E0311", name.span, message);
+                    self.expression(value);
+                } else {
+                    self.assign(&name.text, name.span, "assign to");
+                    self.require(value, &ty);
+                }
             }
             StmtKind::AssignPlace { place, value } => {
                 let ty = self.place(place, "assign to");
@@ -517,7 +557,7 @@ impl<'a, 'f> Checker<'a, 'f> {
     fn place(&mut self, node: &'a Expr, what: &str) -> Known {
         let ty = self.expression(node);
         if let ExprKind::Field { base, name } = &node.kind {
-            if ty.is_some() && self.facts.types[&base.span].array().is_some() {
+            if ty.is_some() && self.facts.types[&base.span].element().is_some() {
                 self.report.fail("E0302", name.span, "the length of an array cannot change");
                 return None;
             }
@@ -598,7 +638,7 @@ impl<'a, 'f> Checker<'a, 'f> {
                 let mut ty = None;
                 for item in items {
                     if ty.is_none() {
-                        ty = self.value(item);
+                        ty = self.kept(item);
                     } else {
                         self.require(item, &ty);
                     }
@@ -607,7 +647,7 @@ impl<'a, 'f> Checker<'a, 'f> {
                 self.report.fits(Some(Type::array_of(length, ty?)), node.span)?
             }
             ExprKind::Fill { length, value } => {
-                let element = self.value(value)?;
+                let element = self.kept(value)?;
                 self.report.fits(Some(Type::array_of(*length, element)), node.span)?
             }
             ExprKind::Index { base, index } => {
@@ -622,7 +662,7 @@ impl<'a, 'f> Checker<'a, 'f> {
                     };
                     return self.field(*at, name);
                 }
-                if ty.array().is_none() {
+                if ty.element().is_none() {
                     self.report.fail("E0300", base.span, format!("expected an array or a structure, found {ty}"));
                     return None;
                 }

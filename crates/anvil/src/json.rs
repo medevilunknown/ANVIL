@@ -246,7 +246,7 @@ fn ty(written: &TypeNode) -> String {
     match written {
         TypeNode::Named(name) => node("Type", name.span, &[("name", quote(&name.text))]),
         TypeNode::Array { span, length, element } => {
-            node("ArrayType", *span, &[("length", length.to_string()), ("element", ty(element))])
+            node("ArrayType", *span, &[("length", length.map_or("null".into(), |length| length.to_string())), ("element", ty(element))])
         }
     }
 }

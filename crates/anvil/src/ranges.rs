@@ -222,12 +222,17 @@ impl<'a> Walk<'a> {
             }
             Op::Index(place, index) => {
                 let Type::Ref(ty) = self.types[place] else { unreachable!("the validator accepts only references") };
-                let length = i128::from(ty.array().expect("the validator accepts only arrays").length);
+                // The length of an array that can have any is at most the largest number.
+                let length = ty.array().map(|array| i128::from(array.length));
                 let (low, high) = self.range(*index);
-                if 0 <= low && high < length {
+                if length.is_some_and(|length| 0 <= low && high < length) {
                     self.unneeded.insert(register);
                 }
-                return self.narrow(*index, 0, length - 1);
+                return self.narrow(*index, 0, length.unwrap_or(HIGH) - 1);
+            }
+            Op::Length(_) => {
+                self.ranges.insert(register, (0, HIGH));
+                return true;
             }
             Op::Narrow(value) => {
                 let (low, high) = self.range(*value);

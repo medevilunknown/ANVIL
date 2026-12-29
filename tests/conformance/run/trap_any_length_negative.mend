@@ -1,0 +1,10 @@
+fn set(mut a: [bool], i: i64) {
+    a[i] = true
+}
+
+fn main() {
+    let mut a = [4 of false]
+    set(mut a, 3)
+    print(a[3])
+    set(mut a, 0 - 1)
+}
