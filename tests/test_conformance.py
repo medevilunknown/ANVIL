@@ -190,6 +190,54 @@ class Conformance(unittest.TestCase):
         for flags in (('-O0',), ('-O2',)):
             self.assertEqual(native(program, flags), expected)
 
+    def test_print_allocates_nothing(self):
+        """Counts every allocation of the C library while a program runs, and one of its own to see that counting works."""
+        counter = '''
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+static volatile int count, on;
+#ifdef __APPLE__
+extern void (*malloc_logger)(uint32_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uint32_t);
+static void seen(uint32_t type, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t result, uint32_t skip) {
+  (void)a, (void)b, (void)c, (void)result, (void)skip;
+  if (type & 2) count += on;
+}
+#else
+void *__libc_malloc(size_t);
+void *__libc_calloc(size_t, size_t);
+void *__libc_realloc(void *, size_t);
+void *malloc(size_t size) { count += on; return __libc_malloc(size); }
+void *calloc(size_t n, size_t size) { count += on; return __libc_calloc(n, size); }
+void *realloc(void *old, size_t size) { count += on; return __libc_realloc(old, size); }
+#endif
+int program(void);
+int main(void) {
+#ifdef __APPLE__
+  malloc_logger = seen;
+#endif
+  on = 1;
+  int status = program(), during = count;
+  void *volatile own = malloc(100);
+  on = 0;
+  free(own);
+  fprintf(stderr, "%d %d", during, count);
+  return status;
+}'''
+        text = """fn main() {
+            let mut i = 0
+            let mut x = 1.0e-300
+            while i < 20000 { print(i) print(x) print("text") print(i > 3) print(u8(i % 256)) x = x * 1.07 i = i + 1 }
+            print(1.0 / 0.0) print(5.0e-324) print(1.7976931348623157e308)
+        }"""
+        code = emit_c.emit(anvil.to_module(frontend(Source('t', text.encode()))))
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / 'counter.c').write_text(counter)
+            (Path(tmp) / 'program.c').write_text(code.replace('int main(void)', 'int program(void);\nint program(void)'))
+            subprocess.run([CC, '-std=c11', '-O2', 'counter.c', 'program.c', '-o', 'program'], cwd=tmp, check=True)
+            done = subprocess.run([str(Path(tmp) / 'program')], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.assertEqual((done.returncode, len(done.stdout.splitlines()), done.stderr), (0, 100003, b'0 1'))
+
     def test_calls_to_leaves_are_not_checked(self):
         def code(text):
             return emit_c.emit(lowering.lower(frontend(Source('t', text.encode()))))
