@@ -322,6 +322,63 @@ fn main() {
         for action in (('emit-ir', name, '--json'), ('emit-ast', name), ('effects', name, '--json')):
             self.assertEqual(*(json.loads(self.anvil(d, *action).stdout) for d in ('python', list(self.drivers)[-1])))
 
+    FRACTIONS = '''#include <math.h>
+#include <stdbool.h>
+#include <stdint.h>
+static inline double half(double x) { return x / 2; }
+static inline double mix(int64_t n, double x, bool b, uint8_t c) { return b ? (double)n + x : (double)c; }
+static inline double sum(const double *list, int64_t n) { double s = 0; for (int64_t i = 0; i < n; i++) s += list[i]; return s; }
+static inline void twice(double *list, int64_t n) { for (int64_t i = 0; i < n; i++) list[i] *= 2; }
+static inline float single(float x) { return x; }
+static inline int64_t whole(int64_t n) { return n; }
+static inline bool flag(bool b) { return b; }
+static inline bool second(double x, bool b) { return x > 0 && b; }
+static inline int64_t singles(const float *list) { return list[0] > 0; }
+static inline int64_t numbers(const int64_t *list) { return list[0]; }
+'''
+
+    def test_fractions(self):
+        (self.tmp / 'fractions.h').write_text(self.FRACTIONS)
+        name = self.write('''extern "math.h" fn sqrt(x: f64) -> f64
+extern "fractions.h" fn half(x: f64) -> f64
+extern "fractions.h" fn mix(n: i64, x: f64, b: bool, c: u8) -> f64
+extern "fractions.h" fn sum(list: [f64], n: i64) -> f64
+extern "fractions.h" fn twice(mut list: [3 of f64], n: i64)
+extern "fractions.h" fn second(x: f64, b: bool) -> bool
+fn main() {
+    print(sqrt(2.0)) print(half(-0.0)) print(sqrt(-1.0) == sqrt(-1.0))
+    print(mix(3, 0.25, true, u8(7))) print(mix(3, 0.25, false, u8(7)))
+    let mut list = [0.1, 0.2, 0.3]
+    print(sum(list, list.len)) twice(mut list, 3) print(list[2]) print(second(1.5, true))
+}
+''')
+        for driver in self.drivers:
+            for flags in ((), ('--test-claims',)):
+                with self.subTest(driver, flags=flags):
+                    done = self.anvil(driver, 'run', name, '--lib', 'm', *flags)
+                    self.assertEqual((done.returncode, done.stdout, done.stderr), (
+                        0, b'1.4142135623730951\n-0.0\nfalse\n3.25\n7.0\n0.6000000000000001\n0.6\ntrue\n', b''))
+        self.assertEqual(*(self.anvil(driver, 'emit-c', name).stdout for driver in ('python', list(self.drivers)[-1])))
+        for action in (('emit-ir', name, '--json'), ('emit-ast', name), ('effects', name, '--json')):
+            self.assertEqual(*(json.loads(self.anvil(d, *action).stdout) for d in ('python', list(self.drivers)[-1])))
+
+    def test_wrong_fractions_are_refused(self):
+        (self.tmp / 'fractions.h').write_text(self.FRACTIONS)
+        for what, text in {'half the digits': 'single(x: f64) -> f64', 'a fraction for a number': 'whole(x: f64) -> i64',
+                           'a fraction as a number': 'half(x: f64) -> i64', 'a number for a fraction': 'half(n: i64) -> f64',
+                           'a number as a fraction': 'whole(n: i64) -> f64',
+                           'a fraction for a bool': 'flag(x: f64) -> bool', 'a second fraction for a bool': 'second(x: f64, b: f64) -> bool',
+                           'a fraction as a bool': 'half(x: f64) -> bool',
+                           'an array of half the digits': 'singles(a: [2 of f64]) -> i64', 'fractions for numbers': 'numbers(a: [2 of f64]) -> i64',
+                           'numbers for fractions': 'sum(a: [i64], n: i64) -> f64', 'fractions for a bool': 'flag(a: [2 of f64]) -> bool',
+                           'C may change what is not lent': 'twice(a: [2 of f64], n: i64)'}.items():
+            name = self.write(f'extern "fractions.h" fn {text}\nfn main() {{ }}')
+            for driver in self.drivers:
+                with self.subTest(what, driver=driver):
+                    done = self.anvil(driver, 'run', name)
+                    self.assertEqual((done.returncode, done.stdout), (1, b''))
+                    self.assertIn(b' did not accept the program. Compare its extern declarations', done.stderr)
+
     def test_wrong_bytes_are_refused(self):
         (self.tmp / 'bytes.h').write_text(self.BYTES)
         for what, text in {'a larger number for a byte': 'next(n: i64) -> u8', 'a larger number as a byte': 'wide(n: i64) -> u8',

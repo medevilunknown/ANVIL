@@ -2,6 +2,7 @@
 import os
 import random
 import shutil
+import struct
 import subprocess
 import tempfile
 import unittest
@@ -156,7 +157,7 @@ class Conformance(unittest.TestCase):
     def test_c_agrees_about_sizes(self):
         """The stack check adds up sizes that the C compiler decides."""
         pick = random.Random(1)
-        types, declared, lets = ['i64', 'bool', 'str'], [], []
+        types, declared, lets = ['i64', 'f64', 'u8', 'bool', 'str'], [], []
         for n in range(60):
             fields = [f'f{i}: ' + pick.choice(['{}', '{}', f'[{pick.randint(1, 5)} of {{}}]']).format(pick.choice(types))
                       for i in range(pick.randint(1, 5))]
@@ -171,6 +172,23 @@ class Conformance(unittest.TestCase):
             for name, (size, align, _) in sizes.items())
         done = subprocess.run([CC, '-std=c11', '-fsyntax-only', '-x', 'c', '-'], input=code.encode(), stderr=subprocess.PIPE)
         self.assertEqual(done.returncode, 0, done.stderr.decode()[:2000])
+
+    def test_random_fractions(self):
+        """Every kind of f64, from the smallest to the largest, printed and used by both. A wrong last digit fails."""
+        pick, lines = random.Random(1), []
+        def number():
+            value = struct.unpack('<d', pick.getrandbits(64).to_bytes(8, 'little'))[0]
+            if pick.random() < .5 or value != value or abs(value) == float('inf'):
+                value = pick.randint(-10 ** 6, 10 ** 6) / 10 ** pick.randrange(12)
+            return '%.*e' % (pick.choice([1, 3, 16, 16, 16, 25]), value)
+        for _ in range(400):
+            a, b, n = number(), number(), pick.getrandbits(64) - 2 ** 63 >> pick.randrange(64)
+            lines += [f'print({a}) print({a} {pick.choice("+-*/")} {b}) print({a} {pick.choice(["<", "<=", "==", "!="])} {b}) print(f64({n}))']
+        program = frontend(Source('t', ('fn main() {\n' + '\n'.join(lines) + '\n}\n').encode()))
+        expected = interpret(program)
+        self.assertEqual((len(expected[0].splitlines()), expected[1]), (1600, 0))
+        for flags in (('-O0',), ('-O2',)):
+            self.assertEqual(native(program, flags), expected)
 
     def test_calls_to_leaves_are_not_checked(self):
         def code(text):

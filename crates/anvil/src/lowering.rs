@@ -384,12 +384,18 @@ impl Lowerer<'_> {
     fn value(&mut self, node: &Expr) -> Register {
         let op = match &node.kind {
             ExprKind::Int(value) => Op::Const(Constant::I64(*value)),
+            ExprKind::Float(bits) => Op::Const(Constant::F64(*bits)),
             ExprKind::Bool(value) => Op::Const(Constant::Bool(*value)),
             ExprKind::Str(value) => Op::Const(Constant::Str(value.clone())),
             ExprKind::Name(_) => Op::Load(self.slot(node.span)),
             ExprKind::Call { name, args } if Type::conversion(&name.text).is_some() => {
                 let value = self.value(&args[0]);
-                if name.text == "u8" { Op::Narrow(value) } else { Op::Widen(value) }
+                match name.text.as_str() {
+                    "u8" => Op::Narrow(value),
+                    "f64" => Op::Round(value),
+                    _ if self.facts.types[&args[0].span] == Type::F64 => Op::Truncate(value),
+                    _ => Op::Widen(value),
+                }
             }
             ExprKind::Call { name, args } => {
                 let args = self.arguments(&name.text, args);
@@ -411,7 +417,11 @@ impl Lowerer<'_> {
             }
             ExprKind::Unary { op, operand } => {
                 let operand = self.value(operand);
-                if *op == "-" { Op::Neg(operand) } else { Op::Not(operand) }
+                match *op {
+                    "!" => Op::Not(operand),
+                    _ if self.facts.types[&node.span] == Type::F64 => Op::NegFraction(operand),
+                    _ => Op::Neg(operand),
+                }
             }
             ExprKind::Binary { op: op @ ("&&" | "||"), left, right } => {
                 return self.short_circuit(node.span, op, left, right);
@@ -419,7 +429,11 @@ impl Lowerer<'_> {
             ExprKind::Binary { op, left, right } => {
                 let left = self.value(left);
                 let right = self.value(right);
-                Op::Binary(binary(op), left, right)
+                if self.facts.types[&node.span] == Type::F64 {
+                    Op::Fraction(binary(op), left, right)
+                } else {
+                    Op::Binary(binary(op), left, right)
+                }
             }
         };
         self.compute(op, self.facts.types[&node.span].clone(), node.span)

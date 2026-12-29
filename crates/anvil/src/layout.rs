@@ -12,6 +12,7 @@ pub const LIMIT: u64 = 1 << 28;
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Type {
     I64,
+    F64,
     U8,
     Bool,
     Str,
@@ -84,6 +85,7 @@ impl Type {
     pub fn scalar(name: &str) -> Option<Type> {
         match name {
             "i64" => Some(Type::I64),
+            "f64" => Some(Type::F64),
             "u8" => Some(Type::U8),
             "bool" => Some(Type::Bool),
             "str" => Some(Type::Str),
@@ -96,13 +98,18 @@ impl Type {
         Type::scalar(name).filter(|ty| ty.convertible().is_some())
     }
 
-    /// The type that can be converted to this one.
+    /// The first type that can be converted to this one. An i64 can also be made from an f64.
     pub fn convertible(&self) -> Option<Type> {
         match self {
             Type::I64 => Some(Type::U8),
-            Type::U8 => Some(Type::I64),
+            Type::U8 | Type::F64 => Some(Type::I64),
             _ => None,
         }
+    }
+
+    /// Whether a call with the name of this type takes the other one.
+    pub fn converts(&self, from: &Type) -> bool {
+        self.convertible().as_ref() == Some(from) || (self, from) == (&Type::I64, &Type::F64)
     }
 
     /// A type as written. Any other name is taken for a structure.
@@ -121,6 +128,7 @@ impl fmt::Display for Type {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Type::I64 => f.write_str("i64"),
+            Type::F64 => f.write_str("f64"),
             Type::U8 => f.write_str("u8"),
             Type::Bool => f.write_str("bool"),
             Type::Str => f.write_str("str"),
@@ -130,6 +138,16 @@ impl fmt::Display for Type {
             Type::Struct(name) => f.write_str(name),
             Type::Ref(ty) => write!(f, "&{ty}"),
         }
+    }
+}
+
+/// A finite f64 as C and JSON get it, without rounding: 1.5 is 0x1.8000000000000p+0.
+pub fn hexadecimal(bits: u64) -> String {
+    let sign = if bits >> 63 == 1 { "-" } else { "" };
+    let rest = bits & ((1 << 52) - 1);
+    match (bits >> 52 & 0x7ff) as i32 {
+        0 => format!("{sign}0x0.{rest:013x}p{}", if rest == 0 { "+0" } else { "-1022" }),
+        power => format!("{sign}0x1.{rest:013x}p{:+}", power - 1023),
     }
 }
 
@@ -147,7 +165,7 @@ pub type Sizes = HashMap<Rc<str>, Measure>;
 /// Sizes stop growing at the largest number, which is far above the limit.
 pub fn measure(ty: &Type, structs: &Sizes) -> Measure {
     let (size, align) = match ty {
-        Type::I64 => (8, 8),
+        Type::I64 | Type::F64 => (8, 8),
         Type::U8 | Type::Bool => (1, 1),
         // An address and a size.
         Type::Str => (16, 8),

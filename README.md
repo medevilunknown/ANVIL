@@ -47,7 +47,7 @@ fn is_prime(n: i64) -> bool {
 }
 ```
 
-Mend has functions, recursion, `let` and `let mut`, `if`, `while`, `return`, the types `i64`, `u8`, `bool` and `str`, arrays and structures. Integer overflow, division by zero, a number that does not fit in a byte, an index outside an array and recursion that is too deep stop the program with a message. The [specification](https://github.com/medevilunknown/Mend/blob/main/docs/SPEC.md) has the rules. There are no modules or heap allocation yet.
+Mend has functions, recursion, `let` and `let mut`, `if`, `while`, `return`, the types `i64`, `f64`, `u8`, `bool` and `str`, arrays and structures. Integer overflow, division by zero, a number that does not fit in its new type, an index outside an array and recursion that is too deep stop the program with a message. The [specification](https://github.com/medevilunknown/Mend/blob/main/docs/SPEC.md) has the rules. There are no modules or heap allocation yet.
 
 ## Arrays
 
@@ -154,7 +154,7 @@ fn main() {
 }
 ```
 
-This prints `7`. The C compiler compares the declaration with the header, so most wrong ones do not build. Add your own code with `--with FILE.c` and a library with `--lib NAME`. Numbers, bytes, `bool`, and arrays of `i64` or `u8` can be passed. C can change an array only if it is lent with `mut`. This is [experimental](docs/STATUS.md), and it needs gcc or clang.
+This prints `7`. The C compiler compares the declaration with the header, so most wrong ones do not build. Add your own code with `--with FILE.c` and a library with `--lib NAME`. Numbers, `bool` and arrays of numbers can be passed. C can change an array only if it is lent with `mut`. This is [experimental](docs/STATUS.md), and it needs gcc or clang.
 
 Anvil cannot see what C does, so it promises nothing about it. With `@deny(io)` in front, `distance` is rejected:
 

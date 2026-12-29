@@ -168,12 +168,12 @@ impl<'a> Report<'a> {
     /// Check the declaration of a C function. The C compiler compares it with the header.
     fn foreign(&mut self, function: &Extern, signature: &Signature) {
         self.effects(&function.assume, "assumed");
-        let other = |ty: &Known| ty.clone().filter(|ty| !matches!(ty, Type::I64 | Type::U8 | Type::Bool));
+        let other = |ty: &Known| ty.clone().filter(|ty| *ty != Type::Bool && ty.convertible().is_none());
         let is_list = |ty: &Type| ty.element().is_some_and(|element| element.convertible().is_some());
         let mut names: HashMap<&str, Span> = HashMap::new();
         for (param, (ty, _)) in function.params.iter().zip(&signature.params) {
             if let Some(ty) = other(ty).filter(|ty| !is_list(ty)) {
-                let message = format!("only i64, u8, bool and arrays of i64 or u8 can be passed to C so far, found {ty}");
+                let message = format!("only numbers, bool and arrays of numbers can be passed to C so far, found {ty}");
                 self.fail("E0309", param.ty.span(), message);
             }
             self.lendable(param, ty);
@@ -184,7 +184,7 @@ impl<'a> Report<'a> {
             names.entry(&param.name).or_insert(param.name_span());
         }
         if let (Some(node), Some(ty)) = (&function.result, other(&signature.result)) {
-            self.fail("E0309", node.span(), format!("only i64, u8 and bool can come from C so far, found {ty}"));
+            self.fail("E0309", node.span(), format!("only numbers and bool can come from C so far, found {ty}"));
         }
     }
 
@@ -297,7 +297,7 @@ impl<'a> Report<'a> {
                 Some(Some(Item::Struct(_))) => Some(Type::Struct(text.as_str().into())),
                 Some(None) => None,
                 _ => {
-                    self.fail("E0205", *span, format!("unknown type {text}, expected i64, u8, bool, str or a structure"));
+                    self.fail("E0205", *span, format!("unknown type {text}, expected i64, f64, u8, bool, str or a structure"));
                     None
                 }
             },
@@ -416,7 +416,7 @@ impl<'a, 'f> Checker<'a, 'f> {
 
     fn mismatch(&mut self, span: Span, expected: &Type, found: &Type) {
         let mut message = format!("expected {expected}, found {found}");
-        if expected.convertible().as_ref() == Some(found) {
+        if expected.converts(found) {
             message += &format!(", convert it with {expected}(...)");
         }
         self.report.fail("E0300", span, message);
@@ -511,7 +511,7 @@ impl<'a, 'f> Checker<'a, 'f> {
             }
             StmtKind::Print(value) => {
                 if let Some(ty) = self.value(value).filter(Type::is_composite) {
-                    self.report.fail("E0300", value.span, format!("print takes i64, u8, bool or str, found {ty}"));
+                    self.report.fail("E0300", value.span, format!("print takes a number, bool or str, found {ty}"));
                 }
             }
             StmtKind::Call(call) => {
@@ -598,19 +598,22 @@ impl<'a, 'f> Checker<'a, 'f> {
     fn infer(&mut self, node: &'a Expr) -> Known {
         Some(match &node.kind {
             ExprKind::Int(_) => Type::I64,
+            ExprKind::Float(_) => Type::F64,
             ExprKind::Bool(_) => Type::Bool,
             ExprKind::Str(_) => Type::Str,
             ExprKind::Name(name) => self.resolve(name, node.span)?.ty?,
             ExprKind::Unary { op, operand } => {
-                let ty = if *op == "-" { Type::I64 } else { Type::Bool };
-                let ty = Some(ty);
-                self.require(operand, &ty);
-                ty?
+                if *op == "!" {
+                    self.require(operand, &Some(Type::Bool));
+                    return Some(Type::Bool);
+                }
+                let found = self.require_unless(operand, &Some(Type::I64), &Some(Type::F64));
+                if found == Some(Type::F64) { Type::F64 } else { Type::I64 }
             }
             ExprKind::Binary { op: op @ ("==" | "!="), left, right } => {
                 let mut ty = self.expression(left);
-                if let Some(found) = ty.as_ref().filter(|ty| !matches!(ty, Type::I64 | Type::U8 | Type::Bool)) {
-                    let message = format!("{op} compares i64, u8 or bool, found {found}");
+                if let Some(found) = ty.as_ref().filter(|ty| **ty != Type::Bool && ty.convertible().is_none()) {
+                    let message = format!("{op} compares numbers or bool, found {found}");
                     self.report.fail("E0300", left.span, message);
                     ty = None;
                 }
@@ -622,13 +625,16 @@ impl<'a, 'f> Checker<'a, 'f> {
                 let operand = match *op {
                     "&&" | "||" => Type::Bool,
                     "<" | "<=" | ">" | ">=" if found == Some(Type::U8) => Type::U8,
+                    "%" => Type::I64,
+                    _ if found == Some(Type::F64) => Type::F64,
                     _ => Type::I64,
                 };
                 if let Some(ty) = found.as_ref().filter(|ty| **ty != operand) {
                     self.mismatch(left.span, &operand, ty);
                 }
+                let ty = if matches!(*op, "+" | "-" | "*" | "/" | "%") { operand.clone() } else { Type::Bool };
                 self.require_unless(right, &Some(operand), &found);
-                if matches!(*op, "+" | "-" | "*" | "/" | "%") { Type::I64 } else { Type::Bool }
+                ty
             }
             ExprKind::Call { name, args } => self.call(name, args)?,
             ExprKind::Lend(place) => self.place(place, "lend")?,
@@ -688,10 +694,10 @@ impl<'a, 'f> Checker<'a, 'f> {
         }
     }
 
-    /// Check u8(n) or i64(b).
+    /// Check u8(n), f64(n), i64(b) or i64(x).
     fn convert(&mut self, name: &'a Name, args: &'a [Expr], to: Type) -> Known {
         if let Some(arg) = args.first() {
-            self.require(arg, &to.convertible());
+            self.require_unless(arg, &to.convertible(), &(to == Type::I64).then_some(Type::F64));
             match arg.kind {
                 ExprKind::Lend(_) => {
                     let message = format!("{} does not change this argument, remove mut", name.text);

@@ -34,6 +34,8 @@ pub struct Expr {
 #[derive(Debug, PartialEq, Eq)]
 pub enum ExprKind {
     Int(i64),
+    /// The bits of an f64.
+    Float(u64),
     Bool(bool),
     Str(String),
     Name(String),
@@ -55,7 +57,7 @@ impl Expr {
     /// The expressions directly inside this one.
     pub fn children(&self) -> Vec<&Expr> {
         match &self.kind {
-            ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Str(_) | ExprKind::Name(_) => Vec::new(),
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) | ExprKind::Name(_) => Vec::new(),
             ExprKind::Unary { operand: part, .. }
             | ExprKind::Fill { value: part, .. }
             | ExprKind::Field { base: part, .. }
