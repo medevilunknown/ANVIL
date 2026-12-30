@@ -1,4 +1,11 @@
+import File from system
+struct Log { lines: i64, file: File }
+struct Deep { log: Log }
 @test fn a() -> i64 { return 1 }
 @test pub fn b() { }
-@test fn c(n: i64) { }
+@test fn c(mut n: [i64]) { }
+@test fn d(move n: [i64]) { }
+@test fn e(n: i64, f: File) { }
+@test fn f(n: Deep) { }
 @test fn main() { }
+@test fn g(n: Gone) { }
