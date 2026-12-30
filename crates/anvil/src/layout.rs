@@ -8,6 +8,8 @@ use crate::ast::TypeNode;
 
 /// The largest value, in bytes. Two of them already exceed the usual stack.
 pub const LIMIT: u64 = 1 << 28;
+/// How many arrays of any length one structure can own, those of the structures inside it included.
+pub const MOST_OWNED: usize = 256;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Type {
@@ -19,8 +21,9 @@ pub enum Type {
     /// The result of a function that returns nothing. It has no name in source.
     Unit,
     Array(Rc<Array>),
-    /// An array of any length with these elements, for a variable, a parameter or a result. A reference to it has the
-    /// length. A register of this type owns the array: it was made with new and has to be freed once.
+    /// An array of any length with these elements, for a variable, a parameter, a result or a field. A reference to it
+    /// has the length. A register of this type owns the array: it was made with new and has to be freed once. A
+    /// structure with such a field owns the array too, and is given away and freed as a whole.
     Any(Rc<Type>),
     /// A structure, by name.
     Struct(Rc<str>),
@@ -173,16 +176,53 @@ pub fn measure(ty: &Type, structs: &Sizes) -> Measure {
     let (size, align) = match ty {
         Type::I64 | Type::F64 => (8, 8),
         Type::U8 | Type::Bool => (1, 1),
-        // An address and a size.
-        Type::Str => (16, 8),
+        // An address and a size. The elements of an array of any length are elsewhere.
+        Type::Str | Type::Any(_) => (16, 8),
         Type::Array(array) => {
             let Measure { size, align, depth } = measure(&array.element, structs);
             return Measure { size: size.saturating_mul(array.length.into()), align, depth: depth + 1 };
         }
         Type::Struct(name) => return structs[name],
-        Type::Unit | Type::Any(_) | Type::Ref(_) => unreachable!("only values are measured"),
+        Type::Unit | Type::Ref(_) => unreachable!("only values are measured"),
     };
     Measure { size, align, depth: 0 }
+}
+
+/// The numbers of the fields that lead to an array inside a value.
+pub type Way = Vec<usize>;
+
+/// The ways to the arrays that each structure owns, for those that own any.
+pub type Owned = HashMap<Rc<str>, Vec<Way>>;
+
+/// The ways to the arrays that a value owns.
+pub fn owned_parts<'a>(ty: &Type, structs: &'a Owned) -> &'a [Way] {
+    const WHOLE: &[Way] = &[Vec::new()];
+    match ty {
+        Type::Any(_) => WHOLE,
+        Type::Struct(name) => structs.get(name).map_or(&[], |ways| ways),
+        _ => &[],
+    }
+}
+
+/// The same for every structure that owns something, given the types of the fields of each.
+pub fn owned_by(fields: &HashMap<Rc<str>, Vec<&Type>>) -> Owned {
+    fn visit(name: &Rc<str>, fields: &HashMap<Rc<str>, Vec<&Type>>, found: &mut Owned) {
+        if found.contains_key(name) {
+            return;
+        }
+        let mut ways = Vec::new();
+        for (number, ty) in fields[name].iter().enumerate() {
+            if let Type::Struct(inner) = ty {
+                visit(inner, fields, found);
+            }
+            ways.extend(owned_parts(ty, found).iter().map(|way| [&[number], &way[..]].concat()));
+        }
+        found.insert(name.clone(), ways);
+    }
+    let mut found = Owned::new();
+    fields.keys().for_each(|name| visit(name, fields, &mut found));
+    found.retain(|_, ways| !ways.is_empty());
+    found
 }
 
 /// Measure every structure, given the types of the fields of each. The checker has limited how deep they go.

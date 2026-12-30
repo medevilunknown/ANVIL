@@ -12,6 +12,12 @@ STRUCTS = {
     'Item': {'name': 'str', 'pair': 'Pair', 'len': 'i64'},
     'Board': {'on': 'bool', 'rows': '[2 of [3 of i64]]', 'items': '[2 of Item]'},
 }
+# Those that own arrays of any length. They are given away like such an array, and never copied.
+OWNING = {
+    'Text': {'used': 'i64', 'bytes': '[u8]'},
+    'Page': {'points': '[Point]', 'title': 'Text', 'size': '[2 of i64]', 'words': '[str]'},
+}
+STRUCTS.update(OWNING)
 COMPOSITES = ['[1 of i64]', '[2 of i64]', '[3 of i64]', '[2 of bool]', '[200 of bool]', '[2 of str]', '[3 of u8]', '[2 of Dot]', 'Dot',
               '[3 of f64]', '[2 of Point]', 'Point',
               '[2 of [3 of i64]]', '[3 of Pair]', '[2 of Item]', 'Pair', 'Item', 'Board']
@@ -23,6 +29,10 @@ VIEWS = ['[i64]', '[i64]', '[f64]', '[Point]', '[u8]', '[bool]', '[str]', '[Dot]
 
 def view(ty):
     return ty[0] == '[' and not ty[1].isdigit()
+
+
+def owning(ty):
+    return view(ty) or ty in OWNING
 
 
 def split(ty):
@@ -62,6 +72,8 @@ class Generator:
             if known and pick.random() < .5:
                 return pick.choice(known)
             return self.owned(ty, scope, depth) if pick.random() < .3 else self.expression(self.fixed(ty), scope, depth)
+        if ty in OWNING:
+            return pick.choice(known) if known and pick.random() < .7 else self.owned(ty, scope, depth)
         if depth == 0 or pick.random() < .15:
             if known and pick.random() < .7:
                 return pick.choice(known)
@@ -86,6 +98,9 @@ class Generator:
             if args is not None:
                 return f'{name}({", ".join(args)})'
         if pick.random() < .15:
+            whole = [(n, steps) for n, (t, _) in scope.items() if t in OWNING for steps in self.ways(t, ty)]
+            if whole and pick.random() < .6:
+                return self.reach(*pick.choice(whole), scope, depth - 1)
             looks = [n for n, (t, _) in scope.items() if view(t) and split(t)[1] == ty]
             if looks and pick.random() < .5:
                 return f'{pick.choice(looks)}[{self.index(None, scope, depth - 1)}]'
@@ -151,11 +166,14 @@ class Generator:
             args = self.arguments(params, scope, max(depth - 1, 0), give)
             if args is not None:
                 return f'{name}({", ".join(args)})'
+        if ty in OWNING:
+            return self.make(ty, scope, max(depth - 1, 0), give)
         kind, depth = pick.random(), max(depth - 1, 0)
         if kind < .6:
             length = pick.choice(['3', '3', '2 + 2', '1', '0', '[4 of 3][1]']) if pick.random() < .95 else self.expression('i64', scope, 0) + ' % 9'
             return f'new [{length} of {self.expression(split(ty)[1], scope, depth)}]'
         looks = [n for n, (t, _) in scope.items() if t == ty]
+        looks += [self.reach(n, steps, scope, 0) for n, (t, _) in scope.items() if t in OWNING for steps in self.ways(t, ty)]
         return 'new ' + (pick.choice(looks) if looks and kind < .8 else self.array(self.fixed(ty), scope, depth))
 
     def array(self, ty, scope, depth):
@@ -207,11 +225,20 @@ class Generator:
             found += [[(ty, field), *rest] for rest in self.ways(inner, wanted)]
         return found
 
-    def make(self, ty, scope, depth):
+    def make(self, ty, scope, depth, give=False):
         """A new structure, with the fields in any order."""
-        fields = list(STRUCTS[ty].items())
+        fields, values = list(STRUCTS[ty].items()), []
         self.random.shuffle(fields)
-        return f'{ty}({", ".join(f"{name}: {self.expression(t, scope, depth)}" for name, t in fields)})'
+        for at, (name, t) in enumerate(fields):
+            # What the last field gets cannot be used by another one.
+            last = give and at == len(fields) - 1
+            values.append(f'{name}: {self.owned(t, scope, depth, last) if owning(t) else self.expression(t, scope, depth)}')
+        return f'{ty}({", ".join(values)})'
+
+    def reach(self, name, steps, scope, depth):
+        """A part of a variable. An index cannot lend the variable, because that could free the array."""
+        scope = {**scope, name: (scope[name][0], False)}
+        return name + ''.join(self.step(t, field, scope, depth) for t, field in steps)
 
     def step(self, ty, name, scope, depth):
         """From a value to one of its parts."""
@@ -236,7 +263,7 @@ class Generator:
                 ty = pick.choice(COMPOSITES)
             mutable = [n for n, (t, m) in scope.items() if m and not (kind == 2 and view(t) and n not in self.owners)]
             if kind == 8:
-                name, mut, ty = self.fresh(), pick.random() < .7, pick.choice(VIEWS)
+                name, mut, ty = self.fresh(), pick.random() < .7, pick.choice([*VIEWS, *OWNING, *OWNING])
                 lines.append(f'let {"mut " if mut else ""}{name}{pick.choice(["", f": {ty}"])} = {self.owned(ty, scope, 2, True)}')
                 scope[name] = (ty, mut)
                 self.owners.add(name)
@@ -245,7 +272,8 @@ class Generator:
                     # Given away and filled again, which a loop allows too.
                     name = pick.choice(sorted(again))
                     ty, new = scope[name][0], self.fresh()
-                    lines += [f'let {new} = move {name}', f'{name} = new {new}']
+                    rest = {n: known for n, known in scope.items() if n != name and n not in self.gone}
+                    lines += [f'let {new} = move {name}', f'{name} = ' + (f'new {new}' if view(ty) else self.owned(ty, rest, 1))]
                     scope[new] = (ty, False)
                     self.owners.add(new)
             elif kind <= 1:
@@ -254,15 +282,17 @@ class Generator:
                 scope[name] = (ty, mut)
             elif kind == 2 and mutable:
                 name = pick.choice(mutable)
-                make = self.owned if name in self.owners else self.expression
+                make = self.owned if owning(scope[name][0]) else self.expression
                 lines.append(f'{name} = {make(scope[name][0], scope, 3)}')
             elif kind == 7 and any(composite(scope[n][0]) for n in mutable):
                 name = pick.choice([n for n in mutable if composite(scope[n][0])])
                 place, ty = name, scope[name][0]
+                # A place in a structure that owns arrays is not lent while it is found and assigned.
+                fixed = {**scope, name: (ty, False)} if ty in OWNING else scope
                 while place == name or composite(ty) and pick.random() < .8:
                     field, inner = pick.choice(parts(ty))
-                    place, ty = place + self.step(ty, field, scope, 2), inner
-                lines.append(f'{place} = {self.expression(ty, scope, 3)}')
+                    place, ty = place + self.step(ty, field, fixed, 2), inner
+                lines.append(f'{place} = {(self.owned if owning(ty) else self.expression)(ty, fixed, 3)}')
             elif kind == 3 and depth:
                 lines.append(f'if {self.expression("bool", scope, 2)} {{')
                 lines += self.statements(scope, depth - 1, 2)
@@ -282,7 +312,7 @@ class Generator:
                 for ty, lent in [param for param in params if param[1]]:
                     if pick.random() < .7:
                         variable, make = self.fresh(), self.expression
-                        if view(ty) and (lent == 'move' or pick.random() < .5):
+                        if owning(ty) and (lent == 'move' or ty in OWNING or pick.random() < .5):
                             self.owners.add(variable)
                             make = self.owned
                         elif view(ty):
@@ -300,9 +330,9 @@ class Generator:
         # The order of declarations does not matter.
         self.random.shuffle(text)
         for n in range(3):
-            params = [self.random.choice(['i64', 'f64', 'u8', 'bool', *PASSED, *VIEWS]) for _ in range(self.random.randrange(4))]
-            params = [(t, composite(t) and self.random.choice([True, 'move' if view(t) else True, False])) for t in params]
-            result = self.random.choice(['i64', 'f64', 'u8', 'bool', 'str', *PASSED, *VIEWS])
+            params = [self.random.choice(['i64', 'f64', 'u8', 'bool', *PASSED, *VIEWS, *OWNING, *OWNING]) for _ in range(self.random.randrange(4))]
+            params = [(t, composite(t) and self.random.choice([True, 'move' if owning(t) else True, False])) for t in params]
+            result = self.random.choice(['i64', 'f64', 'u8', 'bool', 'str', *PASSED, *VIEWS, *OWNING, *OWNING])
             scope = {self.fresh(): param for param in params}
             signature = ', '.join(f'{"move " if m == "move" else "mut " if m else ""}{name}: {t}' for name, (t, m) in scope.items())
             self.owners |= {name for name, (_, m) in scope.items() if m == 'move'}
@@ -314,7 +344,7 @@ class Generator:
             if own and self.random.random() < .5:
                 text += [f'return {self.random.choice(sorted(own))}', '}']
             else:
-                text += [f'return {(self.owned if view(result) else self.expression)(result, scope, 2)}', '}']
+                text += [f'return {(self.owned if owning(result) else self.expression)(result, scope, 2)}', '}']
             self.functions.append((f'f{n}', params, result))
         text += ['fn main() {', *self.statements({}, 2, 8), '}']
         return '\n'.join(text) + '\n'

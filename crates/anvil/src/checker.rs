@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use crate::ast::{Block, Expr, ExprKind, Extern, Function, Init, Name, Param, Program, Stmt, StmtKind, Struct, TypeNode};
 use crate::effects::Effect;
-use crate::layout::{measure, measure_struct, Measure, Sizes, Type, LIMIT};
+use crate::layout::{measure, measure_struct, Measure, Sizes, Type, LIMIT, MOST_OWNED};
 use crate::parser::MAX_DEPTH;
 use crate::source::{Diagnostic, Span};
 
@@ -120,6 +120,8 @@ struct Report<'a> {
     /// None for a duplicate name, because a use may mean either one.
     names: HashMap<&'a str, Option<Item>>,
     sizes: Sizes,
+    /// How many arrays each structure owns, for those that own any.
+    owned_arrays: HashMap<Rc<str>, usize>,
 }
 
 struct Structure<'a> {
@@ -165,10 +167,34 @@ impl<'a> Report<'a> {
             let message = format!("mut lends an array or a structure, found {ty}. Return the new value instead");
             self.fail("E0307", param.name_span(), message);
         }
-        if let (true, Some(ty)) = (param.taken, ty.as_ref().filter(|ty| ty.any_length().is_none())) {
-            let message = format!("move takes an array of any length, found {ty}. Remove move");
+        if let (true, Some(ty)) = (param.taken, ty.as_ref().filter(|ty| !self.owns(ty))) {
+            let message =
+                format!("move takes an array of any length or a structure that owns one, found {ty}. Remove move");
             self.fail("E0307", param.name_span(), message);
         }
+    }
+
+    /// Whether a value of the type owns an array of any length: it is one, or a structure with one inside.
+    fn owns(&self, ty: &Type) -> bool {
+        match ty {
+            Type::Any(_) => true,
+            Type::Struct(name) => self.owned_arrays.contains_key(name),
+            _ => false,
+        }
+    }
+
+    /// Report an array with elements that own something.
+    fn owner_inside(&mut self, ty: &Type, span: Span) -> bool {
+        let element = ty.innermost();
+        let owns = self.owns(element);
+        if owns {
+            let message = match element {
+                Type::Struct(name) => format!("{name} owns an array, so it cannot be inside another array yet"),
+                _ => INSIDE.into(),
+            };
+            self.fail("E0311", span, message);
+        }
+        owns
     }
 
     /// Check the declaration of a C function. The C compiler compares it with the header.
@@ -207,7 +233,7 @@ impl<'a> Report<'a> {
                 Structure { name: &node.name, fields: Vec::new(), index: HashMap::new(), written: Vec::new() };
             let mut spans = Vec::new();
             for field in &node.fields {
-                let ty = self.named(&field.ty);
+                let ty = self.written(&field.ty);
                 found.written.push(ty.clone());
                 let Some(&earlier) = found.index.get(field.name.as_str()) else {
                     found.index.insert(&field.name, found.fields.len());
@@ -246,7 +272,8 @@ impl<'a> Report<'a> {
                     stack.pop();
                     continue;
                 }
-                let Some(Type::Struct(inner)) = structs[at].written[field].as_ref().map(Type::innermost) else { continue };
+                let inside = structs[at].written[field].as_ref().map(|ty| ty.any_length().unwrap_or(ty).innermost());
+                let Some(Type::Struct(inner)) = inside else { continue };
                 let Some(Some(Item::Struct(inside))) = self.names.get(&**inner).copied() else {
                     unreachable!("a resolved name is a structure")
                 };
@@ -266,9 +293,20 @@ impl<'a> Report<'a> {
     /// What a structure needs. Fields that were reported do not count.
     fn measured(&mut self, node: &Struct, found: &mut Structure) -> Measure {
         for (at, field) in node.fields.iter().enumerate() {
-            if found.written[at].is_some() && self.fits(found.written[at].clone(), field.ty.span()).is_none() {
+            if found.written[at].is_some() && self.sized(found.written[at].clone(), field.ty.span()).is_none() {
                 found.forget(node, at);
             }
+        }
+        let types = found.written.iter().flatten();
+        let owned: usize = types.map(|ty| match ty {
+            Type::Any(_) => 1,
+            Type::Struct(name) => self.owned_arrays.get(name).copied().unwrap_or(0),
+            _ => 0,
+        }).sum();
+        if owned > MOST_OWNED {
+            self.fail("E0306", node.name.span, format!("{} owns more than {MOST_OWNED} arrays", node.name.text));
+        } else if owned > 0 {
+            self.owned_arrays.insert(node.name.text.as_str().into(), owned);
         }
         let measure = measure_struct(found.written.iter().flatten(), &self.sizes);
         if self.within_limits(&node.name.text, measure, node.name.span) {
@@ -287,11 +325,30 @@ impl<'a> Report<'a> {
         size <= LIMIT && depth <= MAX_DEPTH
     }
 
-    /// A type, or None after reporting that its values are too large.
+    /// A type, or None after reporting that its values are too large, or that it is an array of owners.
     fn fits(&mut self, ty: Known, span: Span) -> Known {
         let ty = ty?;
+        if ty.array().is_some() && self.owner_inside(&ty, span) {
+            return None;
+        }
         let measure = measure(&ty, &self.sizes);
         self.within_limits(&ty, measure, span).then_some(ty)
+    }
+
+    /// The same for a type that can be an array of any length.
+    fn sized(&mut self, ty: Known, span: Span) -> Known {
+        match ty {
+            Some(Type::Any(element)) => self.unsized_array(Some((*element).clone()), span),
+            ty => self.fits(ty, span),
+        }
+    }
+
+    /// The type an annotation names, which can be an array of any length. Its size is not checked.
+    fn written(&mut self, node: &TypeNode) -> Known {
+        match node {
+            TypeNode::Array { length: None, element, .. } => Some(Type::Any(Rc::new(self.named(element)?))),
+            node => self.named(node),
+        }
     }
 
     /// The type an annotation names, reporting it if there is none.
@@ -317,24 +374,23 @@ impl<'a> Report<'a> {
 
     /// The type of a variable, a parameter or a result, which can be an array of any length.
     fn annotation(&mut self, node: &TypeNode) -> Known {
-        let TypeNode::Array { length: None, element, span } = node else {
-            let ty = self.named(node);
-            return self.fits(ty, node.span());
-        };
-        let element = self.named(element);
-        self.unsized_array(element, *span)
+        let ty = self.written(node);
+        self.sized(ty, node.span())
     }
 
     /// The type of an array of any length, or None after reporting that its elements are too large.
     fn unsized_array(&mut self, element: Known, span: Span) -> Known {
         let element = element?;
+        if self.owner_inside(&element, span) {
+            return None;
+        }
         let measure = measure(&Type::array_of(1, element.clone()), &self.sizes);
         let ty = Type::Any(Rc::new(element));
         self.within_limits(&ty, measure, span).then_some(ty)
     }
 }
 
-const INSIDE: &str = "an array without a length cannot be inside another array or a structure yet";
+const INSIDE: &str = "an array without a length cannot be inside another array yet";
 
 /// What a function does with an argument, or what is written before one.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -391,12 +447,14 @@ struct Binding {
     span: Span,
     param: bool,
     taken: bool,
+    /// Whether its type is for an array of any length, or for a structure with one.
+    owning: bool,
 }
 
 impl Binding {
-    /// Whether it owns its array, which can then be given away and is freed at the end.
+    /// Whether it owns that, which can then be given away and is freed at the end.
     fn owner(&self) -> bool {
-        self.ty.as_ref().is_some_and(|ty| ty.any_length().is_some()) && (self.taken || !self.param)
+        self.owning && (self.taken || !self.param)
     }
 }
 
@@ -425,7 +483,7 @@ impl<'a, 'f> Checker<'a, 'f> {
         self.gone.clear();
         for (param, (ty, mode)) in function.params.iter().zip(&signature.params) {
             let (mutable, taken) = (*mode == Mode::Change, *mode == Mode::Take);
-            let binding = Binding { ty: ty.clone(), mutable, span: param.name_span(), param: true, taken };
+            let binding = Binding { ty: ty.clone(), mutable, span: param.name_span(), param: true, taken, owning: false };
             self.declare(&param.name, binding);
         }
         let returned = self.block(&function.body);
@@ -452,8 +510,10 @@ impl<'a, 'f> Checker<'a, 'f> {
                 span: earlier.span,
                 param: earlier.param,
                 taken: earlier.taken,
+                owning: false,
             };
         }
+        binding.owning = binding.ty.as_ref().is_some_and(|ty| self.report.owns(ty));
         self.scopes.last_mut().expect("a function has a scope").insert(name, binding);
     }
 
@@ -515,30 +575,41 @@ impl<'a, 'f> Checker<'a, 'f> {
         ty
     }
 
-    /// Check an expression whose value gets a place of its own.
+    /// Check an expression whose value becomes an element.
     fn kept(&mut self, node: &'a Expr) -> Known {
         let ty = self.value(node)?;
-        if ty.any_length().is_some() {
-            self.report.fail("E0311", node.span, INSIDE);
-            return None;
-        }
-        Some(ty)
+        (!self.report.owner_inside(&ty, node.span)).then_some(ty)
     }
 
     /// Check that a value gets a new owner only if nothing else owns it. A return gives a variable away by itself.
     fn owned(&mut self, node: &'a Expr, ty: &Known, returned: bool) {
-        let ExprKind::Name(name) = &node.kind else { return };
-        if self.facts.types.get(&node.span) != ty.as_ref() || !ty.as_ref().is_some_and(|ty| ty.any_length().is_some()) {
+        let Some(ty) = ty.as_ref().filter(|ty| self.report.owns(ty)) else { return };
+        if self.facts.types.get(&node.span) != Some(ty) {
             return;
         }
+        let copy = ty.any_length().is_some();
+        let name = match &node.kind {
+            ExprKind::Name(name) => name,
+            ExprKind::Field { .. } | ExprKind::Index { .. } => {
+                let whole = match node.root().map(|root| &root.kind) {
+                    Some(ExprKind::Name(name)) => format!("a part of {name}"),
+                    _ => "only a part of a value".into(),
+                };
+                let hint = if copy { "write new before it to copy it" } else { "so it cannot get another owner" };
+                return self.report.fail("E0312", node.span, format!("this is {whole}, {hint}"));
+            }
+            _ => return,
+        };
         let binding = self.lookup(name).expect("a known type has a binding").clone();
         if !binding.owner() {
-            let message = format!("{name} belongs to the caller, write new {name} to copy it");
+            let hint = if copy { format!("write new {name} to copy it") } else { "so it cannot get another owner".into() };
+            let message = format!("{name} belongs to the caller, {hint}");
             self.report.fail("E0311", node.span, message);
         } else if returned {
             self.gone.insert(binding.span, (name, node.span));
         } else {
-            let message = format!("{name} owns its array, write move {name} to give it away or new {name} to copy it");
+            let hint = if copy { format!(" or new {name} to copy it") } else { String::new() };
+            let message = format!("{name} owns its array, write move {name} to give it away{hint}");
             self.report.fail("E0312", node.span, message);
         }
     }
@@ -549,9 +620,15 @@ impl<'a, 'f> Checker<'a, 'f> {
         let root = place.root().expect("the parser starts a place with a name");
         let ExprKind::Name(name) = &root.kind else { unreachable!("a root is a name") };
         let binding = self.lookup(name)?.clone();
-        if ty.any_length().is_none() {
-            let what = if root.span == place.span { name.clone() } else { format!("a part of {name}") };
-            let message = format!("move is only for an array without a length, but {what} has the type {ty}");
+        let whole = root.span == place.span;
+        if !self.report.owns(&ty) {
+            let what = if whole { name.clone() } else { format!("a part of {name}") };
+            let message = format!(
+                "move is only for an array without a length or a structure that owns one, but {what} has the type {ty}"
+            );
+            self.report.fail("E0314", node.span, message);
+        } else if !whole {
+            let message = format!("{name} owns this, so it cannot be given away without {name}");
             self.report.fail("E0314", node.span, message);
         } else if !binding.owner() {
             let message = format!("{name} belongs to the caller, so it cannot be given away");
@@ -566,19 +643,36 @@ impl<'a, 'f> Checker<'a, 'f> {
     }
 
     /// Check that an expression does not give away the array that a place in use before it is in.
+    ///
+    /// A function that is lent a structure can give it another array, which frees the old one.
     fn in_use(&mut self, place: &'a Expr, node: &'a Expr) {
         let Some(root) = place.root() else { return };
         let Some(declared) = self.facts.uses.get(&root.span) else { return };
+        let owns = |ty: &Type| matches!(ty, Type::Struct(_)) && self.report.owns(ty);
+        let lending = self.in_array(place) && self.facts.types.get(&root.span).is_some_and(owns);
         let mut marked = Vec::new();
         collect_marked(node, 0, &mut marked);
-        let same = |given: &&Expr| {
-            let root = given.root().expect("the parser starts a place with a name");
-            matches!(given.kind, ExprKind::Move(_)) && self.facts.uses.get(&root.span) == Some(declared)
+        let same = |marked: &&Expr| {
+            let root = marked.root().expect("the parser starts a place with a name");
+            (lending || matches!(marked.kind, ExprKind::Move(_))) && self.facts.uses.get(&root.span) == Some(declared)
         };
         if let (Some(given), ExprKind::Name(name)) = (marked.into_iter().map(|(_, node)| node).find(same), &root.kind) {
-            let message = format!("{name} is given away here while a part of it is used");
+            let what = if matches!(given.kind, ExprKind::Move(_)) { "given away" } else { "lent" };
+            let message = format!("{name} is {what} here while a part of it is used");
             self.report.add(Diagnostic::new("E0308", given.span, message).note(root.span, "used here"));
         }
+    }
+
+    /// Whether a place is inside an array of any length.
+    fn in_array(&self, mut node: &Expr) -> bool {
+        while let ExprKind::Index { base, .. } | ExprKind::Field { base, .. } = &node.kind {
+            let any = self.facts.types.get(&base.span).is_some_and(|ty| ty.any_length().is_some());
+            if any && matches!(node.kind, ExprKind::Index { .. }) {
+                return true;
+            }
+            node = base;
+        }
+        false
     }
 
     /// Report what was given away since then, sorted later by place. It counts as not given away from here on.
@@ -642,7 +736,7 @@ impl<'a, 'f> Checker<'a, 'f> {
                     None => self.value(value),
                 };
                 self.owned(value, &ty, false);
-                let binding = Binding { ty, mutable: *mutable, span: name.span, param: false, taken: false };
+                let binding = Binding { ty, mutable: *mutable, span: name.span, param: false, taken: false, owning: false };
                 self.declare(&name.text, binding);
             }
             StmtKind::Assign { name, value } => {
@@ -666,6 +760,7 @@ impl<'a, 'f> Checker<'a, 'f> {
             StmtKind::AssignPlace { place, value } => {
                 let ty = self.place(place, "assign to");
                 self.require(value, &ty);
+                self.owned(value, &ty, false);
                 self.in_use(place, value);
             }
             StmtKind::Print(value) => {
@@ -868,7 +963,7 @@ impl<'a, 'f> Checker<'a, 'f> {
             ExprKind::Index { base, index } => {
                 let ty = self.expression(base);
                 let element = self.indexed(&ty, base.span, index);
-                self.in_use(base, index);
+                self.in_use(node, index);
                 element?
             }
             ExprKind::Field { base, name } => {
@@ -1091,6 +1186,7 @@ impl<'a, 'f> Checker<'a, 'f> {
             given.entry(&name.text).or_insert(name.span);
             let ty = self.field(at, name);
             self.require(value, &ty);
+            self.owned(value, &ty, false);
         }
         let missing: Vec<_> = found.fields.iter().map(|field| field.0).filter(|name| !given.contains_key(name)).collect();
         // A wrong name is probably the missing one.

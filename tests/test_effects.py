@@ -270,6 +270,19 @@ class Effects(unittest.TestCase):
                                'fn main() { let a = f() }'))
         self.assertEqual(found, {'made': {'alloc'}, 'f': {'alloc'}, 'main': {'alloc', 'free'}})
 
+    def test_a_structure_that_owns_an_array(self):
+        start = ('struct T { a: [i64], n: i64 } struct D { t: T, p: [2 of i64] } fn keep(move t: T) { } fn give(move t: T) -> T { return t } '
+                 'fn look(t: T) { } fn made() -> T { return T(a: new [1 of 2], n: 1) } ')
+        for body, wanted in (
+                ('', {'free'}), ('look(t)', {'free'}), ('keep(move t)', {'free'}), ('let v = give(move t)', {'free'}),
+                ('u.n = t.n', {'free'}), ('u.a[0] = 1', {'free'}), ('u = give(move t)', {'free'}),
+                ('u.a = new t.a', {'free', 'alloc', 'copy'}), ('u = made()', {'free', 'alloc'}),
+                ('let p = [1, 2] let d = D(t: move t, p: p)', {'free', 'copy'})):
+            found = claims(summary(start + 'fn f(move t: T, mut u: T) { ' + body + ' } fn main() { }'))
+            with self.subTest(body):
+                self.assertEqual(found['f'], wanted)
+        self.assertEqual((found['keep'], found['give'], found['look'], found['made']), ({'free'}, set(), set(), {'alloc'}))
+
     def test_the_notes_name_the_array_that_ends(self):
         text = '''fn smooth(mut x: [i64]) {
     let old = new x
@@ -297,6 +310,14 @@ fn main() {}
             ('update denies free but can reach it', [('update calls smooth', 6), ('smooth frees old', 3)]),
             ('again denies free but can reach it', [('again frees c', 9)]),
             ('short denies free but can reach it', [('short frees an array without a name', 13)])])
+
+    def test_the_notes_name_the_field_that_ends(self):
+        for body, reason in (('d.t.a = new [1]', 'f frees d.t.a'), ('d.t = made()', 'f frees d.t'), ('d = D(t: made())', 'f frees d'),
+                             ('let u = made()', 'f frees u'), ('look(made())', 'f frees an array without a name')):
+            with self.subTest(body), self.assertRaises(Diagnostic) as caught:
+                check('struct T { a: [i64] } struct D { t: T } fn made() -> T { return T(a: new [1]) } fn look(t: T) { } '
+                      f'@deny(free) fn f(mut d: D) {{ {body} }} fn main() {{ }}')
+            self.assertEqual([note for _, note in caught.exception.errors[0].notes], [reason])
 
     def test_a_denied_copy_says_how_large_it_is(self):
         text = '''fn turned(b: [4 of [4 of i64]]) -> [4 of [4 of i64]] { return [b[3], b[2], b[1], b[0]] }

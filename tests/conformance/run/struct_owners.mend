@@ -1,0 +1,119 @@
+// A structure can own arrays of any length. It is given away and freed as a whole.
+struct Text { bytes: [u8], used: i64 }
+struct Point { x: i64, y: i64 }
+struct Page { title: Text, points: [Point], size: [2 of i64] }
+
+fn empty() -> Text {
+    return Text(used: 0, bytes: new [0 of u8(0)])
+}
+
+// The example of Mend RFC 0006: a text that grows.
+fn add(mut text: Text, byte: u8) {
+    if text.used == text.bytes.len {
+        let mut more = new [2 * text.used + 4 of u8(0)]
+        let mut i = 0
+        while i < text.used { more[i] = text.bytes[i] i = i + 1 }
+        text.bytes = move more
+    }
+    text.bytes[text.used] = byte
+    text.used = text.used + 1
+}
+
+@deny(alloc, copy)
+fn sum(text: Text) -> i64 {
+    let mut total = 0
+    let mut i = 0
+    while i < text.used { total = total + i64(text.bytes[i]) i = i + 1 }
+    return total
+}
+
+fn length(bytes: [u8]) -> i64 { return bytes.len }
+fn blank(mut bytes: [u8]) { bytes[0] = u8(0) }
+fn consume(move text: Text) -> i64 { return text.used }
+
+// It only passes through, so nothing is made, copied or freed.
+@deny(alloc, free, copy)
+fn through(move text: Text) -> Text {
+    let same = move text
+    return move same
+}
+
+fn filled(n: i64) -> Text {
+    let mut text = empty()
+    let mut i = 0
+    while i < n { add(mut text, u8(i)) i = i + 1 }
+    return text
+}
+
+fn page(n: i64) -> Page {
+    return Page(size: [n, 2], title: filled(n), points: new [n of Point(x: n, y: 1)])
+}
+
+// Given away in one branch, freed at the end of the other.
+fn sometimes(n: i64) -> i64 {
+    let text = filled(n)
+    if n > 3 { return consume(move text) } else if n > 2 { return sum(text) }
+    let other = move text
+    return other.bytes.len
+}
+
+fn reset(mut text: Text) { text = Text(bytes: new [1 of u8(7)], used: 1) }
+
+fn main() {
+    let mut text = filled(10)
+    print(sum(text))
+    print(text.bytes.len)
+    print(length(text.bytes))
+    blank(mut text.bytes)
+    text = through(move text)
+    print(text.used)
+    let other = move text
+    text = filled(3)
+    print(sum(text) + sum(other))
+    text = grown(move text, 5)
+    print(text.used)
+    reset(mut text)
+    print(sum(text))
+
+    let mut p = page(5)
+    p.title.bytes[1] = u8(100)
+    p.points[4].x = 6
+    p.points[3] = p.points[4]
+    print(sum(p.title) + p.points[3].x + p.size[0])
+    add(mut p.title, u8(9))
+    print(p.title.used)
+    p.title = filled(2)
+    p.points = new p.points
+    print(p.title.used + p.points.len)
+    p.title = move text
+    print(sum(p.title))
+    p = page(2)
+    print(p.points[0].x)
+    p = Page(points: new [1 of p.points[1]], size: p.size, title: filled(p.title.used + 4))
+    print(p.points[0].x + p.size[1] + p.title.used)
+
+    let words = filled(6)
+    let points = new [2 of p.points[0]]
+    let moved = Page(title: move words, points: move points, size: [1, 2])
+    print(moved.title.used + moved.points[1].x)
+
+    // Without a name, it is freed after the statement or condition.
+    print(filled(6).bytes[5])
+    if sum(filled(4)) == 6 && filled(3).used == 3 { print(sum(Text(bytes: new [3 of u8(2)], used: 2))) }
+    print(consume(filled(8)) + consume(Text(used: 1, bytes: new [2 of u8(1)])))
+    print(sometimes(4) + 10 * sometimes(3) + 100 * sometimes(2))
+    let mut round = 0
+    while round < 3 {
+        let part = filled(round)
+        if round == 1 { consume(move part) }
+        p.title = filled(round)
+        round = round + 1
+    }
+    print(p.title.used)
+}
+
+fn grown(move text: Text, n: i64) -> Text {
+    let mut result = move text
+    while result.used < n { add(mut result, u8(1)) }
+    return result
+}

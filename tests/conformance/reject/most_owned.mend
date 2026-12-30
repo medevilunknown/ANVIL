@@ -1,0 +1,14 @@
+// A structure owns at most 256 arrays, those of the structures inside it included.
+struct S0 { a: [u8] }
+struct S1 { a: S0, b: S0 }
+struct S2 { a: S1, b: S1 }
+struct S3 { a: S2, b: S2 }
+struct S4 { a: S3, b: S3 }
+struct S5 { a: S4, b: S4 }
+struct S6 { a: S5, b: S5 }
+struct S7 { a: S6, b: S6 }
+struct S8 { a: S7, b: S7 }
+struct S9 { a: S8, b: S8 }
+fn f(s: S8) -> i64 { return s.a.a.a.a.a.a.a.a.a.len }
+fn g(s: S9) { }
+fn main() { }

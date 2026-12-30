@@ -25,7 +25,7 @@ pub enum Effect {
     Copy,
     /// Makes an array with new, also if it has no elements.
     Alloc,
-    /// Frees an array, because the variable that owns it ends or gets another one.
+    /// Frees an array, because the variable or field that owns it ends or gets another one.
     Free,
     /// Calls C, which can do anything, and the program does not claim that it has none of the others.
     Unknown,
@@ -65,13 +65,13 @@ impl Effect {
 }
 
 /// One instruction on the way to an effect. The last one causes it.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Step<'a> {
     pub function: &'a str,
     pub item: &'a Instruction,
     pub copied: Option<Copied>,
-    /// The variable that owned what is freed, or `ir::UNNAMED`.
-    pub ends: Option<&'a str>,
+    /// What owned the arrays that are freed, such as text or text.bytes, or `ir::UNNAMED`.
+    pub ends: Option<String>,
 }
 
 /// What a copying instruction copies.
@@ -91,6 +91,8 @@ pub struct Summary<'a> {
     module: &'a Module,
     /// The instructions that copy, by function.
     copies: Vec<HashMap<*const Instruction, Copied>>,
+    /// The instructions that free, by function, each with the name of what owned it.
+    ends: Vec<HashMap<*const Instruction, String>>,
     /// By effect, in the order of `Effect::ALL`, then by function.
     found: Vec<Vec<Link<'a>>>,
     /// The way to a C function without a claim, by effect as in `Effect::PROMISES`, then by function.
@@ -122,7 +124,7 @@ impl<'a> Summary<'a> {
         while let Some((at, (item, callee))) = next.and_then(|at| links[at].map(|link| (at, link))) {
             let copied = self.copies[at].get(&(item as *const _)).filter(|_| copies).copied();
             let function = &self.module.functions[at];
-            let ends = if let Op::Free(slot) = item.op { Some(&*function.slots[slot].name) } else { None };
+            let ends = self.ends[at].get(&(item as *const _)).cloned();
             path.push(Step { function: &function.name, item, copied, ends });
             next = callee;
         }
@@ -148,6 +150,7 @@ pub fn summarize(module: &Module) -> Summary<'_> {
     let fields = module.structs.iter().map(|s| (s.name.as_str().into(), s.fields.iter().map(|f| &f.ty).collect()));
     let sizes = measure_all(&fields.collect());
     let copies: Vec<_> = module.functions.iter().map(|function| copies(function, &sizes)).collect();
+    let ends = module.functions.iter().map(|function| ends(function, module)).collect();
     let externs: HashMap<_, _> = module.externs.iter().map(|e| (e.name.as_str(), e)).collect();
     // Whether an instruction calls a C function of this kind.
     let calls_one = |item: &Instruction, kind: &dyn Fn(&Extern) -> bool| {
@@ -163,7 +166,7 @@ pub fn summarize(module: &Module) -> Summary<'_> {
         Effect::Recursion => callee(item).is_some_and(|to| circle[to] == circle[n]),
         Effect::Copy => copies[n].contains_key(&(item as *const _)),
         Effect::Alloc => matches!(item.op, Op::New(..) | Op::Clone(_)),
-        Effect::Free => matches!(item.op, Op::Free(_)),
+        Effect::Free => matches!(item.op, Op::Free(_) | Op::Drop(_)),
         Effect::Unknown => {
             calls_one(item, &|e| Effect::PROMISES.iter().any(|effect| !e.assumes.contains(effect)))
         }
@@ -192,7 +195,7 @@ pub fn summarize(module: &Module) -> Summary<'_> {
     let unclaimed = unclaimed.map(|effect| nearest(&|_, item| calls_one(item, &|e| !e.assumes.contains(&effect)))).collect();
     let each = module.externs.iter();
     let foreign = each.map(|this| nearest(&|_, item| calls_one(item, &|e| e.name == this.name))).collect();
-    Summary { module, copies, found, unclaimed, foreign }
+    Summary { module, copies, ends, found, unclaimed, foreign }
 }
 
 /// The instructions that copy a value.
@@ -229,6 +232,34 @@ fn copies(function: &ir::Function, sizes: &Sizes) -> HashMap<*const Instruction,
         };
         let copied = Copied { bytes: Some(bytes(to)), rebuilt: unnamed.contains(&from) };
         found.insert(item as *const _, copied);
+    }
+    found
+}
+
+/// The instructions that free something, each with the name of what owned it.
+fn ends(function: &ir::Function, module: &Module) -> HashMap<*const Instruction, String> {
+    let fields: HashMap<_, _> = module.structs.iter().map(|s| (s.name.as_str(), &s.fields)).collect();
+    // The name and the type of what each register refers to.
+    let (mut names, mut found) = (HashMap::<_, (String, &Type)>::new(), HashMap::new());
+    for item in function.blocks.iter().flat_map(|block| &block.instructions) {
+        match (&item.op, &item.result) {
+            (Op::Address(slot), Some((register, Type::Ref(ty)))) => {
+                names.insert(*register, (function.slots[*slot].name.clone(), ty));
+            }
+            (Op::Part(from, number), Some((register, Type::Ref(ty)))) => {
+                if let Some((name, Type::Struct(owner))) = names.get(from) {
+                    let name = format!("{name}.{}", fields[&**owner][*number].name);
+                    names.insert(*register, (name, ty));
+                }
+            }
+            (Op::Free(slot), _) => {
+                found.insert(item as *const _, function.slots[*slot].name.clone());
+            }
+            (Op::Drop(from), _) => {
+                found.insert(item as *const _, names[from].0.clone());
+            }
+            _ => {}
+        }
     }
     found
 }
@@ -317,7 +348,7 @@ pub fn reason(step: &Step<'_>, last: bool) -> String {
         let why = if rebuilt { ", because the new value uses the old one" } else { "" };
         return format!("{name} copies {bytes} bytes{why}");
     }
-    if let Some(ends) = step.ends {
+    if let Some(ends) = step.ends.as_deref() {
         return format!("{name} frees {}", if ends == ir::UNNAMED { "an array without a name" } else { ends });
     }
     match &step.item.op {
@@ -349,7 +380,7 @@ pub fn to_text(module: &Module, text: &str) -> String {
                         (Op::Binary(op, ..), _) => op.symbol().into(),
                         (Op::Neg(_), _) => "-".into(),
                         (Op::New(..) | Op::Clone(_), _) => "new".into(),
-                        (Op::Free(_), _) => match step.ends {
+                        (Op::Free(_) | Op::Drop(_), _) => match step.ends.as_deref() {
                             Some(name) if name != ir::UNNAMED => format!("free of {name}"),
                             _ => "free".into(),
                         },

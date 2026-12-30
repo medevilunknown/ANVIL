@@ -124,6 +124,7 @@ pub fn module(module: &Module) -> String {
             ("name", quote(&f.name)),
             ("params", f.params.to_string()),
             ("takes", list(&f.takes, bool::to_string)),
+            ("lends", list(&f.lends, bool::to_string)),
             ("result", result_type(&f.result)),
             ("span", span(f.span)),
             ("slots", named(&f.slots)),
@@ -182,7 +183,7 @@ fn ir_block(block: &ir::Block) -> String {
             Op::Const(Constant::Bool(value)) => value.to_string(),
             Op::Const(Constant::Str(value)) => quote(value),
             Op::Load(slot) | Op::Store(slot, _) | Op::Address(slot) | Op::Take(slot) | Op::Free(slot) => slot.to_string(),
-            Op::Part(_, number) => number.to_string(),
+            Op::Part(_, number) | Op::Put(_, number, _) => number.to_string(),
             Op::Call(name, _) | Op::Foreign(name, _) => quote(name),
             _ => "null".into(),
         };

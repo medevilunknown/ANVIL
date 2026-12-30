@@ -110,7 +110,27 @@ squares.mend:13:13: note: given away here
     |             ^^^^^^
 ```
 
-`new a` makes a copy instead. This part is new and still a draft: such an array cannot be inside a structure yet.
+`new a` makes a copy instead. A structure can own such arrays too, and is then given away and freed as a whole:
+
+```rust
+struct Text { bytes: [u8], used: i64 }
+
+fn add(mut text: Text, byte: u8) {
+    if text.used == text.bytes.len {
+        let mut more = new [2 * text.used + 4 of u8(0)]
+        let mut i = 0
+        while i < text.used {
+            more[i] = text.bytes[i]
+            i = i + 1
+        }
+        text.bytes = move more
+    }
+    text.bytes[text.used] = byte
+    text.used = text.used + 1
+}
+```
+
+This text grows. `text.bytes = move more` frees the old array. All of this is new and still a draft: an array cannot have elements that own something yet.
 
 ## Structures
 

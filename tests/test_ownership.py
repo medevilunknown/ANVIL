@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from compiler import anvil, emit_c, interpreter, ir, ownership
+from compiler.layout import owned_by
 from compiler.source import Source
 from tests import generate
 from tests.test_conformance import CC, CORPUS, STRICT, frontend, interpret, native
@@ -92,18 +93,24 @@ class Ownership(unittest.TestCase):
         frees = 0
         for seed in range(250):
             module = anvil.to_module(program(generate.program(seed)))
+            functions = {f.name: f for f in module.functions}
+            owning = owned_by({s.name: [field.ty for field in s.fields] for s in module.structs})
+
+            def problem(f):
+                return ownership.problem(f, functions, owning)
+
             for f in module.functions:
-                self.assertIsNone(ownership.problem(f))
+                self.assertIsNone(problem(f))
                 for n, block in enumerate(f.blocks):
                     for at, item in enumerate(block.instructions):
-                        if item.op != 'free':
+                        if item.op not in ('free', 'drop'):
                             continue
                         frees += 1
                         kept = block.instructions
                         block.instructions = kept[:at] + kept[at + 1:]
-                        self.assertIsNotNone(ownership.problem(f), f'{f.name} b{n} without {item}')
+                        self.assertIsNotNone(problem(f), f'{f.name} b{n} without {item}')
                         block.instructions = kept[:at] + [item] + kept[at:]
-                        self.assertRegex(ownership.problem(f), 'free of .* empty')
+                        self.assertRegex(problem(f), 'free of .* empty|drop of .* empty|gone')
                         block.instructions = kept
         self.assertGreater(frees, 1000)
 
@@ -111,7 +118,7 @@ class Ownership(unittest.TestCase):
         text = '''fn keep(move a: [i64]) -> i64 { return a[0] }
             fn f(n: i64) -> [i64] { let mut a = new [n of 1] let b = a[0] if n > 1 { keep(move a) } else { print(b) } a = new [1 of b] return a }
             fn main() { print(f(2)[0]) }'''
-        def broken(change, message):
+        def broken(change, message, text=text):
             module = copy.deepcopy(anvil.to_module(program(text)))
             f = module.functions[1]
             change(f, [i for b in f.blocks for i in b.instructions])
@@ -129,7 +136,7 @@ class Ownership(unittest.TestCase):
         broken(early, 'refers to an array that is gone')
         broken(lambda f, items: f.blocks[0].instructions.remove(find(items, 'store')), 'was given away|disagree|empty|is lost|never freed')
         broken(lambda f, items: find(items, 'take').__setattr__('imm', 0), 'owns nothing')
-        broken(lambda f, items: f.takes.__setitem__(0, True), 'takes something other')
+        broken(lambda f, items: f.takes.__setitem__(0, True), 'takes something that owns no array')
         broken(lambda f, items: find(items, 'new').__setattr__('ty', 'i64'), 'new of i64')
         broken(lambda f, items: find(items, 'free').__setattr__('op', 'load'), 'load of a slot')
 
@@ -139,6 +146,46 @@ class Ownership(unittest.TestCase):
             call = find(block, 'call')
             block.append(ir.Instruction('call', 'i64', 999, call.args, call.imm, call.span))
         broken(lost, 'was given away')
+
+        # The same for arrays inside a structure.
+        inside = '''fn look(t: T) -> i64 { return t.n }
+            fn f(move t: T, mut u: T) -> T { t2(mut u) let mut d = D(t: move t, b: new [1 of 1]) d.b = new [2 of 2] print(look(d.t)) u = T(a: new d.b, n: 1)
+            let e = move d return T(n: e.t.a[0], a: new [1 of 3]) }
+            struct T { a: [i64], n: i64 } struct D { t: T, b: [i64] } fn t2(mut t: T) { t.a = new [1 of 2] } fn main() { }'''
+
+        def left_out(op, which=0):
+            def change(f, items):
+                block = f.blocks[0].instructions
+                block.remove([item for item in items if item.op == op][which])
+            return change
+
+        def twice(op, which=0):
+            def change(f, items):
+                item = [item for item in items if item.op == op][which]
+                f.blocks[0].instructions.insert(f.blocks[0].instructions.index(item), item)
+            return change
+
+        for which, message in ((0, r'\$2\.1, which has an array'), (1, r'\$1\.0, which has an array')):
+            broken(left_out('drop', which), message, inside)
+            broken(twice('drop', which), 'which is empty|is gone', inside)
+        broken(twice('move'), r'move of \$0\.0, which is empty', inside)
+        broken(left_out('move'), r'\$2\.0\.0, which is empty', inside)
+        broken(left_out('free', -1), 'is never freed', inside)
+        broken(twice('free', -1), 'which is empty', inside)
+        broken(lambda f, items: f.lends.__setitem__(1, None) or f.lends.append(True), 'lends something without parts', inside)
+        broken(lambda f, items: find(items, 'move').__setattr__('op', 'copy'), 'copy of', inside)
+        broken(lambda f, items: find(items, 'put').__setattr__('imm', 0), 'put of T', inside)
+        broken(lambda f, items: find(items, 'put').__setattr__('imm', 9), 'outside|unknown|part', inside)
+        broken(lambda f, items: find(items, 'free').__setattr__('imm', 1), 'owns nothing', inside)
+
+        def stale(f, items):
+            """A reference into an array of a structure is used after a function could have replaced the array."""
+            block = f.blocks[0].instructions
+            call = find(block, 'call')
+            part = ir.Instruction('part', '&[i64]', 997, (call.args[0],), 0, f.span)
+            block.insert(block.index(call), part)
+            block.insert(block.index(call) + 1, ir.Instruction('length', 'i64', 998, (997,), None, f.span))
+        broken(stale, 'refers to an array that is gone', inside)
 
     def test_freed_arrays_stop_the_interpreter(self):
         """If the checker missed something, the interpreter would say so."""

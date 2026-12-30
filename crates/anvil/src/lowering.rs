@@ -7,9 +7,9 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use crate::ast::{self, Expr, ExprKind, Program, Stmt, StmtKind};
 use crate::checker::Facts;
 use crate::effects::Effect;
-use crate::layout::Type;
+use crate::layout::{Owned, Type};
 use crate::ir::{
-    BinaryOp, Block, BlockId, Constant, End, Extern, Function, Instruction, Module, Op, Register, Slot, SlotId, Struct, Terminator, UNNAMED,
+    owned, BinaryOp, Block, BlockId, Constant, End, Extern, Function, Instruction, Module, Op, Register, Slot, SlotId, Struct, Terminator, UNNAMED,
 };
 use crate::source::Span;
 
@@ -32,7 +32,9 @@ pub fn lower(program: &Program, facts: &Facts) -> Module {
     let foreign = program.externs.iter().map(|e| e.name.text.as_str()).collect();
     let mut params: Params = program.functions.iter().map(|f| (f.name.text.as_str(), types(&f.params))).collect();
     params.extend(program.externs.iter().map(|e| (e.name.text.as_str(), types(&e.params))));
-    let functions = program.functions.iter().map(|f| function(f, facts, &fields, &foreign, &params)).collect();
+    let owning = owned(&structs);
+    let known = Known { facts, fields: &fields, foreign: &foreign, params: &params, owning: &owning };
+    let functions = program.functions.iter().map(|f| function(f, known)).collect();
     Module { externs: externs.collect(), structs, functions }
 }
 
@@ -46,19 +48,31 @@ fn types(params: &[ast::Param]) -> Vec<(Type, bool)> {
 /// The number and type of each field, by the names of the structure and the field.
 type Fields = HashMap<String, HashMap<String, (usize, Type)>>;
 
-fn function(
-    source: &ast::Function, facts: &Facts, fields: &Fields, foreign: &HashSet<&str>, params: &Params,
-) -> Function {
+/// What is known about the whole program.
+#[derive(Clone, Copy)]
+struct Known<'a> {
+    facts: &'a Facts,
+    fields: &'a Fields,
+    /// The names of the C functions.
+    foreign: &'a HashSet<&'a str>,
+    params: &'a Params<'a>,
+    /// The structures that own an array.
+    owning: &'a Owned,
+}
+
+fn function(source: &ast::Function, Known { facts, fields, foreign, params, owning }: Known) -> Function {
     let mut lowerer = Lowerer {
         facts,
         fields,
         foreign,
         params,
+        owning,
         slots: Vec::new(),
         bindings: HashMap::new(),
         blocks: Vec::new(),
         current: None,
         registers: 0,
+        lent: source.params.len(),
         full: BTreeSet::new(),
     };
     for param in &source.params {
@@ -82,6 +96,7 @@ fn function(
         name: source.name.text.clone(),
         params: source.params.len(),
         takes: source.params.iter().map(|p| p.taken).collect(),
+        lends: source.params.iter().map(|p| p.mutable).collect(),
         result: source.result.as_ref().map_or(Type::Unit, Type::parse),
         slots: lowerer.slots,
         blocks: blocks.collect(),
@@ -101,6 +116,7 @@ struct Lowerer<'a> {
     /// The names of the C functions.
     foreign: &'a HashSet<&'a str>,
     params: &'a Params<'a>,
+    owning: &'a Owned,
     slots: Vec<Slot>,
     /// Slots by the span that declares the binding.
     bindings: HashMap<Span, SlotId>,
@@ -108,7 +124,9 @@ struct Lowerer<'a> {
     /// The block being filled. None after a return.
     current: Option<BlockId>,
     registers: usize,
-    /// The slots that hold an array which has to be freed.
+    /// How many slots are parameters.
+    lent: usize,
+    /// The slots that hold an array, or a structure with one, which has to be freed.
     full: Slots,
 }
 
@@ -210,6 +228,15 @@ impl Lowerer<'_> {
         self.end(End::Return(value), span);
     }
 
+    /// Whether a value owns an array: it is one of any length, or a structure with one inside.
+    fn owns(&self, node: &Expr) -> bool {
+        match &self.facts.types[&node.span] {
+            Type::Any(_) => true,
+            Type::Struct(name) => self.owning.contains_key(name),
+            _ => false,
+        }
+    }
+
     fn is_unsized(&self, node: &Expr) -> bool {
         self.facts.types[&node.span].any_length().is_some()
     }
@@ -234,10 +261,16 @@ impl Lowerer<'_> {
                 let register = self.owned(value);
                 self.give(self.slot(name.span), register, node.span);
             }
+            StmtKind::Assign { name, value } if self.owns(value) => {
+                self.exchange_variable(self.slot(name.span), name.span, value, node.span);
+            }
             StmtKind::Let { name, value, .. } if self.is_composite(value) => {
                 let slot = self.bind(&name.text, name.span, self.facts.types[&value.span].clone());
                 let place = self.address(slot, name.span);
                 self.construct(value, place);
+                if self.owns(value) {
+                    self.full.insert(slot);
+                }
             }
             StmtKind::Let { name, value, .. } => {
                 let register = self.value(value);
@@ -249,6 +282,7 @@ impl Lowerer<'_> {
                 let place = self.address(slot, name.span);
                 self.replace(place, slot, value, node.span);
             }
+            StmtKind::AssignPlace { place, value } if self.owns(value) => self.exchange(place, value, node.span),
             StmtKind::AssignPlace { place: node_place, value } => {
                 let place = self.reference(node_place);
                 if self.is_composite(value) {
@@ -383,6 +417,52 @@ impl Lowerer<'_> {
         }
     }
 
+    /// Give a field another array, or another structure that owns one. The old value is freed after the new is finished.
+    fn exchange(&mut self, place: &Expr, value: &Expr, span: Span) {
+        if !self.is_unsized(value) {
+            let value = self.given(value);
+            let place = self.reference(place);
+            self.push(Op::Drop(place), None, span);
+            return self.push(Op::Move(place, value), None, span);
+        }
+        let value = self.owned(value);
+        let old = self.reference(place);
+        self.push(Op::Drop(old), None, span);
+        let ExprKind::Field { base, name } = &place.kind else { unreachable!("no element owns an array") };
+        let Type::Struct(owner) = &self.facts.types[&base.span] else { unreachable!("only a structure has such a field") };
+        let number = self.fields[&**owner][&name.text].0;
+        let base = self.reference(base);
+        self.push(Op::Put(base, number, value), None, span);
+    }
+
+    /// The same for a variable with a structure.
+    fn exchange_variable(&mut self, to: SlotId, name: Span, value: &Expr, span: Span) {
+        let value = self.given(value);
+        let place = self.address(to, name);
+        if to < self.lent {
+            // It was lent, so it belongs to the caller and is never empty.
+            self.push(Op::Drop(place), None, span);
+        } else {
+            if self.full.contains(&to) {
+                self.free(Slots::from([to]), span);
+            }
+            self.full.insert(to);
+        }
+        self.push(Op::Move(place, value), None, span);
+    }
+
+    /// A structure that owns an array, for a function or a place that takes it for good. A new one gets a slot.
+    fn given(&mut self, node: &Expr) -> Register {
+        let (slot, place) = if matches!(node.kind, ExprKind::Move(_) | ExprKind::Name(_)) {
+            let slot = self.root(node);
+            (slot, self.address(slot, node.span))
+        } else {
+            (self.slots.len(), self.reference(node))
+        };
+        self.full.remove(&slot);
+        place
+    }
+
     fn address(&mut self, slot: SlotId, span: Span) -> Register {
         self.compute(Op::Address(slot), self.slots[slot].ty.clone().reference(), span)
     }
@@ -397,7 +477,7 @@ impl Lowerer<'_> {
         let pairs = args.iter().zip(&params[name]);
         let pairs = pairs.map(|(arg, (ty, taken))| {
             if *taken {
-                return self.owned(arg);
+                return if ty.any_length().is_some() { self.owned(arg) } else { self.given(arg) };
             }
             let register = self.operand(arg);
             if ty.any_length().is_some() && self.facts.types[&arg.span].array().is_some() {
@@ -463,6 +543,9 @@ impl Lowerer<'_> {
         let slot = self.new_slot(UNNAMED, self.facts.types[&node.span].clone());
         let place = self.address(slot, node.span);
         self.construct(node, place);
+        if self.owns(node) {
+            self.full.insert(slot);
+        }
         place
     }
 
@@ -484,6 +567,10 @@ impl Lowerer<'_> {
     /// Make the value that an expression describes in a place that it does not read.
     fn construct(&mut self, node: &Expr, place: Register) {
         match &node.kind {
+            ExprKind::Move(_) | ExprKind::Name(_) if self.owns(node) => {
+                let source = self.given(node);
+                self.push(Op::Move(place, source), None, node.span);
+            }
             ExprKind::Array(items) => {
                 for (n, item) in items.iter().enumerate() {
                     let ty = self.facts.types[&item.span].clone().reference();
@@ -493,6 +580,12 @@ impl Lowerer<'_> {
             }
             ExprKind::Make { name, fields } => {
                 for init in fields {
+                    if self.is_unsized(&init.value) {
+                        let value = self.owned(&init.value);
+                        let number = self.fields[&name.text][&init.name.text].0;
+                        self.push(Op::Put(place, number, value), None, init.span);
+                        continue;
+                    }
                     let part = self.field(place, &name.text, &init.name.text, init.span);
                     self.initialize(part, &init.value);
                 }

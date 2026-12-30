@@ -164,6 +164,14 @@ class Conformance(unittest.TestCase):
             declared.append(f'struct S{n} {{ {", ".join(fields)} }}')
             types.append(f'S{n}')
             lets.append(f'fn f{n}(a: S{n}) {{}}')
+        # Those that own arrays of any length cannot be the elements of another one.
+        owners = []
+        for n in range(60, 80):
+            fields = [f'f{i}: ' + (pick.choice(owners) if owners and pick.random() < .3 else pick.choice(['[{}]', '{}']).format(pick.choice(types)))
+                      for i in range(pick.randint(1, 5))]
+            declared.append(f'struct S{n} {{ {", ".join([*fields, "last: [u8]"])} }}')
+            owners.append(f'S{n}')
+            lets.append(f'fn look{n}(a: S{n}) {{}}')
         module = lowering.lower(frontend(Source('t', ' '.join(declared + lets + ['fn main() {}']).encode())))
         sizes = emit_c._sizes({s.name: s.fields for s in module.structs})
         self.assertGreater(len({size % 16 for size, _, _ in sizes.values()}), 2)

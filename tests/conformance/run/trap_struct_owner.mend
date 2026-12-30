@@ -1,0 +1,8 @@
+struct Text { bytes: [u8], used: i64 }
+fn main() {
+    let mut text = Text(bytes: new [2 of u8(1)], used: 5)
+    print(text.bytes[1])
+    text.bytes = new [text.used of u8(2)]
+    print(text.bytes[4])
+    print(text.bytes[text.used])
+}
