@@ -1,0 +1,127 @@
+// Arrays made with new: their length is chosen while the program runs, and each has one owner.
+struct Point { x: i64, on: bool }
+
+fn squares(n: i64) -> [i64] {
+    let mut a = new [n of 0]
+    let mut i = 0
+    while i < n { a[i] = i * i i = i + 1 }
+    return a
+}
+
+fn sum(a: [i64]) -> i64 {
+    let mut total = 0
+    let mut i = 0
+    while i < a.len { total = total + a[i] i = i + 1 }
+    return total
+}
+
+fn sort(mut a: [i64]) {
+    let mut end = a.len
+    while end > 1 {
+        let mut i = 1
+        while i < end {
+            if a[i - 1] > a[i] { let old = a[i] a[i] = a[i - 1] a[i - 1] = old }
+            i = i + 1
+        }
+        end = end - 1
+    }
+}
+
+// Takes the array for good, and gives another one back.
+fn grown(move a: [i64], last: i64) -> [i64] {
+    let mut b = new [a.len + 1 of last]
+    let mut i = 0
+    while i < a.len { b[i] = a[i] i = i + 1 }
+    return b
+}
+
+fn keep(move a: [i64]) -> i64 { return sum(a) }
+fn same(move a: [i64]) -> [i64] { return a }
+fn copied(a: [i64]) -> [i64] { return new a }
+fn first(rows: [[2 of i64]]) -> [2 of i64] { return rows[0] }
+
+// The array is given away in one branch and freed at the end of the other.
+fn sometimes(n: i64) -> i64 {
+    let a = squares(n)
+    let mut result = 0
+    if n > 3 { result = keep(move a) } else if n > 2 { result = a[0] - 1 } else { result = a.len }
+    if n > 4 { let b = squares(n) if n > 5 { return keep(move b) } result = result + b[4] }
+    return result
+}
+
+fn search(wanted: i64) -> [i64] {
+    let mut n = 0
+    while true {
+        let a = squares(n)
+        if sum(a) > wanted { return a }
+        n = n + 1
+    }
+    return new [1 of -1]
+}
+
+fn count(n: i64) -> [i64] {
+    if n == 0 { return new [1 of 0] }
+    return grown(count(n - 1), n)
+}
+
+fn main() {
+    let n = 5
+    let a = squares(n)
+    print(sum(a))
+    print(sum(new [1000 of 1]))
+    print(sum(new [3, 1, 2]) + squares(4)[3] + squares(7).len)
+    let nothing = new [n - 5 of "no"]
+    print(nothing.len)
+
+    // A copy has its own elements.
+    let fixed = [9, 7, 8]
+    let mut b = new fixed
+    let c = new b
+    sort(mut b)
+    print(b[0]) print(c[0]) print(fixed[0])
+
+    // The old array is freed when its owner gets a new one.
+    b = squares(3)
+    b = new b
+    b = grown(move b, 100)
+    b = same(move b)
+    print(b[b.len - 1])
+    let d = move b
+    print(d.len)
+    b = move d
+    print(sum(copied(b)))
+    print(keep(move b))
+
+    print(sometimes(2)) print(sometimes(3)) print(sometimes(4)) print(sometimes(5)) print(sometimes(6))
+    print(search(20).len)
+    print(sum(count(6)))
+
+    // In a loop, the variable has an array again before the next round.
+    let mut e = new [2 of 1]
+    let mut i = 0
+    while i < 3 && sum(e) < 1000 {
+        let last = sum(e)
+        e = grown(move e, last)
+        i = i + 1
+    }
+    print(sum(e))
+    let mut taken = keep(move e)
+    i = 0
+    while keep(squares(i)) < 10 { e = squares(i) taken = taken + e.len i = i + 1 }
+    print(taken)
+    squares(3)
+
+    let mut points = new [n of Point(x: 1, on: true)]
+    points[1].x = 5
+    points[2] = points[1]
+    points[1].on = false
+    print(points[0].x + points[2].x) print(points[2].on)
+    let mut rows = new [n of [1, 2]]
+    rows[4][1] = rows[3][0] + 7
+    print(rows[4][1] + first(rows)[1] + sum(rows[4]))
+    let words = new ["one", "two"]
+    print(words[n - 4])
+    let bytes = new [n of u8(200)]
+    let halves: [f64] = new [n of 0.5]
+    print(bytes[4]) print(halves[1] + halves[2])
+}

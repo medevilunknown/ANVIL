@@ -69,13 +69,14 @@ pub fn check(program: &Program) -> Result<Facts, Vec<Diagnostic>> {
         .chain(program.externs.iter().map(|e| (&e.name, &e.params, &e.result)))
         .map(|(name, params, result)| Signature {
             name,
-            params: params.iter().map(|p| (report.parameter(&p.ty), p.mutable)).collect(),
+            params: params.iter().map(|p| (report.annotation(&p.ty), Mode::of(p))).collect(),
             result: result.as_ref().map_or(Some(Type::Unit), |ty| report.annotation(ty)),
         })
         .collect();
     for (function, signature) in program.externs.iter().zip(&functions[count..]) {
         report.foreign(function, signature);
     }
+    let functions: Vec<_> = functions.into_iter().enumerate().map(|(at, f)| if at < count { f } else { f.not_taking() }).collect();
     for (function, signature) in program.functions.iter().zip(&functions) {
         for (param, (ty, _)) in function.params.iter().zip(&signature.params) {
             report.lendable(param, ty);
@@ -92,6 +93,7 @@ pub fn check(program: &Program) -> Result<Facts, Vec<Diagnostic>> {
         not_declared: HashSet::new(),
         no_binding: HashSet::new(),
         value_returned: false,
+        gone: Gone::new(),
     };
     for (function, signature) in program.functions.iter().zip(&functions) {
         checker.function(function, signature);
@@ -163,6 +165,10 @@ impl<'a> Report<'a> {
             let message = format!("mut lends an array or a structure, found {ty}. Return the new value instead");
             self.fail("E0307", param.name_span(), message);
         }
+        if let (true, Some(ty)) = (param.taken, ty.as_ref().filter(|ty| ty.any_length().is_none())) {
+            let message = format!("move takes an array of any length, found {ty}. Remove move");
+            self.fail("E0307", param.name_span(), message);
+        }
     }
 
     /// Check the declaration of a C function. The C compiler compares it with the header.
@@ -172,11 +178,16 @@ impl<'a> Report<'a> {
         let is_list = |ty: &Type| ty.element().is_some_and(|element| element.convertible().is_some());
         let mut names: HashMap<&str, Span> = HashMap::new();
         for (param, (ty, _)) in function.params.iter().zip(&signature.params) {
+            if param.taken {
+                self.fail("E0309", param.name_span(), "C cannot take an array for good, remove move");
+            }
             if let Some(ty) = other(ty).filter(|ty| !is_list(ty)) {
                 let message = format!("only numbers, bool and arrays of numbers can be passed to C so far, found {ty}");
                 self.fail("E0309", param.ty.span(), message);
             }
-            self.lendable(param, ty);
+            if !param.taken {
+                self.lendable(param, ty);
+            }
             if let Some(earlier) = names.get(param.name.as_str()) {
                 let message = format!("duplicate binding {}", param.name);
                 self.add(Diagnostic::new("E0201", param.name_span(), message).note(*earlier, "first bound here"));
@@ -289,7 +300,7 @@ impl<'a> Report<'a> {
             TypeNode::Array { length: Some(length), element, .. } => Some(Type::array_of(*length, self.named(element)?)),
             TypeNode::Array { length: None, element, span } => {
                 self.named(element);
-                self.fail("E0311", *span, "only a parameter can be an array without a length so far");
+                self.fail("E0311", *span, INSIDE);
                 None
             }
             TypeNode::Named(Name { text, span }) => match self.names.get(text.as_str()) {
@@ -304,26 +315,73 @@ impl<'a> Report<'a> {
         }
     }
 
+    /// The type of a variable, a parameter or a result, which can be an array of any length.
     fn annotation(&mut self, node: &TypeNode) -> Known {
-        let ty = self.named(node);
-        self.fits(ty, node.span())
+        let TypeNode::Array { length: None, element, span } = node else {
+            let ty = self.named(node);
+            return self.fits(ty, node.span());
+        };
+        let element = self.named(element);
+        self.unsized_array(element, *span)
     }
 
-    /// The type of a parameter, which can be an array of any length.
-    fn parameter(&mut self, node: &TypeNode) -> Known {
-        let TypeNode::Array { length: None, element, span } = node else { return self.annotation(node) };
-        let element = self.named(element)?;
+    /// The type of an array of any length, or None after reporting that its elements are too large.
+    fn unsized_array(&mut self, element: Known, span: Span) -> Known {
+        let element = element?;
         let measure = measure(&Type::array_of(1, element.clone()), &self.sizes);
         let ty = Type::Any(Rc::new(element));
-        self.within_limits(&ty, measure, *span).then_some(ty)
+        self.within_limits(&ty, measure, span).then_some(ty)
     }
 }
 
+const INSIDE: &str = "an array without a length cannot be inside another array or a structure yet";
+
+/// What a function does with an argument, or what is written before one.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Look,
+    Change,
+    Take,
+}
+
+impl Mode {
+    fn of(param: &Param) -> Mode {
+        if param.taken {
+            Mode::Take
+        } else if param.mutable {
+            Mode::Change
+        } else {
+            Mode::Look
+        }
+    }
+
+    fn written(arg: &Expr) -> Mode {
+        match arg.kind {
+            ExprKind::Lend(_) => Mode::Change,
+            ExprKind::Move(_) => Mode::Take,
+            _ => Mode::Look,
+        }
+    }
+}
+
+/// The arrays that were given away on some path to this point, by the span that declares the variable: its name and
+/// where that happened.
+type Gone<'a> = HashMap<Span, (&'a str, Span)>;
+
 struct Signature<'a> {
     name: &'a Name,
-    /// Each with whether the caller lends a variable.
-    params: Vec<(Known, bool)>,
+    params: Vec<(Known, Mode)>,
     result: Known,
+}
+
+impl Signature<'_> {
+    /// A C function only looks at an array that it should take, which was reported.
+    fn not_taking(mut self) -> Self {
+        for (_, mode) in self.params.iter_mut().filter(|(_, mode)| *mode == Mode::Take) {
+            *mode = Mode::Look;
+        }
+        self
+    }
 }
 
 #[derive(Clone)]
@@ -332,6 +390,14 @@ struct Binding {
     mutable: bool,
     span: Span,
     param: bool,
+    taken: bool,
+}
+
+impl Binding {
+    /// Whether it owns its array, which can then be given away and is freed at the end.
+    fn owner(&self) -> bool {
+        self.ty.as_ref().is_some_and(|ty| ty.any_length().is_some()) && (self.taken || !self.param)
+    }
 }
 
 struct Checker<'a, 'f> {
@@ -347,6 +413,7 @@ struct Checker<'a, 'f> {
     /// Unknown bindings, reported once in a function.
     no_binding: HashSet<&'a str>,
     value_returned: bool,
+    gone: Gone<'a>,
 }
 
 impl<'a, 'f> Checker<'a, 'f> {
@@ -355,8 +422,10 @@ impl<'a, 'f> Checker<'a, 'f> {
         self.scopes = vec![HashMap::new()];
         self.no_binding.clear();
         self.value_returned = false;
-        for (param, (ty, mutable)) in function.params.iter().zip(&signature.params) {
-            let binding = Binding { ty: ty.clone(), mutable: *mutable, span: param.name_span(), param: true };
+        self.gone.clear();
+        for (param, (ty, mode)) in function.params.iter().zip(&signature.params) {
+            let (mutable, taken) = (*mode == Mode::Change, *mode == Mode::Take);
+            let binding = Binding { ty: ty.clone(), mutable, span: param.name_span(), param: true, taken };
             self.declare(&param.name, binding);
         }
         let returned = self.block(&function.body);
@@ -382,6 +451,7 @@ impl<'a, 'f> Checker<'a, 'f> {
                 mutable: binding.mutable || earlier.mutable,
                 span: earlier.span,
                 param: earlier.param,
+                taken: earlier.taken,
             };
         }
         self.scopes.last_mut().expect("a function has a scope").insert(name, binding);
@@ -406,18 +476,31 @@ impl<'a, 'f> Checker<'a, 'f> {
     fn require_unless(&mut self, node: &'a Expr, expected: &Known, also: &Known) -> Known {
         let found = self.expression(node);
         if let (Some(ty), Some(wanted)) = (&found, expected) {
-            let fits = wanted.any_length().is_some_and(|element| ty.element() == Some(element));
-            if ty != wanted && found != *also && !fits {
+            if ty != wanted && found != *also {
                 self.mismatch(node.span, wanted, ty);
             }
         }
         found
     }
 
+    /// Check an argument that a function looks at or changes. An array of any length can also have a fixed one.
+    fn look(&mut self, node: &'a Expr, expected: &Known) {
+        let found = self.expression(node);
+        if let (Some(ty), Some(wanted)) = (&found, expected) {
+            let fits = wanted.any_length().is_some_and(|element| ty.element() == Some(element));
+            if ty != wanted && !fits {
+                self.mismatch(node.span, wanted, ty);
+            }
+        }
+    }
+
     fn mismatch(&mut self, span: Span, expected: &Type, found: &Type) {
         let mut message = format!("expected {expected}, found {found}");
         if expected.converts(found) {
             message += &format!(", convert it with {expected}(...)");
+        }
+        if found.array().is_some_and(|array| expected.any_length() == Some(&array.element)) {
+            message += ", write new before it";
         }
         self.report.fail("E0300", span, message);
     }
@@ -436,11 +519,75 @@ impl<'a, 'f> Checker<'a, 'f> {
     fn kept(&mut self, node: &'a Expr) -> Known {
         let ty = self.value(node)?;
         if ty.any_length().is_some() {
-            let message = "an array of any length can only be used during the call, not kept";
-            self.report.fail("E0311", node.span, message);
+            self.report.fail("E0311", node.span, INSIDE);
             return None;
         }
         Some(ty)
+    }
+
+    /// Check that a value gets a new owner only if nothing else owns it. A return gives a variable away by itself.
+    fn owned(&mut self, node: &'a Expr, ty: &Known, returned: bool) {
+        let ExprKind::Name(name) = &node.kind else { return };
+        if self.facts.types.get(&node.span) != ty.as_ref() || !ty.as_ref().is_some_and(|ty| ty.any_length().is_some()) {
+            return;
+        }
+        let binding = self.lookup(name).expect("a known type has a binding").clone();
+        if !binding.owner() {
+            let message = format!("{name} belongs to the caller, write new {name} to copy it");
+            self.report.fail("E0311", node.span, message);
+        } else if returned {
+            self.gone.insert(binding.span, (name, node.span));
+        } else {
+            let message = format!("{name} owns its array, write move {name} to give it away or new {name} to copy it");
+            self.report.fail("E0312", node.span, message);
+        }
+    }
+
+    /// Check move and remember that the variable has no array any more.
+    fn give(&mut self, node: &'a Expr, place: &'a Expr) -> Known {
+        let ty = self.expression(place)?;
+        let root = place.root().expect("the parser starts a place with a name");
+        let ExprKind::Name(name) = &root.kind else { unreachable!("a root is a name") };
+        let binding = self.lookup(name)?.clone();
+        if ty.any_length().is_none() {
+            let what = if root.span == place.span { name.clone() } else { format!("a part of {name}") };
+            let message = format!("move is only for an array without a length, but {what} has the type {ty}");
+            self.report.fail("E0314", node.span, message);
+        } else if !binding.owner() {
+            let message = format!("{name} belongs to the caller, so it cannot be given away");
+            self.report.add(
+                Diagnostic::new("E0314", node.span, message)
+                    .note(binding.span, "write move before it to take the array for good"),
+            );
+        } else {
+            self.gone.insert(binding.span, (name, node.span));
+        }
+        Some(ty)
+    }
+
+    /// Check that an expression does not give away the array that a place in use before it is in.
+    fn in_use(&mut self, place: &'a Expr, node: &'a Expr) {
+        let Some(root) = place.root() else { return };
+        let Some(declared) = self.facts.uses.get(&root.span) else { return };
+        let mut marked = Vec::new();
+        collect_marked(node, 0, &mut marked);
+        let same = |given: &&Expr| {
+            let root = given.root().expect("the parser starts a place with a name");
+            matches!(given.kind, ExprKind::Move(_)) && self.facts.uses.get(&root.span) == Some(declared)
+        };
+        if let (Some(given), ExprKind::Name(name)) = (marked.into_iter().map(|(_, node)| node).find(same), &root.kind) {
+            let message = format!("{name} is given away here while a part of it is used");
+            self.report.add(Diagnostic::new("E0308", given.span, message).note(root.span, "used here"));
+        }
+    }
+
+    /// Report what was given away since then, sorted later by place. It counts as not given away from here on.
+    fn not_since(&mut self, before: &Gone<'a>, report: impl Fn(&str, Span, Span) -> Box<Diagnostic>) {
+        let (kept, given): (Gone, Gone) = self.gone.drain().partition(|(declared, _)| before.contains_key(declared));
+        self.gone = kept;
+        for (declared, (name, span)) in given {
+            self.report.add(report(name, span, declared));
+        }
     }
 
     /// Check an index into a value of some type and return the type of the element.
@@ -477,7 +624,9 @@ impl<'a, 'f> Checker<'a, 'f> {
             }
             returned |= self.statement(statement);
         }
-        self.scopes.pop();
+        for binding in self.scopes.pop().expect("pushed above").values() {
+            self.gone.remove(&binding.span);
+        }
         returned
     }
 
@@ -490,24 +639,34 @@ impl<'a, 'f> Checker<'a, 'f> {
                         self.require(value, &ty);
                         ty
                     }
-                    None => self.kept(value),
+                    None => self.value(value),
                 };
-                self.declare(&name.text, Binding { ty, mutable: *mutable, span: name.span, param: false });
+                self.owned(value, &ty, false);
+                let binding = Binding { ty, mutable: *mutable, span: name.span, param: false, taken: false };
+                self.declare(&name.text, binding);
             }
             StmtKind::Assign { name, value } => {
-                let ty = self.resolve(&name.text, name.span).and_then(|binding| binding.ty);
-                if ty.as_ref().and_then(Type::any_length).is_some() {
-                    let message = format!("{} can have any length, so only its elements can be assigned", name.text);
+                let binding = self.resolve(&name.text, name.span);
+                let owner = binding.as_ref().is_some_and(Binding::owner);
+                let declared = binding.as_ref().map(|binding| binding.span);
+                let ty = binding.and_then(|binding| binding.ty);
+                if ty.as_ref().and_then(Type::any_length).is_some() && !owner {
+                    let message = format!("{} belongs to the caller, so only its elements can be assigned", name.text);
                     self.report.fail("E0311", name.span, message);
                     self.expression(value);
                 } else {
                     self.assign(&name.text, name.span, "assign to");
                     self.require(value, &ty);
+                    if let Some(declared) = declared {
+                        self.owned(value, &ty, false);
+                        self.gone.remove(&declared);
+                    }
                 }
             }
             StmtKind::AssignPlace { place, value } => {
                 let ty = self.place(place, "assign to");
                 self.require(value, &ty);
+                self.in_use(place, value);
             }
             StmtKind::Print(value) => {
                 if let Some(ty) = self.value(value).filter(Type::is_composite) {
@@ -519,12 +678,31 @@ impl<'a, 'f> Checker<'a, 'f> {
             }
             StmtKind::If { condition, then, otherwise } => {
                 self.require(condition, &Some(Type::Bool));
+                let before = self.gone.clone();
                 let then = self.block(then);
-                return otherwise.as_ref().is_some_and(|otherwise| self.block(otherwise)) && then;
+                let mut gone = std::mem::replace(&mut self.gone, before);
+                if then {
+                    gone.clear();
+                }
+                let other = otherwise.as_ref().is_some_and(|otherwise| self.block(otherwise));
+                // What one branch gives away is freed at the end of the other, so it is gone after both.
+                if !other {
+                    gone.extend(self.gone.drain());
+                }
+                self.gone = gone;
+                return then && other;
             }
             StmtKind::While { condition, body } => {
+                let before = self.gone.clone();
                 self.require(condition, &Some(Type::Bool));
-                self.block(body);
+                let after = self.gone.clone();
+                if !self.block(body) {
+                    self.not_since(&before, |name, span, declared| {
+                        let message = format!("{name} is given away in a loop, so the next round would not have it");
+                        Diagnostic::new("E0314", span, message).note(declared, "declared outside the loop")
+                    });
+                }
+                self.gone = after;
             }
             StmtKind::Return(value) => {
                 self.returned(node.span, value.as_ref());
@@ -542,6 +720,8 @@ impl<'a, 'f> Checker<'a, 'f> {
             let declared = binding.span;
             let hint = if !binding.param {
                 "declare it with let mut to allow assignment"
+            } else if binding.taken {
+                "a parameter cannot change, move it to a let mut binding"
             } else if binding.ty.as_ref().is_some_and(Type::is_composite) {
                 "write mut before it to change the variable of the caller"
             } else {
@@ -585,6 +765,7 @@ impl<'a, 'f> Checker<'a, 'f> {
             }
             (Some(value), result) => {
                 self.require(value, result);
+                self.owned(value, result, true);
             }
         }
     }
@@ -601,7 +782,28 @@ impl<'a, 'f> Checker<'a, 'f> {
             ExprKind::Float(_) => Type::F64,
             ExprKind::Bool(_) => Type::Bool,
             ExprKind::Str(_) => Type::Str,
-            ExprKind::Name(name) => self.resolve(name, node.span)?.ty?,
+            ExprKind::Name(name) => {
+                let binding = self.resolve(name, node.span)?;
+                if let Some((_, given)) = self.gone.remove(&binding.span) {
+                    let error = Diagnostic::new("E0313", node.span, format!("{name} was given away"));
+                    self.report.add(error.note(given, "given away here"));
+                }
+                binding.ty?
+            }
+            ExprKind::Move(place) => self.give(node, place)?,
+            ExprKind::New { length, value } => {
+                let element = if let Some(length) = length {
+                    self.require(length, &Some(Type::I64));
+                    self.kept(value)
+                } else {
+                    let ty = self.expression(value)?;
+                    if ty.element().is_none() {
+                        self.report.fail("E0300", value.span, format!("new makes an array, found {ty}"));
+                    }
+                    ty.element().cloned()
+                };
+                self.report.unsized_array(element, node.span)?
+            }
             ExprKind::Unary { op, operand } => {
                 if *op == "!" {
                     self.require(operand, &Some(Type::Bool));
@@ -633,7 +835,14 @@ impl<'a, 'f> Checker<'a, 'f> {
                     self.mismatch(left.span, &operand, ty);
                 }
                 let ty = if matches!(*op, "+" | "-" | "*" | "/" | "%") { operand.clone() } else { Type::Bool };
+                let before = matches!(*op, "&&" | "||").then(|| self.gone.clone());
                 self.require_unless(right, &Some(operand), &found);
+                if let Some(before) = before {
+                    self.not_since(&before, |name, span, _| {
+                        let message = format!("{name} cannot be given away after {op}, because that part does not always run");
+                        Diagnostic::new("E0314", span, message)
+                    });
+                }
                 ty
             }
             ExprKind::Call { name, args } => self.call(name, args)?,
@@ -658,7 +867,9 @@ impl<'a, 'f> Checker<'a, 'f> {
             }
             ExprKind::Index { base, index } => {
                 let ty = self.expression(base);
-                self.indexed(&ty, base.span, index)?
+                let element = self.indexed(&ty, base.span, index);
+                self.in_use(base, index);
+                element?
             }
             ExprKind::Field { base, name } => {
                 let ty = self.expression(base)?;
@@ -724,7 +935,7 @@ impl<'a, 'f> Checker<'a, 'f> {
             return self.convert(name, args, to);
         }
         let (functions, structs) = (self.functions, self.structs);
-        let mut params: &[(Known, bool)] = &[];
+        let mut params: &[(Known, Mode)] = &[];
         let result = match self.declared(name, "function") {
             None => None,
             Some(Item::Struct(at)) => {
@@ -746,17 +957,18 @@ impl<'a, 'f> Checker<'a, 'f> {
             }
         };
         for (at, arg) in args.iter().enumerate() {
-            self.require(arg, params.get(at).map_or(&None, |(ty, _)| ty));
+            match params.get(at) {
+                Some((ty, Mode::Take)) => {
+                    self.require(arg, ty);
+                }
+                Some((ty, _)) => self.look(arg, ty),
+                None => {
+                    self.expression(arg);
+                }
+            }
         }
         for (arg, (_, wanted)) in args.iter().zip(params) {
-            let lent = matches!(arg.kind, ExprKind::Lend(_));
-            if lent && !wanted {
-                let message = format!("{} does not change this argument, remove mut", name.text);
-                self.report.fail("E0307", arg.span, message);
-            } else if *wanted && !lent {
-                let hint = if arg.root().is_some() { "write mut before it" } else { "so it needs a variable" };
-                self.report.fail("E0307", arg.span, format!("{} changes this argument, {hint}", name.text));
-            }
+            self.mode(&name.text, arg, *wanted);
         }
         if !params.is_empty() {
             self.alone(args);
@@ -764,34 +976,75 @@ impl<'a, 'f> Checker<'a, 'f> {
         result
     }
 
-    /// Check that nothing else in a call refers to a variable that an argument lends.
+    /// Check the mut or move before an argument, given what the function does with it.
+    fn mode(&mut self, name: &str, arg: &'a Expr, wanted: Mode) {
+        let written = Mode::written(arg);
+        if written == wanted {
+            return;
+        }
+        let is_place = arg.root().is_some();
+        if written == Mode::Take {
+            // Nothing was given away, so later uses are fine.
+            let root = arg.root().expect("the parser starts a place with a name");
+            if let Some(declared) = self.facts.uses.get(&root.span) {
+                self.gone.remove(declared);
+            }
+        }
+        let message = match (wanted, written) {
+            (Mode::Take, Mode::Change) => format!("{name} takes this argument for good, write move instead of mut"),
+            (Mode::Take, _) => {
+                let owner = match &arg.kind {
+                    ExprKind::Name(name) => self.lookup(name).is_some_and(|binding| binding.owner()),
+                    _ => false,
+                };
+                if !owner {
+                    let ty = self.facts.types.get(&arg.span).cloned();
+                    return self.owned(arg, &ty, false);
+                }
+                format!("{name} takes this argument for good, write move before it")
+            }
+            (Mode::Change, Mode::Take) => format!("{name} changes this argument, write mut instead of move"),
+            (Mode::Change, _) if is_place => format!("{name} changes this argument, write mut before it"),
+            (Mode::Change, _) => format!("{name} changes this argument, so it needs a variable"),
+            (Mode::Look, Mode::Change) => format!("{name} does not change this argument, remove mut"),
+            (Mode::Look, _) => format!("{name} does not take this argument for good, remove move"),
+        };
+        self.report.fail("E0307", arg.span, message);
+    }
+
+    /// Check that nothing else in a call refers to a variable that an argument lends or gives away.
     ///
-    /// Then a function never has two names for something it can change.
+    /// Then a function never has two names for something it can change, and none for something that is freed.
     fn alone(&mut self, args: &'a [Expr]) {
         let mut lent = Vec::new();
         for (at, arg) in args.iter().enumerate() {
-            collect_lent(arg, at, &mut lent);
+            collect_marked(arg, at, &mut lent);
         }
         if lent.is_empty() {
             return;
         }
         // The uses of each variable, by the span that declares it.
-        let mut used: HashMap<Span, Vec<(usize, Span)>> = HashMap::new();
+        let mut used: HashMap<Span, Vec<(usize, Span, bool)>> = HashMap::new();
         for (at, arg) in args.iter().enumerate() {
             let Some(name) = arg.root() else { continue };
             let Some(declared) = self.facts.uses.get(&name.span) else { continue };
             let whole = self.facts.types.get(&arg.span).is_some_and(Type::is_composite);
             if whole || matches!(arg.kind, ExprKind::Lend(_)) {
-                used.entry(*declared).or_default().push((at, name.span));
+                let gives = matches!(arg.kind, ExprKind::Move(_));
+                used.entry(*declared).or_default().push((at, name.span, gives));
             }
         }
         for (at, node) in lent {
             let root = node.root().expect("the parser starts a place with a name");
             let uses = self.facts.uses.get(&root.span).and_then(|declared| used.get(declared));
-            let Some((_, other)) = uses.and_then(|uses| uses.iter().find(|(n, _)| *n != at)) else { continue };
+            let given = matches!(node.kind, ExprKind::Move(_));
+            // A use after the array was given away has its own error.
+            let conflicts = |(n, _, gives): &&(usize, Span, bool)| *n != at && !(if at < *n { given } else { *gives });
+            let Some((_, other, _)) = uses.and_then(|uses| uses.iter().find(conflicts)) else { continue };
             let ExprKind::Name(name) = &root.kind else { unreachable!("a root is a name") };
             // One error for a call, because each use conflicts with the others.
-            let message = format!("{name} is lent here and used by another argument");
+            let what = if given { "given away" } else { "lent" };
+            let message = format!("{name} is {what} here and used by another argument");
             self.report.add(Diagnostic::new("E0308", node.span, message).note(*other, "also used here"));
             return;
         }
@@ -849,12 +1102,12 @@ impl<'a, 'f> Checker<'a, 'f> {
     }
 }
 
-/// All that an expression lends, from left to right, with the number of the argument it is in.
-fn collect_lent<'a>(node: &'a Expr, at: usize, found: &mut Vec<(usize, &'a Expr)>) {
-    if matches!(node.kind, ExprKind::Lend(_)) {
+/// All that an expression lends or gives away, from left to right, with the number of the argument it is in.
+fn collect_marked<'a>(node: &'a Expr, at: usize, found: &mut Vec<(usize, &'a Expr)>) {
+    if matches!(node.kind, ExprKind::Lend(_) | ExprKind::Move(_)) {
         found.push((at, node));
     }
     for part in node.children() {
-        collect_lent(part, at, found);
+        collect_marked(part, at, found);
     }
 }

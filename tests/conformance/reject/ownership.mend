@@ -1,0 +1,40 @@
+fn sum(a: [i64]) -> i64 { return a[0] }
+fn change(mut a: [i64]) { a = new [1 of 2] }
+fn keep(move a: [i64]) -> i64 { return a[0] }
+fn back(a: [i64]) -> [i64] { return a }
+fn given(a: [i64]) { keep(move a) keep(a) }
+fn stuck(move a: [i64]) { a[0] = 1 a = new a }
+fn number(move n: i64) { keep(n) }
+fn two(a: [i64], move b: [i64]) { }
+fn main() {
+    let a = new [3 of 1]
+    let b = a
+    let c: [i64] = a
+    let d: [i64] = [1, 2]
+    let e = move a
+    print(a[0])
+    keep(e)
+    sum(move e)
+    sum(e)
+    keep(mut e)
+    keep([1, 2])
+    let mut f = new e
+    f = e
+    f = [1, 2]
+    change(f)
+    change(move f)
+    two(f, move f)
+    two(new f, move f)
+    two(f, new [1 of keep(move f)])
+    f = new f
+    two(f, new [1 of keep(move f)])
+    let rows = new [2 of [1, 2]]
+    let row = move rows[0]
+    let small = [1, 2]
+    let other = move small
+    let list = [e]
+    let more = [2 of new e]
+    let wrong = new 5
+    let bad = new [true of 1]
+    let nested = new [2 of new e]
+}

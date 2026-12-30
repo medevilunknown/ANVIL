@@ -2,7 +2,7 @@
 struct Point { x: i64, y: i64 }
 struct Robot { name: str, at: Point, path: [2 of Point] }
 
-fn move(mut p: Point, by: i64) {
+fn shift(mut p: Point, by: i64) {
     p.x = p.x + by
 }
 
@@ -13,8 +13,8 @@ fn replace(mut p: Point) -> i64 {
 }
 
 fn walk(mut r: Robot) {
-    move(mut r.at, 1)
-    move(mut r.path[r.at.x], 10)
+    shift(mut r.at, 1)
+    shift(mut r.path[r.at.x], 10)
     r.name = "moved"
 }
 

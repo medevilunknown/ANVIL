@@ -1,0 +1,24 @@
+fn keep(move a: [i64]) -> i64 { return a[0] }
+fn main() {
+    let a = new [3 of 1]
+    let b = new [3 of 1]
+    let mut c = new [3 of 1]
+    let mut d = new [3 of 1]
+    let mut i = 0
+    while i < 3 { i = i + keep(move a) }
+    while keep(move b) < 3 { }
+    while i < 9 { i = i + keep(move c) c = new [1 of i] }
+    if i > 3 { keep(move c) }
+    print(c.len)
+    if i > 3 && keep(move d) > 1 { }
+    d = new [3 of 1]
+    if i > 3 { keep(move d) return } else { print(d[0]) }
+    d[keep(move d)] = 1
+    d = new [3 of 1]
+    d[0] = keep(move d)
+    d = new [3 of 1]
+    print(d[keep(move d)])
+    d = new [3 of 1]
+    while true { if i > 3 { keep(move d) return } i = i + d[0] }
+    print(keep(move d) + d.len + d.len)
+}

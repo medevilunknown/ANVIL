@@ -1,0 +1,171 @@
+"""Arrays made with new are freed exactly once and never used afterwards."""
+import copy
+import os
+import re
+import subprocess
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from compiler import anvil, emit_c, interpreter, ir, ownership
+from compiler.source import Source
+from tests import generate
+from tests.test_conformance import CC, CORPUS, STRICT, frontend, interpret, native
+
+# The sanitizer finds a wrong use, and the counters what is never freed.
+COUNTED = '''
+static long made, freed;
+static void *counted_malloc(size_t size) { made++; return malloc(size); }
+static void counted_free(void *item) { freed++; free(item); }
+'''
+SANITIZER = ['-O1', '-g', '-fsanitize=address,undefined', '-fno-sanitize-recover=all']
+
+
+def program(text):
+    return frontend(Source('t', text.encode()))
+
+
+def counted(tree, folder, name, flags):
+    """Run a program that writes how many arrays it made and freed as the last line of its errors."""
+    code = emit_c.emit(anvil.to_module(tree))
+    code = code.replace(' malloc(', ' counted_malloc(').replace('  free(', '  counted_free(')
+    code = code.replace('#include <stdlib.h>', '#include <stdlib.h>' + COUNTED, 1)
+    code = code.replace('  mend_main();\n', '  mend_main();\n  fprintf(stderr, "%ld %ld", made, freed);\n')
+    exe = Path(folder) / name
+    subprocess.run([CC, *STRICT, *flags, '-x', 'c', '-', '-o', str(exe)], input=code.encode(), check=True)
+    # A program that stops with a trap frees nothing, which is fine. The counters find what is lost otherwise.
+    env = {**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0'}
+    done = subprocess.run([str(exe)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60, env=env)
+    return done.stdout, done.returncode, done.stderr.decode()
+
+
+def sanitizes():
+    with tempfile.TemporaryDirectory() as tmp:
+        build = [CC, *SANITIZER, '-x', 'c', '-', '-o', str(Path(tmp) / 'a')]
+        return subprocess.run(build, input=b'int main(void) { return 0; }', stderr=subprocess.DEVNULL).returncode == 0
+
+
+class Counter(interpreter.Interpreter):
+    made = 0
+
+    def owned(self, node, env):
+        before = self.arrays
+        array = super().owned(node, env)
+        self.made += type(node).__name__ == 'New'
+        assert self.arrays >= before or type(node).__name__ != 'New'
+        return array
+
+
+class Ownership(unittest.TestCase):
+    def test_native_programs_free_what_they_make(self):
+        """The interpreter frees by a rule of its own, at run time, so equal counts say something about lowering."""
+        flags = SANITIZER if sanitizes() else ['-O1']
+        texts = [path.read_text() for path in sorted((CORPUS / 'run').glob('*.mend')) if re.search(r'\bnew\b', path.read_text())]
+        seed = 0
+        while len(texts) < int(os.environ.get('ANVIL_FUZZ', 40)):
+            text = generate.program(seed)
+            texts += [text] * ('new ' in text)
+            seed += 1
+        with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(4) as pool:
+            jobs = [pool.submit(counted, program(text), tmp, f'p{n}', flags) for n, text in enumerate(texts)]
+            finished = 0
+            for text, job in zip(texts, jobs):
+                machines = []
+
+                def make(*args):
+                    machines.append(Counter(*args))
+                    return machines[0]
+
+                out, trap = bytearray(), None
+                try:
+                    interpreter.run(program(text), out.extend, make)
+                except interpreter.Trap as error:
+                    trap = str(error)
+                made = machines[0].made
+                expected = (bytes(out), 101, trap + '\n') if trap else (bytes(out), 0, f'{made} {made}')
+                finished += trap is None and made > 0
+                self.assertEqual(job.result(), expected, text)
+            self.assertGreater(finished, 10)
+
+    def test_a_missing_or_second_free_is_found(self):
+        frees = 0
+        for seed in range(250):
+            module = anvil.to_module(program(generate.program(seed)))
+            for f in module.functions:
+                self.assertIsNone(ownership.problem(f))
+                for n, block in enumerate(f.blocks):
+                    for at, item in enumerate(block.instructions):
+                        if item.op != 'free':
+                            continue
+                        frees += 1
+                        kept = block.instructions
+                        block.instructions = kept[:at] + kept[at + 1:]
+                        self.assertIsNotNone(ownership.problem(f), f'{f.name} b{n} without {item}')
+                        block.instructions = kept[:at] + [item] + kept[at:]
+                        self.assertRegex(ownership.problem(f), 'free of .* empty')
+                        block.instructions = kept
+        self.assertGreater(frees, 1000)
+
+    def test_damaged_ownership_is_rejected(self):
+        text = '''fn keep(move a: [i64]) -> i64 { return a[0] }
+            fn f(n: i64) -> [i64] { let mut a = new [n of 1] let b = a[0] if n > 1 { keep(move a) } else { print(b) } a = new [1 of b] return a }
+            fn main() { print(f(2)[0]) }'''
+        def broken(change, message):
+            module = copy.deepcopy(anvil.to_module(program(text)))
+            f = module.functions[1]
+            change(f, [i for b in f.blocks for i in b.instructions])
+            with self.assertRaisesRegex(ir.InvalidIR, message):
+                ir.validate(module)
+
+        def find(items, op):
+            return next(item for item in items if item.op == op)
+
+        def early(f, items):
+            """Free the array between the reference to an element and the use of it."""
+            block = f.blocks[0].instructions
+            block.insert(block.index(find(items, 'read')), ir.Instruction('free', None, None, (), 1, f.span))
+
+        broken(early, 'refers to an array that is gone')
+        broken(lambda f, items: f.blocks[0].instructions.remove(find(items, 'store')), 'was given away|disagree|empty|is lost|never freed')
+        broken(lambda f, items: find(items, 'take').__setattr__('imm', 0), 'owns nothing')
+        broken(lambda f, items: f.takes.__setitem__(0, True), 'takes something other')
+        broken(lambda f, items: find(items, 'new').__setattr__('ty', 'i64'), 'new of i64')
+        broken(lambda f, items: find(items, 'free').__setattr__('op', 'load'), 'load of a slot')
+
+        def lost(f, items):
+            """Nothing owns the array that a call takes."""
+            block = next(b.instructions for b in f.blocks if any(i.op == 'take' for i in b.instructions))
+            call = find(block, 'call')
+            block.append(ir.Instruction('call', 'i64', 999, call.args, call.imm, call.span))
+        broken(lost, 'was given away')
+
+    def test_freed_arrays_stop_the_interpreter(self):
+        """If the checker missed something, the interpreter would say so."""
+        tree = program('fn keep(move a: [i64]) { } fn main() { let a = new [1 of 1] keep(new a) print(a[0]) }')
+        main = tree.functions[1].body.statements
+        # What the checker rejects: the variable itself is given away, and then used.
+        array = main[1].call.args[0].value
+        main[1].call.args[0] = type(main[1].call)(array.span, 'same', array.span, [array], '[i64]')
+        same = program('fn same(move a: [i64]) -> [i64] { return a } fn main() { }').functions[0]
+        tree.functions.append(same)
+        same.params[0].taken = False
+        with self.assertRaisesRegex(interpreter.Mistake, 'used after it was freed'):
+            interpreter.run(tree, lambda data: None)
+
+    def test_the_memory_can_run_out(self):
+        for length in ('9223372036854775807', '1000000000000000000'):
+            tree = program(f'fn main() {{ print("before") let a = new [{length} of 1] print(a.len) }}')
+            out, status, error = native(tree, ['-O0'])
+            self.assertEqual((out, status), (b'before\n', 101))
+            self.assertEqual(error.splitlines()[-1], 'trap: not enough memory at 1:37')
+            with self.assertRaises(interpreter.LimitReached):
+                interpret(tree)
+
+    def test_large_arrays_are_not_on_the_stack(self):
+        text = 'fn main() { let n = 20000000 let mut a = new [n of 7] a[n - 1] = 5 print(a.len + a[0] + a[n - 1]) }'
+        self.assertEqual(native(program(text), ['-O2'], stack=1024), (b'20000012\n', 0, ''))
+
+
+if __name__ == '__main__':
+    unittest.main()

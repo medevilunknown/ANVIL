@@ -20,8 +20,8 @@ pub enum Effect {
     /// Can reach a function that leads back to itself, so the depth of its
     /// calls has no limit known here.
     Recursion,
-    /// Copies an array or a structure that exists already. Making a value, passing
-    /// it to a function and reading a part of it are not copies.
+    /// Copies an array or a structure that exists already, also with new. Making a value, passing
+    /// it to a function, giving it away and reading a part of it are not copies.
     Copy,
     /// Calls C, which can do anything, and the program does not claim that it has none of the others.
     Unknown,
@@ -61,7 +61,8 @@ pub struct Step<'a> {
 /// What a copying instruction copies.
 #[derive(Clone, Copy, Debug)]
 pub struct Copied {
-    pub bytes: u64,
+    /// None if it is known only while the program runs.
+    pub bytes: Option<u64>,
     /// A copy only because the new value uses the one it replaces.
     pub rebuilt: bool,
 }
@@ -177,20 +178,36 @@ pub fn summarize(module: &Module) -> Summary<'_> {
 /// The instructions that copy a value.
 fn copies(function: &ir::Function, sizes: &Sizes) -> HashMap<*const Instruction, Copied> {
     let (mut types, mut unnamed, mut found) = (HashMap::new(), HashSet::new(), HashMap::new());
+    let mut viewed = HashMap::new();
     for item in function.blocks.iter().flat_map(|block| &block.instructions) {
         if let Some((register, Type::Ref(ty))) = &item.result {
             types.insert(*register, &**ty);
             if matches!(item.op, Op::Address(slot) if function.slots[slot].name == ir::UNNAMED) {
                 unnamed.insert(*register);
             }
+            if let Op::View(from) = item.op {
+                viewed.insert(*register, from);
+            }
         }
+        let bytes = |register| measure(types[&register], sizes).size;
         let (to, from) = match item.op {
             Op::Copy(to, from) => (to, from),
+            Op::New(_, from) if types.contains_key(&from) && !unnamed.contains(&from) => {
+                found.insert(item as *const _, Copied { bytes: None, rebuilt: false });
+                continue;
+            }
+            Op::Clone(from) => {
+                let fixed = viewed.get(&from).copied();
+                if !fixed.is_some_and(|fixed| unnamed.contains(&fixed)) {
+                    found.insert(item as *const _, Copied { bytes: fixed.map(bytes), rebuilt: false });
+                }
+                continue;
+            }
             // Filling an array with a new value makes the elements. With an old one it copies.
             Op::Fill(to, from) if types.contains_key(&from) && !unnamed.contains(&from) => (to, from),
             _ => continue,
         };
-        let copied = Copied { bytes: measure(types[&to], sizes).size, rebuilt: unnamed.contains(&from) };
+        let copied = Copied { bytes: Some(bytes(to)), rebuilt: unnamed.contains(&from) };
         found.insert(item as *const _, copied);
     }
     found
@@ -276,6 +293,7 @@ pub fn broken(program: &Program, summary: &Summary<'_>) -> Vec<Diagnostic> {
 pub fn reason(step: &Step<'_>, last: bool) -> String {
     let name = step.function;
     if let Some(Copied { bytes, rebuilt }) = step.copied {
+        let Some(bytes) = bytes else { return format!("{name} copies into an array of any length") };
         let why = if rebuilt { ", because the new value uses the old one" } else { "" };
         return format!("{name} copies {bytes} bytes{why}");
     }
@@ -301,7 +319,8 @@ pub fn to_text(module: &Module, text: &str) -> String {
                 .iter()
                 .map(|step| {
                     let what = match (&step.item.op, step.copied) {
-                        (_, Some(copied)) => format!("copy of {} bytes", copied.bytes),
+                        (_, Some(Copied { bytes: Some(bytes), .. })) => format!("copy of {bytes} bytes"),
+                        (_, Some(_)) => "copy of any length".into(),
                         (Op::Call(name, _) | Op::Foreign(name, _), _) => name.clone(),
                         (Op::Binary(op, ..), _) => op.symbol().into(),
                         (Op::Neg(_), _) => "-".into(),

@@ -69,7 +69,7 @@ class Observer(interpreter.Interpreter):
         super().__init__(program, self.output)
         self.sink, self.seen, self.stack = write, seen, []
         # Values that have a name, or are part of one. They stay referenced, so no id is used twice.
-        self.owned = {}
+        self.named = {}
 
     def note(self, effect):
         for name in self.stack:
@@ -77,20 +77,24 @@ class Observer(interpreter.Interpreter):
 
     def name(self, value):
         if isinstance(value, (dict, list)):
-            self.owned[id(value)] = value
+            self.named[id(value)] = value
             for part in value.values() if isinstance(value, dict) else value:
                 self.name(part)
 
     def own(self, value):
         """Giving a second name to something that has one takes a copy."""
-        if id(value) in self.owned:
+        if id(value) in self.named:
             self.note('copy')
         value = super().own(value)
         self.name(value)
         return value
 
+    def hold(self, array):
+        self.name(array)
+        return super().hold(array)
+
     def give(self, value):
-        if id(value) in self.owned:
+        if id(value) in self.named:
             self.note('copy')
         return super().give(value)
 
@@ -116,7 +120,7 @@ class Observer(interpreter.Interpreter):
         return super().fit(value, node)
 
     def trap(self, reason, node):
-        if reason not in ('index out of range', 'number does not fit in u8', 'number does not fit in i64'):
+        if reason not in ('index out of range', 'negative array length', 'number does not fit in u8', 'number does not fit in i64'):
             self.note('arithmetic')
         super().trap(reason, node)
 
