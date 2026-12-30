@@ -66,7 +66,7 @@ A program with any other error has no graph. The command then fails with the usu
 
 [crates/anvil](../crates/anvil) reimplements every stage from source text to C and has its own command line, `anvil`. `anvil-dump` describes many files at once for the tests. The interpreter and the runner of tests are not ported. The interpreter stays in Python as an independent reference. `tests/test_differential.py` requires byte-identical spans, equal trees, equal types and name resolution, equal IR down to block and register numbers, byte-identical C, and equal diagnostics with their notes. It uses the corpus, damaged and mistyped generated programs, depth limits, and programs with several errors, where both must report the same ones in the same order. Any change to the grammar, a type rule, lowering or the generated C lands in both, in one commit.
 
-`tests/test_rust_driver.py` compares the command line itself: rendered errors, exit codes, dumps, and the corpus compiled and run by the Rust version.
+`tests/test_rust_driver.py` compares the command line itself: rendered errors, exit codes, dumps, and the corpus compiled and run by the Rust version. It also takes 3,000 programs in which one to three words are replaced by others of the same kind. Both versions have to give the same errors, and the same C for those that are still programs.
 
 Because the C is identical, the native test runs of the corpus and of generated programs cover both versions.
 
