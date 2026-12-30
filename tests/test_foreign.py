@@ -423,7 +423,7 @@ fn main() {
     CLAIMS = '''@assume(no io, no copy)
 extern "a.h" fn calm(n: i64) -> i64
 extern "a.h" fn wild()
-@assume(no recursion, no copy, no io, no arithmetic)
+@assume(no recursion, no copy, no io, no arithmetic, no free, no alloc)
 extern "a.h" fn known()
 
 @deny(io)
@@ -465,8 +465,8 @@ fn main() { mixed() }
         at = text.index('mixed')
         self.assertEqual(text[at:text.index('violated')], [
             'mixed', '  unknown     wild at 10:32', '  trusted     calm: no io, no copy',
-            '  trusted     known: no recursion, no copy, no io, no arithmetic'])
-        self.assertEqual(text[text.index('sure') + 1], '  trusted     known: no recursion, no copy, no io, no arithmetic')
+            '  trusted     known: no recursion, no copy, no io, no arithmetic, no free, no alloc'])
+        self.assertEqual(text[text.index('sure') + 1], '  trusted     known: no recursion, no copy, no io, no arithmetic, no free, no alloc')
         self.assertEqual(text[text.index('verified') + 1], '  none')
 
     def test_claims_are_the_same_in_both_versions(self):
@@ -494,6 +494,7 @@ fn main() { mixed() }
     WATCHED = '''#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 static inline int64_t quiet(int64_t n) { return n + 1; }
 static inline int64_t buffered(int64_t n) { printf("%d", (int)n); return n; }
@@ -503,6 +504,15 @@ static inline int64_t leaves(int64_t n) { puts("x"); exit((int)n); }
 static inline int64_t third(int64_t n) { if (n == 3) puts("x"); return n; }
 static inline int64_t ends(int64_t n) { exit((int)n); }
 static inline void nothing(void) { }
+void *volatile kept;
+static inline int64_t makes(int64_t n) { kept = malloc(100); free(kept); return n; }
+static inline int64_t clears(int64_t n) { kept = calloc(n, 8); free(kept); return n; }
+static inline int64_t grows(int64_t n) { kept = realloc(0, 100); free(kept); return n; }
+static inline int64_t aligned(int64_t n) { void *p = 0; if (posix_memalign(&p, 64, 640)) abort(); kept = p; free(kept); return n; }
+static inline int64_t dupes(int64_t n) { kept = strdup("text"); free(kept); return n; }
+static inline int64_t rarely(int64_t n) { return n == 3 ? makes(n) : n; }
+static inline int64_t both(int64_t n) { puts("x"); return makes(n); }
+static inline int64_t makes_and_exits(int64_t n) { makes(n); exit(0); }
 '''
 
     def claims(self, text, *flags):
@@ -523,6 +533,50 @@ static inline void nothing(void) { }
                                             f'trap: {function} wrote output, but the program assumes no io at 7:13\n'))
             # Without the option, the claim is believed.
             self.assertNotEqual(self.anvil('python', 'run', 'test.mend').returncode, 101)
+
+    def test_a_function_that_allocates_stops_the_program(self):
+        for function, count in (('makes', 1), ('clears', 1), ('grows', 1), ('aligned', 1), ('dupes', 1), ('rarely', 3),
+                                ('makes_and_exits', 1)):
+            text = (f'@assume(no alloc)\nextern "w.h" fn {function}(n: i64) -> i64\nfn main() {{\n    let mut i = 1\n'
+                    f'    while i < 5 {{\n        let own = new [i of 1]\n        print(own.len)\n        i = {function}(i) + 1\n    }}\n}}')
+            for driver, done in self.claims(text):
+                with self.subTest(function, driver=driver):
+                    self.assertEqual(done, (101, b''.join(b'%d\n' % n for n in range(1, count + 1)),
+                                            f'trap: {function} allocated memory, but the program assumes no alloc at 8:13\n'))
+        # Only what is claimed is tested, and output is not held back without a claim about it.
+        start = 'extern "w.h" fn both(n: i64) -> i64\nfn main() { both(1) }'
+        for claim, message in (('no io', 'wrote output, but the program assumes no io'),
+                               ('no alloc', 'allocated memory, but the program assumes no alloc'),
+                               ('no alloc, no io', 'wrote output, but the program assumes no io')):
+            for driver, done in self.claims(f'@assume({claim})\n{start}'):
+                with self.subTest(claim, driver=driver):
+                    self.assertEqual(done, (101, b'' if 'io' in claim else b'x\n', f'trap: both {message} at 3:13\n'))
+
+    def test_the_report_counts_calls_that_did_not_allocate(self):
+        text = '''@assume(no alloc)
+extern "w.h" fn quiet(n: i64) -> i64
+@assume(no free, no alloc, no io)
+extern "w.h" fn third(n: i64) -> i64
+@assume(no alloc)
+extern "w.h" fn direct(n: i64) -> i64
+extern "w.h" fn makes(n: i64) -> i64
+fn main() {
+    let mut i = 0
+    while i < 1000 {
+        let own = new [i of 0]
+        i = quiet(makes(i))
+    }
+    direct(1)
+}
+'''
+        for driver, done in self.claims(text):
+            with self.subTest(driver):
+                self.assertEqual(done, (0, b'x', '''claims: quiet: no alloc held in 1000 calls
+claims: third: no free cannot be tested
+claims: third: no alloc was not tested, because no call was made
+claims: third: no io was not tested, because no call was made
+claims: direct: no alloc held in 1 call
+'''))
 
     def test_the_report_says_what_was_tested(self):
         text = '''@assume(no io, no copy)
@@ -569,6 +623,14 @@ claims: third: no io was not tested, because no call was made
         self.assertEqual(len(set(codes)), 1)
         self.assertIn(b'anvil_watch', codes[0])
         self.assertNotIn(b'anvil_watch', self.anvil('python', 'emit-c', claim).stdout)
+        # Nothing replaces the allocator of the system unless a claim needs it.
+        self.assertNotIn(b'malloc', codes[0])
+        for claims in ('no alloc', 'no alloc, no io', 'no io, no alloc, no free'):
+            both = self.write(f'@assume({claims})\nextern "w.h" fn direct(n: i64) -> i64\nextern "w.h" fn ends(n: i64) -> i64\n'
+                              'fn main() { direct(1) ends(0) }', 'both.mend')
+            codes = [self.anvil(driver, 'emit-c', both, '--test-claims').stdout for driver in self.drivers]
+            self.assertEqual(len(set(codes)), 1)
+            self.assertIn(b'malloc', codes[0])
         for driver in self.drivers:
             with self.subTest(driver):
                 self.assertEqual(self.anvil(driver, 'build', claim, '--test-claims').returncode, 0)

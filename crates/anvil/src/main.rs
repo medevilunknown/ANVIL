@@ -30,7 +30,7 @@ options:
   --cc CC   C11 compiler executable, defaults to the CC variable or cc
   --with FILE.c  compile this C file into the program. Can be repeated
   --lib NAME     link this library, such as m. Can be repeated
-  --test-claims  stop if a C function that is assumed to have no io writes output, and report what was tested
+  --test-claims  stop if a C function writes output or allocates although it is assumed not to, and report what was tested
   --keep-checks  keep the checks that are proven unnecessary. The program must behave the same
 ";
 

@@ -55,6 +55,8 @@ const BOOLS: &str = r#"#ifdef __clang__
 #pragma GCC diagnostic ignored "-Wint-conversion"
 #pragma GCC diagnostic error "-Waddress"
 #endif"#;
+/// The claims that --test-claims can test, in the order of the parameters of anvil_enter.
+const TESTED: [Effect; 2] = [Effect::Io, Effect::Alloc];
 /// For --test-claims. glibc shows the functions of POSIX only if asked.
 const POSIX: &str = "\
 #ifndef _DEFAULT_SOURCE
@@ -63,9 +65,13 @@ const POSIX: &str = "\
 const WATCH: &str = r#"#include <errno.h>
 #include <sys/stat.h>
 #include <unistd.h>
-/* A call that is assumed to have no output gets a file instead of the output, and the file has to stay empty. */
+/* A call that is assumed to have no output gets a file instead of the output, and the file has to stay empty.
+   During a call that is assumed not to allocate, the number of allocations has to stay the same. */
 static int anvil_out, anvil_err, anvil_box, anvil_line, anvil_column;
 static const char *anvil_callee;
+static bool anvil_no_io, anvil_no_alloc;
+static _Atomic int64_t anvil_made;
+static int64_t anvil_before;
 
 static void anvil_report(void);
 
@@ -87,31 +93,98 @@ static inline void anvil_at(int line, int column) {
   anvil_column = column;
 }
 
-static void anvil_enter(const char *callee) {
-  fflush(stdout);
-  fflush(stderr);
+static void anvil_enter(const char *callee, bool no_io, bool no_alloc) {
   anvil_callee = callee;
-  if (dup2(anvil_box, 1) < 0 || dup2(anvil_box, 2) < 0) anvil_unwatched();
+  anvil_no_io = no_io;
+  anvil_no_alloc = no_alloc;
+  if (no_io) {
+    fflush(stdout);
+    fflush(stderr);
+    if (dup2(anvil_box, 1) < 0 || dup2(anvil_box, 2) < 0) anvil_unwatched();
+  }
+  anvil_before = anvil_made;
+}
+
+static void anvil_broken(const char *did, const char *effect) {
+  fflush(stdout);
+  fprintf(stderr, "trap: %s %s, but the program assumes no %s at %d:%d\n", anvil_callee, did, effect, anvil_line, anvil_column);
+  fflush(NULL);
+  _exit(101);
 }
 
 static void anvil_leave(void) {
   int error = errno;
-  struct stat box;
-  fflush(stdout);
-  fflush(stderr);
-  if (dup2(anvil_out, 1) < 0 || dup2(anvil_err, 2) < 0 || fstat(anvil_box, &box)) anvil_unwatched();
-  if (box.st_size) {
-    fprintf(stderr, "trap: %s wrote output, but the program assumes no io at %d:%d\n", anvil_callee, anvil_line, anvil_column);
-    fflush(NULL);
-    _exit(101);
+  bool allocated = anvil_made != anvil_before;
+  if (anvil_no_io) {
+    struct stat box;
+    fflush(stdout);
+    fflush(stderr);
+    if (dup2(anvil_out, 1) < 0 || dup2(anvil_err, 2) < 0 || fstat(anvil_box, &box)) anvil_unwatched();
+    if (box.st_size) anvil_broken("wrote output", "io");
   }
+  if (anvil_no_alloc && allocated) anvil_broken("allocated memory", "alloc");
   anvil_callee = NULL;
   errno = error;
 }
 
-static void anvil_held(const char *name, int64_t calls) {
-  if (calls) fprintf(stderr, "claims: %s: no io held in %" PRId64 " call%s\n", name, calls, calls == 1 ? "" : "s");
-  else fprintf(stderr, "claims: %s: no io was not tested, because no call was made\n", name);
+static void anvil_held(const char *name, const char *effect, int64_t calls) {
+  if (calls) fprintf(stderr, "claims: %s: no %s held in %" PRId64 " call%s\n", name, effect, calls, calls == 1 ? "" : "s");
+  else fprintf(stderr, "claims: %s: no %s was not tested, because no call was made\n", name, effect);
+}"#;
+/// If a function is assumed not to allocate.
+const COUNT: &str = r#"/* Counts every allocation of the program, also those that the C library and other libraries make. */
+#if defined(__APPLE__)
+static const bool anvil_counts = true;
+extern void (*malloc_logger)(uint32_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uint32_t);
+
+static void anvil_seen(uint32_t type, uintptr_t zone, uintptr_t a, uintptr_t b, uintptr_t result, uint32_t skip) {
+  (void)zone, (void)a, (void)b, (void)result, (void)skip;
+  if (type & 2) anvil_made++;
+}
+#elif defined(__GLIBC__)
+static const bool anvil_counts = true;
+void *__libc_malloc(size_t);
+void *__libc_calloc(size_t, size_t);
+void *__libc_realloc(void *, size_t);
+void *__libc_memalign(size_t, size_t);
+void *__libc_valloc(size_t);
+void *__libc_pvalloc(size_t);
+void __libc_free(void *);
+void *memalign(size_t, size_t);
+void *valloc(size_t);
+void *pvalloc(size_t);
+void *malloc(size_t size) { anvil_made++; return __libc_malloc(size); }
+void *calloc(size_t count, size_t size) { anvil_made++; return __libc_calloc(count, size); }
+void *realloc(void *old, size_t size) { anvil_made++; return __libc_realloc(old, size); }
+void *memalign(size_t align, size_t size) { anvil_made++; return __libc_memalign(align, size); }
+void *aligned_alloc(size_t align, size_t size) { anvil_made++; return __libc_memalign(align, size); }
+void *valloc(size_t size) { anvil_made++; return __libc_valloc(size); }
+void *pvalloc(size_t size) { anvil_made++; return __libc_pvalloc(size); }
+void free(void *item) { __libc_free(item); }
+int posix_memalign(void **item, size_t align, size_t size) {
+  if (align < sizeof(void *) || (align & (align - 1))) return EINVAL;
+  int error = errno;
+  void *made = memalign(align, size);
+  errno = error;
+  if (!made) return ENOMEM;
+  *item = made;
+  return 0;
+}
+#else
+static const bool anvil_counts = false;
+#endif
+
+static void anvil_count(void) {
+#if defined(__APPLE__)
+  malloc_logger = anvil_seen;
+#endif
+  /* One allocation of its own, to see that counting works. */
+  void *volatile own = malloc(1);
+  free(own);
+  if (anvil_counts && !anvil_made) {
+    fputs("anvil: cannot count the allocations of C functions\n", stderr);
+    _exit(1);
+  }
 }"#;
 const TRAP: &str = r#"static _Noreturn void anvil_trap(const char *reason, int line, int column) {
   fflush(stdout);
@@ -445,11 +518,12 @@ impl Types {
 
 /// The module must have passed validation. The text is the source it came
 /// from, which gives traps their line and column.
-/// With `test_claims`, the program stops when a C function that is assumed to have no output writes some.
+/// With `test_claims`, the program stops when a C function writes output or allocates memory although it is assumed not to.
 /// With `keep_checks`, it also has the checks that can never fail.
 pub fn emit(module: &Module, text: &str, test_claims: bool, keep_checks: bool) -> String {
-    let watched = module.externs.iter().filter(|e| test_claims && e.assumes.contains(&Effect::Io));
+    let watched = module.externs.iter().filter(|e| test_claims && TESTED.iter().any(|effect| e.assumes.contains(effect)));
     let watched: HashSet<_> = watched.map(|e| &*e.name).collect();
+    let counts = test_claims && module.externs.iter().any(|e| e.assumes.contains(&Effect::Alloc));
     let lines = Lines::new(text);
     let functions: Vec<_> = module.functions.iter().map(|f| (f, Types::new(f, keep_checks))).collect();
     let needed: HashSet<_> = functions
@@ -486,6 +560,9 @@ pub fn emit(module: &Module, text: &str, test_claims: bool, keep_checks: bool) -
     if is_watched {
         parts.push(WATCH.into());
     }
+    if counts {
+        parts.push(COUNT.into());
+    }
     if functions.iter().any(|(_, types)| types.ordered.iter().any(|(_, ty)| *ty == Type::F64)) {
         parts.push(FLOATS.into());
     }
@@ -515,6 +592,9 @@ pub fn emit(module: &Module, text: &str, test_claims: bool, keep_checks: bool) -
     let mut start = String::from(if prints { "  anvil_output();\n" } else { "" });
     if is_watched {
         start += "  anvil_watch();\n";
+    }
+    if counts {
+        start += "  anvil_count();\n";
     }
     if checked {
         start += "  anvil_start();\n";
@@ -560,7 +640,7 @@ fn foreign(externs: &[Extern], lines: &Lines, watched: &HashSet<&str>) -> String
     let mut out: Vec<_> = headers.map(|header| format!("#include \"{header}\"")).collect();
     out.push(FOREIGN.into());
     let (mut probes, mut floats) = (Vec::new(), Vec::new());
-    for Extern { name, params, lends, result, span, .. } in externs {
+    for Extern { name, params, lends, result, assumes, span, .. } in externs {
         // Errors of the C compiler name the line of the declaration.
         let line = format!("#line {} \"Mend source\"", lines.position(span.start).0);
         if params.iter().any(|ty| *ty != Type::Bool) {
@@ -611,8 +691,9 @@ fn foreign(externs: &[Extern], lines: &Lines, watched: &HashSet<&str>) -> String
                 Type::Unit => ("(void)".into(), ""),
                 _ => (format!("{kind} result = "), " return result;"),
             };
+            let claims = TESTED.map(|effect| assumes.contains(&effect).to_string()).join(", ");
             call = format!(
-                "anvil_calls_{name}++; anvil_enter(\"{name}\"); {kept}({name})({args}); anvil_leave();{back}"
+                "anvil_calls_{name}++; anvil_enter(\"{name}\", {claims}); {kept}({name})({args}); anvil_leave();{back}"
             );
             out.push(format!("static int64_t anvil_calls_{name};"));
         }
@@ -636,11 +717,14 @@ fn foreign(externs: &[Extern], lines: &Lines, watched: &HashSet<&str>) -> String
 fn report(externs: &[Extern]) -> String {
     let mut out = String::from("static void anvil_report(void) {\n  if (anvil_callee) anvil_leave();\n  fflush(stdout);\n");
     for (Extern { name, .. }, effect) in externs.iter().flat_map(|e| e.assumes.iter().map(move |effect| (e, *effect))) {
-        out += &if effect == Effect::Io {
-            format!("  anvil_held(\"{name}\", anvil_calls_{name});\n")
-        } else {
-            format!("  fputs(\"claims: {name}: no {} cannot be tested\\n\", stderr);\n", effect.name())
+        let held = format!("anvil_held(\"{name}\", \"{}\", anvil_calls_{name});", effect.name());
+        let untested = |why| format!("fputs(\"claims: {name}: no {} cannot be tested{why}\\n\", stderr);", effect.name());
+        let line = match effect {
+            Effect::Io => held,
+            Effect::Alloc => format!("if (anvil_counts) {held} else {}", untested(" on this system")),
+            _ => untested(""),
         };
+        out += &format!("  {line}\n");
     }
     out + "}"
 }

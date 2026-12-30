@@ -153,7 +153,7 @@ impl<'a> Report<'a> {
     fn effects(&mut self, effects: &[Name], verb: &str) {
         for (at, Name { text, span }) in effects.iter().enumerate() {
             if Effect::parse(text).is_none() {
-                self.fail("E0206", *span, format!("unknown effect {text}, expected io, arithmetic, recursion or copy"));
+                self.fail("E0206", *span, format!("unknown effect {text}, expected io, arithmetic, recursion, copy, alloc or free"));
             } else if effects[..at].iter().any(|earlier| earlier.text == *text) {
                 self.fail("E0206", *span, format!("{text} is {verb} twice"));
             }

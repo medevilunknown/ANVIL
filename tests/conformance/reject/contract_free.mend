@@ -1,0 +1,30 @@
+// Every place where an owner can end.
+@deny(alloc, free)
+fn ends(move a: [i64]) -> i64 {
+    return a.len
+}
+
+@deny(free)
+fn replaced(move a: [i64], move b: [i64]) -> [i64] {
+    let mut c = move a
+    c = move b
+    return move c
+}
+
+@deny(free)
+fn unnamed() -> i64 {
+    return made(3).len
+}
+
+// Giving an array away frees nothing here.
+@deny(free)
+fn made(n: i64) -> [i64] {
+    return new [n of 0]
+}
+
+@deny(alloc, free, copy)
+fn passed(move a: [i64]) -> [i64] {
+    return move a
+}
+
+fn main() {}

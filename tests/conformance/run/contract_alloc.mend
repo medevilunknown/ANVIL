@@ -1,0 +1,56 @@
+// The caller brings the memory, so no frame makes an array.
+@deny(alloc, free, io)
+fn smooth(mut x: [i64], mut old: [i64]) {
+    let mut i = 0
+    while i < x.len {
+        old[i] = x[i]
+        i = i + 1
+    }
+    i = 1
+    while i < x.len {
+        x[i] = (old[i - 1] + old[i]) / 2
+        i = i + 1
+    }
+}
+
+@deny(alloc, free)
+fn update(mut x: [i64], mut old: [i64]) {
+    smooth(mut x, mut old)
+}
+
+// Fixed arrays and structures need no allocation, also as a result.
+struct Pair { list: [3 of i64], n: i64 }
+
+@deny(alloc, free)
+fn fixed(n: i64) -> Pair {
+    let list = [3 of n]
+    return Pair(list: list, n: list.len)
+}
+
+// It frees what it is given, and makes nothing.
+@deny(alloc)
+fn last(move a: [i64]) -> i64 {
+    return a[a.len - 1]
+}
+
+// These are names of effects only in a contract.
+@deny(alloc)
+fn free(alloc: i64) -> i64 {
+    return alloc
+}
+
+fn main() {
+    let mut x = new [8 of 0]
+    let mut old = new x
+    x[0] = 1024
+    let mut frame = 0
+    while frame < 5 {
+        update(mut x, mut old)
+        frame = frame + 1
+    }
+    print(x[1])
+    print(x[7])
+    print(fixed(4).list[2])
+    print(last(move x))
+    print(free(7))
+}
