@@ -1,0 +1,10 @@
+E0505 1:15
+E0503 3:16
+E0500 5:20
+E0506 packages/native/native.mend:1:20
+E0204 packages/native/native.mend:5:4
+E0500 packages/lost/lost.mend:1:15
+E0500 packages/lost/lost.mend:2:20
+E0500 packages/lost/lost.mend:3:18
+E0501 packages/round/round.mend:1:20
+E0501 packages/round/round.mend:2:20

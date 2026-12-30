@@ -1,0 +1,2 @@
+// The program has a file with this path too, and it is another one.
+pub fn doubled(n: i64) -> i64 { return n + n }

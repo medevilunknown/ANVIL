@@ -1,0 +1,4 @@
+import f as g from ring
+import f as h from round
+
+pub fn f() { g() h() }

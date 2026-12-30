@@ -30,7 +30,7 @@ options:
   --cc CC   C11 compiler executable, defaults to the CC variable or cc
   --with FILE.c  compile this C file into the program. Can be repeated
   --lib NAME     link this library, such as m. Can be repeated
-  --library FOLDER  where imports without quotes are found, defaults to lib next to the folder of this program
+  --library FOLDER  where imports without quotes are looked for first, defaults to lib next to the folder of this program
   --tests        for emit-c: the program that runs the tests instead of main
   --public       for effects: one line for each public function of the file, which needs no main
   --test-claims  stop if a C function writes output or allocates although it is assumed not to, and report what was tested

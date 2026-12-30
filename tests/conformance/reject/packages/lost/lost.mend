@@ -1,0 +1,7 @@
+import a from "rows.mend"
+import a as b from missing
+import main from "packages.mend"
+
+pub fn f() { a() b() }
+
+fn k() {}

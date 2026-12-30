@@ -2,7 +2,7 @@
 
 use crate::ast::{Block, Expr, ExprKind, Extern, Function, Import, Imported, Init, Name, Param, Program, Stmt, StmtKind, Struct, TypeNode};
 use crate::lexer::{tokenize, Kind, Token};
-use crate::source::{in_library, Diagnostic, Source, Span};
+use crate::source::{in_library, package, Diagnostic, Source, Span};
 
 /// Bounds recursion here and in every later pass over the tree.
 pub const MAX_DEPTH: usize = 128;
@@ -29,15 +29,15 @@ type Parsed<T> = Result<T, Box<Diagnostic>>;
 pub fn parse(source: &mut Source) -> Parsed<Program> {
     let mut programs = Vec::new();
     while programs.len() < source.count() {
-        let (text, start) = source.text(programs.len());
+        let number = programs.len();
+        let (text, start) = source.text(number);
         let program = file(text, start)?;
-        let library = !programs.is_empty() && in_library(source.file_name(programs.len()));
         for item in &program.imports {
-            if library && !in_library(&item.path) {
+            if source.of_library(number) && !in_library(&item.path) {
                 let message = "a file of the library can only import others of the library, by name";
                 return Err(Diagnostic::new("E0500", item.path_span, message));
             }
-            source.request(&item.path)?;
+            source.request(number, &item.path)?;
         }
         programs.push(program);
     }
@@ -232,6 +232,10 @@ impl Parser {
         };
         if !valid {
             let message = "a file to import is a relative path such as rows.mend, without ..";
+            return Err(Diagnostic::new("E0500", path_span, message));
+        }
+        if package(&path).is_some() {
+            let message = "import a package by its name, without quotes. Its other files are its own";
             return Err(Diagnostic::new("E0500", path_span, message));
         }
         self.at += 1;

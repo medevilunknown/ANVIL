@@ -1,0 +1,21 @@
+// A package can use the library and other packages, which are next to it.
+import cells from csv
+import add, empty_count from counts
+import expect from system
+
+pub fn widest(line: str) -> i64 {
+    let mut seen = empty_count()
+    let mut most = 0
+    let mut start = 0
+    let mut i = 0
+    while i <= line.bytes.len {
+        if i == line.bytes.len || line.bytes[i] == ",".bytes[0] {
+            if i - start > most { most = i - start }
+            start = i + 1
+            add(mut seen, 1)
+        }
+        i = i + 1
+    }
+    expect(cells(line).count == seen.seen)
+    return most
+}
