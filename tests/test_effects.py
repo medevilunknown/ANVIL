@@ -404,7 +404,7 @@ fn main() {}
         self.assertEqual(len(shape(found['main']['io'])), n + 2)
 
     def test_no_run_does_more_than_claimed(self):
-        programs = [frontend(load(path)) for path in corpus() if not {'reject', 'modules'} & set(path.parts)]
+        programs = [frontend(load(path)) for path in corpus() if not {'reject', 'modules', 'library'} & set(path.parts)]
         texts = [generate.program(seed) for seed in range(200)] + [call_graph(seed)[0] for seed in range(200)]
         programs += [frontend(Source('test.mend', text.encode())) for text in texts]
         total = set()

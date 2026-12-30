@@ -9,6 +9,11 @@ use anvil::{describe, Stage};
 
 fn main() -> ExitCode {
     let mut files: Vec<String> = std::env::args().skip(1).collect();
+    let mut library = None;
+    if files.len() > 1 && files[0] == "--library" {
+        library = Some(files[1].clone().into());
+        files.drain(..2);
+    }
     let stage = match files.first().map(String::as_str) {
         Some("--check") => Stage::Check,
         Some("--ir") => Stage::Ir,
@@ -21,7 +26,7 @@ fn main() -> ExitCode {
         files.remove(0);
     }
     if files.is_empty() {
-        eprintln!("usage: anvil-dump [--check | --ir | --effects | --graph | --c] FILE.mend...");
+        eprintln!("usage: anvil-dump [--library FOLDER] [--check | --ir | --effects | --graph | --c] FILE.mend...");
         return ExitCode::from(2);
     }
     let mut out = std::io::BufWriter::new(std::io::stdout().lock());
@@ -34,7 +39,7 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             }
         };
-        let (valid, line) = describe(file, &data, stage);
+        let (valid, line) = describe(file, &data, library.clone(), stage);
         accepted &= valid;
         if let Err(error) = writeln!(out, "{line}") {
             eprintln!("anvil-dump: {error}");

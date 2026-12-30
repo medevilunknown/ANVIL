@@ -12,8 +12,8 @@ use anvil::source::{self, Diagnostic, Source};
 use anvil::{effects, emit_c, json, parser};
 
 const HELP: &str = "\
-usage: anvil ACTION FILE.mend [--json] [--cc CC] [--with FILE.c] [--lib NAME] [--test-claims]
-             [--keep-checks]
+usage: anvil ACTION FILE.mend [--json] [--cc CC] [--with FILE.c] [--lib NAME] [--library FOLDER]
+             [--test-claims] [--keep-checks]
 
 actions:
   check     validate without running anything
@@ -30,6 +30,7 @@ options:
   --cc CC   C11 compiler executable, defaults to the CC variable or cc
   --with FILE.c  compile this C file into the program. Can be repeated
   --lib NAME     link this library, such as m. Can be repeated
+  --library FOLDER  where imports without quotes are found, defaults to lib next to the folder of this program
   --test-claims  stop if a C function writes output or allocates although it is assumed not to, and report what was tested
   --keep-checks  keep the checks that are proven unnecessary. The program must behave the same
 ";
@@ -54,6 +55,7 @@ struct Args {
     /// C files to compile into the program.
     sources: Vec<PathBuf>,
     libs: Vec<OsString>,
+    library: Option<PathBuf>,
     test_claims: bool,
     keep_checks: bool,
 }
@@ -101,6 +103,7 @@ fn print(text: &str) -> Result<(), Failure> {
 fn parse(mut words: impl Iterator<Item = OsString>) -> Result<Option<Args>, String> {
     let (mut json, mut cc, mut rest) = (false, None, Vec::new());
     let (mut sources, mut libs, mut test_claims, mut keep_checks) = (Vec::new(), Vec::new(), false, false);
+    let mut library = None;
     while let Some(word) = words.next() {
         match word.to_str() {
             Some("-h" | "--help") => return Ok(None),
@@ -113,6 +116,8 @@ fn parse(mut words: impl Iterator<Item = OsString>) -> Result<Option<Args>, Stri
             Some(option) if option.starts_with("--with=") => sources.push(option["--with=".len()..].into()),
             Some("--lib") => libs.push(words.next().ok_or("--lib needs a library")?),
             Some(option) if option.starts_with("--lib=") => libs.push(option["--lib=".len()..].into()),
+            Some("--library") => library = Some(words.next().ok_or("--library needs a folder")?.into()),
+            Some(option) if option.starts_with("--library=") => library = Some(option["--library=".len()..].into()),
             Some(option) if option.starts_with('-') => return Err(format!("unknown option {option}")),
             _ => rest.push(word),
         }
@@ -136,7 +141,14 @@ fn parse(mut words: impl Iterator<Item = OsString>) -> Result<Option<Args>, Stri
         _ => return Err(format!("unknown action {}", action.to_string_lossy())),
     };
     let cc = cc.or_else(|| std::env::var_os("CC")).unwrap_or_else(|| "cc".into());
-    Ok(Some(Args { action, file: file.into(), json, cc, sources, libs, test_claims, keep_checks }))
+    let library = library.or_else(own_library);
+    Ok(Some(Args { action, file: file.into(), json, cc, sources, libs, library, test_claims, keep_checks }))
+}
+
+/// In lib, next to the folder of this program.
+fn own_library() -> Option<PathBuf> {
+    let program = std::env::current_exe().and_then(fs::canonicalize).ok()?;
+    Some(program.parent()?.parent()?.join("lib"))
 }
 
 fn check_options(args: &Args) -> Result<(), String> {
@@ -169,7 +181,7 @@ fn execute(args: &Args) -> Result<u8, Failure> {
     }
     check_options(args).map_err(Failure::Other)?;
     let data = fs::read(&args.file).map_err(|error| Failure::Other(format!("{file}: {error}")))?;
-    let mut source = Source::default();
+    let mut source = Source::new(args.library.clone());
     let read = source.open(&file, &data).and_then(|()| parser::parse(&mut source));
     let reject = |errors: &[Diagnostic]| {
         Failure::Rejected(if args.json {

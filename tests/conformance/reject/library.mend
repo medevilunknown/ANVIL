@@ -1,0 +1,12 @@
+import total, hidden, averge from counts
+import thing from missing
+import other from Counts
+import add from lists
+import empty_count from counts
+import mine from "library/rows.mend"
+
+fn main() {
+    // A structure of the library and one of the program can have the same name.
+    mine(empty_count())
+    thing()
+}

@@ -43,7 +43,7 @@ impl Diagnostic {
 }
 
 struct File {
-    /// From the folder of the first file, as in an import.
+    /// As in an import: a path from the folder of the first file, or a name in the library.
     name: String,
     /// For the terminal and for tools, which can open it.
     path: String,
@@ -65,10 +65,20 @@ pub struct Source {
     lines: Vec<usize>,
     /// Where imported files are. Without it, there are none.
     folder: Option<PathBuf>,
+    library: Option<PathBuf>,
+}
+
+/// Whether an import means a file of the library. The paths of all others end in .mend.
+pub fn in_library(name: &str) -> bool {
+    !name.ends_with(".mend")
 }
 
 impl Source {
-    /// A program that starts with this file. Others are found from its folder.
+    pub fn new(library: Option<PathBuf>) -> Self {
+        Source { library, ..Source::default() }
+    }
+
+    /// A program that starts with this file. Its others are found from the folder of this one.
     pub fn open(&mut self, path: &str, data: &[u8]) -> Result<(), Box<Diagnostic>> {
         let file = Path::new(path);
         self.folder = file.parent().map(Path::to_path_buf);
@@ -78,10 +88,24 @@ impl Source {
 
     /// Add an imported file, unless it is here already or cannot be read.
     pub fn request(&mut self, name: &str) -> Result<(), Box<Diagnostic>> {
-        let Some(folder) = self.folder.as_ref().filter(|_| self.numbered(name).is_none()) else { return Ok(()) };
-        let Some(data) = read(folder, name) else { return Ok(()) };
-        let path = folder.join(name).display().to_string();
+        let library = in_library(name);
+        let (folder, file) = if library { (&self.library, format!("{name}.mend")) } else { (&self.folder, name.into()) };
+        let Some(folder) = folder.as_ref().filter(|_| self.numbered(name).is_none()) else { return Ok(()) };
+        let Some(data) = read(folder, &file) else { return Ok(()) };
+        let path = folder.join(file).display().to_string();
         self.add(name, &path, &data)
+    }
+
+    /// Why an imported file is not here.
+    pub fn missing(&self, name: &str) -> String {
+        match &self.library {
+            _ if !in_library(name) => format!("cannot read {name} in the folder of {}", self.file_name(0)),
+            None => format!("cannot import {name}, because there is no library"),
+            Some(folder) => format!(
+                "cannot read {name}.mend in the library folder {}, choose another one with --library",
+                folder.display()
+            ),
+        }
     }
 
     /// Put a file behind the others. If it is not UTF-8, the valid part stays, for the position of the error.

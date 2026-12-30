@@ -1,0 +1,14 @@
+// The library of the test programs, as with --library.
+pub struct Count { total: i64, seen: i64 }
+
+pub fn empty_count() -> Count { return Count(total: 0, seen: 0) }
+
+@deny(alloc)
+pub fn add(mut count: Count, n: i64) {
+    count.total = count.total + n
+    count.seen = count.seen + 1
+}
+
+pub fn average(count: Count) -> i64 { return count.total / count.seen }
+
+fn hidden() {}

@@ -20,7 +20,7 @@ STRICT = ['-std=c11', '-pedantic', '-Wall', '-Wextra', '-Werror',
 
 
 def load(path):
-    return Source.open(path)
+    return Source.open(path, CORPUS / 'library')
 
 
 def frontend(source):

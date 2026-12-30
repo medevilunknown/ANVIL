@@ -1,0 +1,6 @@
+// The same name as a file of the library, and the same library.
+import counted from lists
+
+pub fn add(a: i64, b: i64) -> i64 { return a + b }
+
+pub fn doubled(n: i64) -> i64 { return counted([n, n]).total }
