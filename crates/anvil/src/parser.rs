@@ -183,7 +183,7 @@ impl Parser {
             }
         }
         let span = Span::new(self.start, self.span().end);
-        Ok(Program { span, imports, externs, structs, functions, problems: Vec::new(), unknown: Vec::new() })
+        Ok(Program { span, imports, externs, structs, functions, problems: Vec::new(), unknown: Vec::new(), library: false })
     }
 
     fn imported(&mut self) -> Parsed<Import> {

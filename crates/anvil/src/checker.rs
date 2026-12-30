@@ -56,6 +56,7 @@ pub fn check(program: &Program) -> Result<Facts, Vec<Diagnostic>> {
     }
     report.names.extend(program.unknown.iter().map(|name| (name.as_str(), None)));
     match program.functions.iter().find(|function| function.name.text == "main") {
+        None if program.library => {}
         None => {
             let end = program.span.end;
             report.fail("E0204", Span::new(end, end), "expected a function named main");

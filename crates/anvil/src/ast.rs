@@ -201,4 +201,6 @@ pub struct Program {
     pub problems: Vec<Diagnostic>,
     /// The names of which it reported something.
     pub unknown: Vec<String>,
+    /// Whether it is fine without a main function.
+    pub library: bool,
 }
