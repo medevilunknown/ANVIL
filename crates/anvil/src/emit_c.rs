@@ -418,6 +418,46 @@ static void *anvil_new(int64_t size, size_t each, int line, int column) {
   return item;
 }"#;
 
+const STOP: &str = r#"static _Noreturn void anvil_stop(uint8_t status) {
+  exit(fflush(stdout) != 0 ? 1 : status);
+}"#;
+
+// If main takes the arguments of the program.
+const ARGUMENTS: &str = r#"/* The size of a text, if it is UTF-8. */
+static bool anvil_text(const char *text, size_t *size) {
+  const unsigned char *at = (const unsigned char *)text;
+  while (*at) {
+    unsigned char first = *at++;
+    int more = first < 0x80 ? 0 : first >= 0xc2 && first < 0xe0 ? 1 : first >= 0xe0 && first < 0xf0 ? 2 : first >= 0xf0 && first < 0xf5 ? 3 : -1;
+    unsigned char least = first == 0xe0 ? 0xa0 : first == 0xf0 ? 0x90 : 0x80, most = first == 0xed ? 0x9f : first == 0xf4 ? 0x8f : 0xbf;
+    if (more < 0) return false;
+    for (; more > 0; more--, at++) {
+      if (*at < least || *at > most) return false;
+      least = 0x80;
+      most = 0xbf;
+    }
+  }
+  *size = (size_t)(at - (const unsigned char *)text);
+  return true;
+}
+
+/* What comes after the name of the program. The memory stays until the program ends. */
+static anvil_str *anvil_arguments(int count, char **words) {
+  anvil_str *item = malloc((size_t)(count > 1 ? count : 1) * sizeof *item);
+  if (!item) {
+    fputs("not enough memory for the arguments\n", stderr);
+    exit(1);
+  }
+  for (int i = 1; i < count; i++) {
+    item[i - 1].data = words[i];
+    if (!anvil_text(words[i], &item[i - 1].size)) {
+      fprintf(stderr, "argument %d is not valid UTF-8\n", i);
+      exit(1);
+    }
+  }
+  return item;
+}"#;
+
 const PRINT_STR: &str = r"static void anvil_print_str(anvil_str value) {
   if (fwrite(value.data, 1, value.size, stdout) != value.size || putchar('\n') < 0) exit(1);
 }";
@@ -434,9 +474,10 @@ enum Helper {
     New,
     /// Of a value of this type.
     Print(&'static str),
+    Stop,
 }
 
-const HELPERS: [Helper; 14] = [
+const HELPERS: [Helper; 15] = [
     Helper::Binary(BinaryOp::Add),
     Helper::Binary(BinaryOp::Sub),
     Helper::Binary(BinaryOp::Mul),
@@ -451,6 +492,7 @@ const HELPERS: [Helper; 14] = [
     Helper::Print("f64"),
     Helper::Print("bool"),
     Helper::Print("str"),
+    Helper::Stop,
 ];
 
 impl Helper {
@@ -462,13 +504,14 @@ impl Helper {
             Op::Narrow(_) => Some(Helper::Narrow),
             Op::Truncate(_) => Some(Helper::Truncate),
             Op::New(..) | Op::Clone(_) => Some(Helper::New),
+            Op::Stop(_) => Some(Helper::Stop),
             Op::Print(value) => Some(Helper::Print(printed(&types.of[value]))),
             _ => None,
         }
     }
 
     fn can_trap(self) -> bool {
-        !matches!(self, Helper::Print(_))
+        !matches!(self, Helper::Print(_) | Helper::Stop)
     }
 
     fn code(self) -> String {
@@ -491,6 +534,7 @@ impl Helper {
             Helper::Print("i64") => PRINT_I64.into(),
             Helper::Print("bool") => PRINT_BOOL.into(),
             Helper::Print(_) => PRINT_STR.into(),
+            Helper::Stop => STOP.into(),
         }
     }
 }
@@ -615,7 +659,15 @@ pub fn emit(module: &Module, source: &Source, test_claims: bool, keep_checks: bo
         let (line, column) = source.flat(main.span.start);
         writeln!(start, "  anvil_call({}, {line}, {column});", frames.arrays["main"]).expect("writing to a string");
     }
-    parts.push(format!("int main(void) {{\n{start}  mend_main();\n  return fflush(stdout) != 0;\n}}"));
+    let main = module.functions.iter().find(|f| f.name == "main").expect("validated");
+    let (mut given, mut arguments) = ("void", String::new());
+    if main.params > 0 {
+        parts.push(ARGUMENTS.into());
+        given = "int count, char **words";
+        let kind = c_type(&main.slots[0].ty);
+        arguments = format!("({kind}){{anvil_arguments(count, words), count > 1 ? count - 1 : 0}}");
+    }
+    parts.push(format!("int main({given}) {{\n{start}  mend_main({arguments});\n  return fflush(stdout) != 0;\n}}"));
     parts.join("\n\n") + "\n"
 }
 
@@ -1110,6 +1162,7 @@ fn instruction(item: &Instruction, f: &Function, types: &Types, source: &Source,
             let (line, column) = source.flat(item.span.start);
             format!("anvil_narrow(r{value}, {line}, {column})")
         }
+        Op::Stop(status) => format!("anvil_stop(r{status})"),
         Op::Print(value) => format!("anvil_print_{}(r{value})", printed(&types.of[value])),
         Op::Neg(value) if !types.needs_check(item) => format!("-r{value}"),
         Op::Neg(value) => {

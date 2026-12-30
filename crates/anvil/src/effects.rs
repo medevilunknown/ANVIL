@@ -158,7 +158,7 @@ pub fn summarize(module: &Module) -> Summary<'_> {
         matches!(&item.op, Op::Foreign(name, _) if kind(externs[name.as_str()]))
     };
     let causes = |effect: Effect, n: usize, item: &Instruction| match effect {
-        Effect::Io => matches!(item.op, Op::Print(_)),
+        Effect::Io => matches!(item.op, Op::Print(_) | Op::Stop(_)),
         Effect::Arithmetic => match item.op {
             Op::Neg(_) => true,
             Op::Binary(op, ..) => op.is_arithmetic(),
@@ -359,6 +359,7 @@ pub fn reason(step: &Step<'_>, last: bool) -> String {
         Op::Binary(op, ..) => format!("{name} uses {}, which may trap", op.symbol()),
         Op::Neg(_) => format!("{name} uses -, which may trap"),
         Op::New(..) | Op::Clone(_) => format!("{name} makes a new array"),
+        Op::Stop(_) => format!("{name} stops the program"),
         _ => format!("{name} prints"),
     }
 }

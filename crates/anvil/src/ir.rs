@@ -144,6 +144,8 @@ pub enum Op {
     /// Make an i64 from a u8.
     Widen(Register),
     Print(Register),
+    /// Ends the program with this status, after what was printed. Nothing after it runs.
+    Stop(Register),
     /// A call that gives an array or structure takes the place for it as an extra last argument.
     Call(String, Vec<Register>),
     /// Call a C function. Nothing is known about what it does.
@@ -205,6 +207,7 @@ impl Op {
             Op::Narrow(_) => "narrow",
             Op::Widen(_) => "widen",
             Op::Print(_) => "print",
+            Op::Stop(_) => "stop",
             Op::Call(..) => "call",
             Op::Foreign(..) => "foreign",
             Op::Address(_) => "address",
@@ -232,7 +235,7 @@ impl Op {
     pub fn args(&self) -> Vec<Register> {
         match self {
             Op::Const(_) | Op::Load(_) | Op::Address(_) | Op::Result | Op::Take(_) | Op::Free(_) => Vec::new(),
-            Op::Store(_, arg) | Op::Neg(arg) | Op::Not(arg) | Op::Print(arg) | Op::Bytes(arg) => vec![*arg],
+            Op::Store(_, arg) | Op::Neg(arg) | Op::Not(arg) | Op::Print(arg) | Op::Stop(arg) | Op::Bytes(arg) => vec![*arg],
             Op::View(arg) | Op::Length(arg) | Op::NegFraction(arg) | Op::SquareRoot(arg) | Op::Round(arg) | Op::Truncate(arg) => vec![*arg],
             Op::Drop(arg) | Op::Part(arg, _) | Op::Clone(arg) | Op::Read(arg) | Op::Narrow(arg) | Op::Widen(arg) => vec![*arg],
             Op::Binary(_, left, right) | Op::Fraction(_, left, right) => vec![*left, *right],
@@ -247,7 +250,7 @@ impl Op {
     /// What its callee does is not included.
     pub fn effects(&self) -> &'static [&'static str] {
         match self {
-            Op::Print(_) => &["io"],
+            Op::Print(_) | Op::Stop(_) => &["io"],
             Op::Foreign(..) => &["unknown"],
             Op::Neg(_) | Op::Call(..) | Op::Index(..) | Op::Narrow(_) | Op::Truncate(_) | Op::New(..) | Op::Clone(_) => {
                 &["trap"]
@@ -644,6 +647,7 @@ impl Validator<'_> {
             Op::Bytes(_) => (vec![Type::Str], Type::Any(Type::U8.into()).reference()),
             Op::Print(_) if matches!(args[0], Type::Ref(_) | Type::Any(_)) => return Err(format!("print of {}", args[0])),
             Op::Print(_) => (args.clone(), Type::Unit),
+            Op::Stop(_) => (vec![Type::U8], Type::Unit),
             Op::Address(slot) => match self.slot(*slot)? {
                 ty if ty.is_composite() => (vec![], ty.reference()),
                 ty => return Err(format!("address of a slot that holds {ty}")),

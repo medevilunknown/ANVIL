@@ -68,6 +68,9 @@ pub struct Source {
     library: Option<PathBuf>,
 }
 
+/// The module that the compiler has itself. No file is read for it.
+pub const SYSTEM: &str = "system";
+
 /// Whether an import means a file of the library. The paths of all others end in .mend.
 pub fn in_library(name: &str) -> bool {
     !name.ends_with(".mend")
@@ -88,6 +91,9 @@ impl Source {
 
     /// Add an imported file, unless it is here already or cannot be read.
     pub fn request(&mut self, name: &str) -> Result<(), Box<Diagnostic>> {
+        if name == SYSTEM {
+            return Ok(());
+        }
         let library = in_library(name);
         let (folder, file) = if library { (&self.library, format!("{name}.mend")) } else { (&self.folder, name.into()) };
         let Some(folder) = folder.as_ref().filter(|_| self.numbered(name).is_none()) else { return Ok(()) };

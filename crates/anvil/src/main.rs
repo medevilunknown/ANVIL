@@ -13,7 +13,7 @@ use anvil::{effects, emit_c, json, parser};
 
 const HELP: &str = "\
 usage: anvil ACTION FILE.mend [--json] [--cc CC] [--with FILE.c] [--lib NAME] [--library FOLDER]
-             [--test-claims] [--keep-checks] [--public]
+             [--test-claims] [--keep-checks] [--public] [-- ARGUMENTS OF THE PROGRAM]
 
 actions:
   check     validate without running anything
@@ -60,6 +60,8 @@ struct Args {
     test_claims: bool,
     keep_checks: bool,
     public: bool,
+    /// What the program gets, with run.
+    arguments: Vec<OsString>,
 }
 
 enum Failure {
@@ -105,10 +107,14 @@ fn print(text: &str) -> Result<(), Failure> {
 fn parse(mut words: impl Iterator<Item = OsString>) -> Result<Option<Args>, String> {
     let (mut json, mut cc, mut rest) = (false, None, Vec::new());
     let (mut sources, mut libs, mut test_claims, mut keep_checks) = (Vec::new(), Vec::new(), false, false);
-    let (mut library, mut public) = (None, false);
+    let (mut library, mut public, mut arguments) = (None, false, Vec::new());
     while let Some(word) = words.next() {
         match word.to_str() {
             Some("-h" | "--help") => return Ok(None),
+            Some("--") => {
+                arguments = words.collect();
+                break;
+            }
             Some("--json") => json = true,
             Some("--test-claims") => test_claims = true,
             Some("--keep-checks") => keep_checks = true,
@@ -145,7 +151,7 @@ fn parse(mut words: impl Iterator<Item = OsString>) -> Result<Option<Args>, Stri
     };
     let cc = cc.or_else(|| std::env::var_os("CC")).unwrap_or_else(|| "cc".into());
     let library = library.or_else(own_library);
-    Ok(Some(Args { action, file: file.into(), json, cc, sources, libs, library, test_claims, keep_checks, public }))
+    Ok(Some(Args { action, file: file.into(), json, cc, sources, libs, library, test_claims, keep_checks, public, arguments }))
 }
 
 /// In lib, next to the folder of this program.
@@ -176,6 +182,9 @@ fn check_options(args: &Args) -> Result<(), String> {
     }
     if args.public && (args.action != Action::Effects || args.json) {
         return Err("--public is only for effects, without --json".into());
+    }
+    if !args.arguments.is_empty() && args.action != Action::Run {
+        return Err("arguments after -- are only for run and interpret".into());
     }
     Ok(())
 }
@@ -249,7 +258,7 @@ fn native(args: &Args, module: &Module, source: &Source) -> Result<u8, Failure> 
     }
     if args.action == Action::Run {
         // The file has to stay until the program ends: macOS still reads it after starting.
-        let status = Command::new(&program).status();
+        let status = Command::new(&program).args(&args.arguments).status();
         return status.map(exit_code).map_err(|error| failed("could not start the program", error));
     }
     let name = args.file.file_stem().expect("a .mend file has a name");

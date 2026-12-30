@@ -9,6 +9,7 @@ use std::rc::Rc;
 use crate::ast::{Block, Expr, ExprKind, Extern, Function, Init, Name, Param, Program, Stmt, StmtKind, Struct, TypeNode};
 use crate::effects::Effect;
 use crate::layout::{measure, measure_struct, Measure, Sizes, Type, LIMIT, MOST_OWNED, SQUARE_ROOT};
+use crate::modules::STOP;
 use crate::parser::MAX_DEPTH;
 use crate::source::{Diagnostic, Span};
 
@@ -61,9 +62,6 @@ pub fn check(program: &Program) -> Result<Facts, Vec<Diagnostic>> {
             let end = program.span.end;
             report.fail("E0204", Span::new(end, end), "expected a function named main");
         }
-        Some(main) if !main.params.is_empty() || main.result.is_some() => {
-            report.fail("E0204", main.name.span, "main takes no parameters and returns nothing");
-        }
         Some(_) => {}
     }
     let structs = report.structures(&program.structs);
@@ -86,6 +84,16 @@ pub fn check(program: &Program) -> Result<Facts, Vec<Diagnostic>> {
             report.lendable(param, ty);
         }
         report.effects(&function.deny, "denied");
+    }
+    if let Some((main, signature)) = program.functions.iter().zip(&functions).find(|(f, _)| f.name.text == "main") {
+        // An unknown type was already reported.
+        let arguments = Type::Any(Type::Str.into());
+        let fits = signature.params.iter().zip(&main.params).all(|((ty, _), param)| {
+            ty.as_ref().map_or(true, |ty| *ty == arguments) && Mode::of(param) == Mode::Look
+        });
+        if main.params.len() > 1 || main.result.is_some() || !fits {
+            report.fail("E0204", main.name.span, "main takes nothing or one [str], and returns nothing");
+        }
     }
     let mut checker = Checker {
         signature: None,
@@ -1035,7 +1043,11 @@ impl<'a, 'f> Checker<'a, 'f> {
     /// Check u8(n), f64(n), i64(b) or i64(x).
     fn convert(&mut self, name: &'a Name, args: &'a [Expr], to: Type) -> Known {
         if let Some(arg) = args.first() {
-            let from = if name.text == SQUARE_ROOT { Some(Type::F64) } else { to.convertible() };
+            let from = match &*name.text {
+                SQUARE_ROOT => Some(Type::F64),
+                STOP => Some(Type::U8),
+                _ => to.convertible(),
+            };
             self.require_unless(arg, &from, &(to == Type::I64).then_some(Type::F64));
             match arg.kind {
                 ExprKind::Lend(_) => {

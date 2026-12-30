@@ -1,0 +1,7 @@
+import stop, start from system
+import stop as end from "system.mend"
+
+fn main(arguments: [str], more: [str]) {
+    stop(1)
+    let status = stop(u8(1))
+}

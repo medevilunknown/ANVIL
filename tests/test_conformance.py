@@ -30,10 +30,10 @@ def frontend(source):
 def interpret(program):
     out = bytearray()
     try:
-        interpreter.run(program, out.extend)
+        status = interpreter.run(program, out.extend)
     except interpreter.Trap as trap:
         return bytes(out), 101, str(trap)
-    return bytes(out), 0, ''
+    return bytes(out), status, ''
 
 
 def native(program, flags=(), stack=None, keep_checks=False, everything=True):

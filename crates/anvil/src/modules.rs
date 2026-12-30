@@ -9,7 +9,11 @@ use std::collections::{HashMap, HashSet};
 use crate::ast::{Block, Expr, ExprKind, Import, Imported, Name, Param, Program, Stmt, StmtKind, TypeNode};
 use crate::ir::Module;
 use crate::layout::{Type, SQUARE_ROOT};
-use crate::source::{Diagnostic, Source, Span};
+use crate::source::{Diagnostic, Source, Span, SYSTEM};
+
+/// What the module system has. Its unique names have the name of the module behind them.
+pub const STOP: &str = "stop@system";
+const SYSTEM_NAMES: [&str; 1] = [STOP];
 
 fn unique(name: &str, number: usize) -> String {
     if number == 0 { name.into() } else { format!("{name}@{number}") }
@@ -62,6 +66,10 @@ impl<'a> Reader<'a> {
             let digits = after.len() - after.trim_start_matches(|c: char| c.is_ascii_digit()).len();
             let name = &before[before.trim_end_matches(is_word).len()..];
             out += before;
+            if let Some(after) = after.strip_prefix(SYSTEM).filter(|_| !name.is_empty()) {
+                rest = after;
+                continue;
+            }
             match after[..digits].parse::<usize>() {
                 Ok(number) if !name.is_empty() => {
                     if self.several.contains(name) {
@@ -180,7 +188,7 @@ impl<'a> Resolver<'a> {
         for number in 0..self.imports.len() {
             let mut places = HashMap::new();
             for item in self.imports[number].clone() {
-                if self.source.numbered(&item.path).is_none() {
+                if item.path != SYSTEM && self.source.numbered(&item.path).is_none() {
                     self.fail("E0500", item.path_span, self.source.missing(&item.path));
                 }
                 for name in &item.names {
@@ -231,6 +239,11 @@ impl<'a> Resolver<'a> {
         let Name { text: local, span } = name.alias.as_ref().unwrap_or(&name.name);
         let target = self.source.numbered(path);
         let item = target.and_then(|target| self.wanted(target, path, &name.name));
+        let found = match target {
+            _ if path == SYSTEM => self.built_in(&name.name),
+            Some(target) => item.map(|item| unique(&item.name.text, target)),
+            None => None,
+        };
         let is_type = local == "unit" || Type::scalar(local).is_some();
         if Type::conversion(local).is_some() || is_type && item.is_some_and(|item| item.kind == Kind::Struct) {
             return self.fail("E0203", *span, format!("{local} is a built-in type"));
@@ -244,9 +257,9 @@ impl<'a> Resolver<'a> {
             let message = format!("{local} is already used in this file, write as and another name after it");
             self.errors.push(*Diagnostic::new("E0203", *span, message).note(earlier, "also defined here"));
         }
-        match (earlier, item, target) {
-            (None, Some(item), Some(target)) => {
-                self.meanings[number].insert(local.clone(), unique(&item.name.text, target));
+        match (earlier, found) {
+            (None, Some(found)) => {
+                self.meanings[number].insert(local.clone(), found);
             }
             // A use may mean either one, or nothing that is known.
             _ => {
@@ -256,18 +269,32 @@ impl<'a> Resolver<'a> {
         }
     }
 
+    /// The unique name of something in the module system, or None after reporting that it is not there.
+    fn built_in(&mut self, name: &Name) -> Option<String> {
+        let found = SYSTEM_NAMES.iter().find(|found| plain(found) == name.text);
+        if found.is_none() {
+            self.absent(SYSTEM, name, &SYSTEM_NAMES.map(plain));
+        }
+        found.map(|found| found.to_string())
+    }
+
+    fn absent(&mut self, path: &str, name: &Name, others: &[&str]) {
+        let near = nearest(&name.text, others).map_or(String::new(), |near| format!(", did you mean {near}?"));
+        self.fail("E0502", name.span, format!("{path} has no function or structure {}{near}", name.text));
+    }
+
     /// The declaration that an import names, or None after reporting that there is none.
     fn wanted(&mut self, target: usize, path: &str, name: &Name) -> Option<Declared<'a>> {
         let text = &name.text;
         let Some(item) = self.declared[target].get(text.as_str()).copied() else {
             let gives = |taken: &Imported| taken.alias.as_ref().unwrap_or(&taken.name).text == *text;
             let origin = self.imports[target].iter().find(|other| other.path != path && other.names.iter().any(gives));
-            let message = match (origin, nearest(text, &self.public[target])) {
-                (Some(origin), _) => format!("{path} only imports {text}, import it from {}", origin.path),
-                (None, Some(near)) => format!("{path} has no function or structure {text}, did you mean {near}?"),
-                (None, None) => format!("{path} has no function or structure {text}"),
-            };
-            self.fail("E0502", name.span, message);
+            if let Some(origin) = origin {
+                self.fail("E0502", name.span, format!("{path} only imports {text}, import it from {}", origin.path));
+            } else {
+                let public = self.public[target].clone();
+                self.absent(path, name, &public);
+            }
             return None;
         };
         if !item.public {
