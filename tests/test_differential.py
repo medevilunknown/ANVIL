@@ -97,11 +97,21 @@ OWNED = (
     'let p = new [2 of P(a: 1, b: true)] let q = new [p[0], P(b: false, a: 2)] let r = new [2 of [2 of q[1]]] print(r[1][0].a)',
     'let mut c = new [n of 1] c[keep(made(1))] = keep(made(2)) + sum([1, 2]) let i = c[sum(made(0))] print(c.len + (new [1, 2]).len)',
     'keep(back(made(1))) let c = back(new a) made(2) keep(back(back(move c))) if t(new c2()) { print(1) } else { print(2) }',
+    # The same inside structures.
+    'let t = text(n) let u = move t if n > 1 { eat(move u) } else if n > 2 { return } print(n)',
+    'let mut t = text(n) t.a = made(2) t.a = new t.a t.a[t.n] = t.a[0] + sum(t.a) t = text(3) t = same(move t) grow(mut t) change(mut t.a) print(t.a.len)',
+    'let c = made(n) let mut d = D(b: new [n of true], t: T(n: 1, a: move c), p: P(a: 1, b: true)) d.t = text(1) d.t.a = made(3) grow(mut d.t) d.p = P(a: 2, b: d.b[0]) let e = move d',
+    'let t = text(1) let d = D(t: move t, p: P(a: 1, b: true), b: new [1 of true]) print(d.t.a[0]) let mut e = D(t: text(2), p: d.p, b: new d.b) e = D(t: text(e.t.n), p: e.p, b: new e.b) e = move d',
+    'print(text(1).a[0] + eat(text(2)) + eat(same(same(text(3)))) + sum(text(4).a)) while text(1).n > n || text(2).n > n { text(5) if n > 3 { return } } same(text(1))',
+    'let mut t = text(n) while n > 1 { let u = move t t = text(2) if u.n > 1 { t = move u } else { t.a = new u.a } } print(eat(move t))',
 )
 
 
 def owned(body):
-    return ('struct P { a: i64, b: bool } fn made(n: i64) -> [i64] { return new [n of 1] } fn sum(a: [i64]) -> i64 { return a[0] } '
+    return ('struct T { a: [i64], n: i64 } struct D { b: [bool], t: T, p: P } fn text(n: i64) -> T { return T(n: n, a: new [n of n]) } '
+            'fn eat(move t: T) -> i64 { return t.n } fn same(move t: T) -> T { return t } '
+            'fn grow(mut t: T) { t.a = new [t.n of 1] if t.n > 3 { t = text(3) } } '
+            'struct P { a: i64, b: bool } fn made(n: i64) -> [i64] { return new [n of 1] } fn sum(a: [i64]) -> i64 { return a[0] } '
             'fn t(a: [i64]) -> bool { return a[0] > 1 } fn keep(move a: [i64]) -> i64 { return a[0] } fn back(move a: [i64]) -> [i64] { return a } '
             'fn change(mut a: [i64]) { a[0] = 2 } fn c2() -> [2 of i64] { return [1, 2] } '
             f'fn f(a: [i64], n: i64) {{ {body} }} fn main() {{ f([1, 2], 1) }}').encode()
@@ -177,6 +187,7 @@ class RustParity(unittest.TestCase):
                                   f'print({text}) if {text} {{ return {text} }} }}').encode()
             extra[f'owned_let{n}'] = f'fn main() {{ let c = {text} }}'.encode()
             extra[f'owned_argument{n}'] = f'fn main() {{ f({text}, 1) }}'.encode()
+            extra[f'owned_field{n}'] = f'fn main() {{ S(x: 1, y: {text}) print(S(x: {text})) }}'.encode()
             extra[f'owned_return{n}'] = f'fn main() {{ return {text} }}'.encode()
         for n, text in enumerate(('move', 'move move a: i64', 'mut move a: i64', 'move mut a: i64', 'move: i64', 'new: i64', 'move a')):
             extra[f'owned_param{n}'] = f'fn f({text}) {{}} fn move() {{}}'.encode()
@@ -278,6 +289,27 @@ class RustParity(unittest.TestCase):
         extra['owned_types'] = (b'fn move_it(move a: [2 of i64], move b: [x], move b: [i64], mut c: [[i64]]) -> [[i64]] {} struct S { move_it: [S], a: [2 of [i64]] } '
                                 b'extern "x.h" fn g(move a: [i64], mut b: [i64], move c: i64) -> [i64] fn main() { g(move a, mut b, 1) let c: [16777217 of i64] = g() '
                                 b'let d: [[16777216 of [2 of i64]]] = d let e = new [1 of [16777216 of [2 of 1]]] let f = new [1 of [16777216 of "a"]] g(new f, new f, move f) }')
+        texts = ('struct T { a: [i64], n: i64 } struct D { t: T, b: [bool], p: P } struct P { a: i64 } struct S { x: [T], y: [2 of D], z: [[2 of S]], n: [Z] } '
+                 'fn eat(move t: T) -> i64 { return t.n } fn look(t: T, a: [i64]) -> i64 { return t.n } fn grow(mut t: T) -> i64 { return 1 } '
+                 'fn two(mut d: D, move t: T, move n: P) -> D { return d } fn f(move t: T, q: T, mut r: T, n: i64) -> T '
+                 '{ let mut d = D(t: T(a: new [1], n: 1), b: new [true], p: P(a: 1)) let mut a = new [1] %s } fn main() { }')
+        bodies = (
+            'eat(t) eat(q) eat(r) eat(d.t) eat(move d.t) eat(move q) eat(move r) eat(mut t) eat(T(a: a, n: 1)) eat(T(a: move a, n: a[0])) return q',
+            't = q q = t r = t r = move t let u = t let v = d.t let w = d.t.a let x: [i64] = t.a let y: T = r let z = move d.t.a return d.t',
+            'd.t = t d.t = move t d.t = d.t d.t.a = a d.t.a = move a d.t.a = [1] d.t.a = d.t.a d.t.a = new d.t.a d.b = a d.p = d.p return T(a: d.t.a, n: 1)',
+            'd.t.a[grow(mut d.t)] = 1 d.t.a[0] = grow(mut d.t) d.t.n = grow(mut d.t) d.t.a = new [grow(mut d.t) of 1] print(d.t.a[grow(mut d.t)]) print(d.b[grow(mut d.t)]) return t',
+            'look(d.t, d.t.a) look(move d.t, a) grow(d.t) grow(mut d.t.a) two(mut d, d.t, P(a: 1)) two(mut d, move t, move a) d = two(mut d, move t, d.p) return move d.t',
+            'let l = [t] let m = [2 of d] let o = new [2 of t] let p = new t let s = new d.t let u = [d.t.a] let v = new [n of d.b] let w = [2 of new [1]] return t',
+            'while n > 1 { eat(move t) } if n > 1 { eat(move d.t) } else { let e = move d } print(d.p.a) print(t) print(d) print(t == t) return t',
+            'let u = T(a: a, a: move a, n: 1) let v = T(a: 1, n: move a) let w = T(b: move a) let x = D(t: move t, b: new t.a, p: P(a: t.n)) let d = 1 let d = t return T(n: eat(move t), a: new t.a)',
+            'let e = f(move t, t, mut r, 1) let g = f(move t, r, mut r, eat(move t)) let h = f(f(move t, q, mut r, 1), d.t, mut d.t, 1) let i = f(move d, q, mut q, 1) return f(q, q, mut r, 1).a')
+        for n, body in enumerate(bodies):
+            extra[f'owned_struct{n}'] = (texts % body).encode()
+        # As many arrays as a structure can own, and one more.
+        for n in (8, 9):
+            chain = ' '.join(f'struct S{k} {{ a: S{k - 1}, b: S{k - 1} }}' for k in range(1, n + 1))
+            extra[f'most_owned{n}'] = f'struct S0 {{ a: [u8] }} {chain} fn f(move s: S{n}, move t: S8) {{ let a = s }} fn main() {{ }}'.encode()
+        extra['most_owned'] = ('struct S { ' + ', '.join(f'f{n}: [u8]' for n in range(257)) + ' } fn f(s: S) { let a = s let b = s.f1 } fn main() { }').encode()
         for seed in range(1500):
             text = generate.program(seed)
             extra[f'mistyped{seed}'] = generate.mistype(text, seed, 2 + seed % 12).encode()

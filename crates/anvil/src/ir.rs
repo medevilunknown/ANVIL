@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use crate::effects::Effect;
-use crate::layout::{hexadecimal, Type};
+use crate::layout::{hexadecimal, owned_by, owned_parts, Owned, Type};
 use crate::ownership;
 use crate::source::{Lines, Span};
 
@@ -171,8 +171,14 @@ pub enum Op {
     Clone(Register),
     /// Move the array of a slot to a register. Store does the opposite.
     Take(SlotId),
-    /// Free the array of a slot.
+    /// Free the array of a slot, or every array of the structure in it.
     Free(SlotId),
+    /// Give an array to an empty field, given by its number.
+    Put(Register, usize, Register),
+    /// Free every array in what a register refers to, which then is empty.
+    Drop(Register),
+    /// Move a structure that owns arrays from the second reference to the first, which is empty. Then the second one is.
+    Move(Register, Register),
 }
 
 impl Op {
@@ -210,6 +216,9 @@ impl Op {
             Op::Clone(_) => "clone",
             Op::Take(_) => "take",
             Op::Free(_) => "free",
+            Op::Put(..) => "put",
+            Op::Drop(_) => "drop",
+            Op::Move(..) => "move",
         }
     }
 
@@ -219,11 +228,10 @@ impl Op {
             Op::Const(_) | Op::Load(_) | Op::Address(_) | Op::Result | Op::Take(_) | Op::Free(_) => Vec::new(),
             Op::Store(_, arg) | Op::Neg(arg) | Op::Not(arg) | Op::Print(arg) => vec![*arg],
             Op::View(arg) | Op::Length(arg) | Op::NegFraction(arg) | Op::Round(arg) | Op::Truncate(arg) => vec![*arg],
-            Op::Part(arg, _) | Op::Clone(arg) | Op::Read(arg) | Op::Narrow(arg) | Op::Widen(arg) => vec![*arg],
+            Op::Drop(arg) | Op::Part(arg, _) | Op::Clone(arg) | Op::Read(arg) | Op::Narrow(arg) | Op::Widen(arg) => vec![*arg],
             Op::Binary(_, left, right) | Op::Fraction(_, left, right) => vec![*left, *right],
-            Op::Index(first, second) | Op::Write(first, second) | Op::Fill(first, second) | Op::Copy(first, second) => {
-                vec![*first, *second]
-            }
+            Op::Index(first, second) | Op::Write(first, second) | Op::Fill(first, second) => vec![*first, *second],
+            Op::Copy(first, second) | Op::Move(first, second) | Op::Put(first, _, second) => vec![*first, *second],
             Op::New(length, value) => vec![*length, *value],
             Op::Call(_, args) | Op::Foreign(_, args) => args.clone(),
         }
@@ -308,8 +316,10 @@ pub struct Function {
     pub name: String,
     /// The first slots hold the arguments.
     pub params: usize,
-    /// For each parameter, whether the function owns the array it is given.
+    /// For each parameter, whether the function owns what it is given.
     pub takes: Vec<bool>,
+    /// For each parameter, whether the function can change what it is given.
+    pub lends: Vec<bool>,
     /// Unit if the function returns nothing.
     pub result: Type,
     pub slots: Vec<Slot>,
@@ -324,9 +334,9 @@ pub struct Struct {
 }
 
 impl Function {
-    /// Whether a slot is for an array that it owns.
-    pub fn owns(&self, slot: SlotId) -> bool {
-        self.slots[slot].ty.any_length().is_some() && (slot >= self.params || self.takes[slot])
+    /// Whether a slot is for something that it owns: an array of any length, or a structure with one.
+    pub fn owns(&self, slot: SlotId, structs: &Owned) -> bool {
+        !owned_parts(&self.slots[slot].ty, structs).is_empty() && (slot >= self.params || self.takes[slot])
     }
 }
 
@@ -360,6 +370,12 @@ pub struct Module {
     pub functions: Vec<Function>,
 }
 
+/// The ways to the arrays that each structure owns.
+pub fn owned(structs: &[Struct]) -> Owned {
+    let types = structs.iter().map(|s| (s.name.as_str().into(), s.fields.iter().map(|field| &field.ty).collect()));
+    owned_by(&types.collect())
+}
+
 /// The IR as text, for people. The source text gives each line its position.
 pub fn to_text(module: &Module, text: &str) -> String {
     let lines = Lines::new(text);
@@ -379,8 +395,11 @@ pub fn to_text(module: &Module, text: &str) -> String {
         let slots: Vec<_> =
             f.slots.iter().enumerate().map(|(n, slot)| format!("${n} {}: {}", slot.name, slot.ty)).collect();
         let (params, locals) = slots.split_at(f.params);
-        let taken = |(slot, taken): (&String, &bool)| format!("{}{slot}", if *taken { "move " } else { "" });
-        let params: Vec<_> = params.iter().zip(&f.takes).map(taken).collect();
+        let marked = |(n, slot): (usize, &String)| {
+            let mark = if f.takes[n] { "move " } else if f.lends[n] { "mut " } else { "" };
+            format!("{mark}{slot}")
+        };
+        let params: Vec<_> = params.iter().enumerate().map(marked).collect();
         out.push(format!("fn {}({}) -> {} {{", f.name, params.join(", "), f.result));
         out.extend(locals.iter().map(|slot| format!("  slot {slot}")));
         for (n, block) in f.blocks.iter().enumerate() {
@@ -390,7 +409,7 @@ pub fn to_text(module: &Module, text: &str) -> String {
                     Op::Const(value) => value.to_string(),
                     Op::Load(slot) | Op::Store(slot, _) | Op::Address(slot) | Op::Take(slot) | Op::Free(slot) => format!("${slot}"),
                     Op::Call(name, _) | Op::Foreign(name, _) => name.clone(),
-                    Op::Part(_, number) => number.to_string(),
+                    Op::Part(_, number) | Op::Put(_, number, _) => number.to_string(),
                     _ => String::new(),
                 };
                 let result = item.result.as_ref().map_or(String::new(), |(r, ty)| format!("%{r}: {ty} = "));
@@ -425,6 +444,7 @@ fn text_line(body: &str, span: Span, effects: &[&str], lines: &Lines) -> String 
 /// mistake in the source program.
 pub fn validate(module: &Module) -> Result<(), String> {
     let mut functions = HashMap::new();
+    let owned = owned(&module.structs);
     for function in &module.functions {
         if functions.insert(function.name.as_str(), function).is_some() {
             return Err(format!("{} is defined twice", function.name));
@@ -432,9 +452,13 @@ pub fn validate(module: &Module) -> Result<(), String> {
         if function.params > function.slots.len() {
             return Err(format!("{} has {} parameters but fewer slots", function.name, function.params));
         }
-        let wrong = |(slot, taken): (&Slot, &bool)| *taken && slot.ty.any_length().is_none();
+        let wrong = |(slot, taken): (&Slot, &bool)| *taken && owned_parts(&slot.ty, &owned).is_empty();
         if function.takes.len() != function.params || function.slots.iter().zip(&function.takes).any(wrong) {
-            return Err(format!("{} takes something other than an array of any length", function.name));
+            return Err(format!("{} takes something that owns no array", function.name));
+        }
+        let wrong = |(slot, lent): (&Slot, &bool)| *lent && !slot.ty.is_composite();
+        if function.lends.len() != function.params || function.slots.iter().zip(&function.lends).any(wrong) {
+            return Err(format!("{} lends something without parts", function.name));
         }
     }
     let mut externs = HashMap::new();
@@ -445,9 +469,10 @@ pub fn validate(module: &Module) -> Result<(), String> {
     }
     let structs = module.structs.iter().map(|s| (s.name.as_str(), &*s.fields)).collect();
     module.functions.iter().try_for_each(|function| {
-        Validator { function, externs: &externs, functions: &functions, structs: &structs, defined: HashMap::new() }
+        let defined = HashMap::new();
+        Validator { function, externs: &externs, functions: &functions, structs: &structs, owned: &owned, defined }
             .run()
-            .and_then(|()| ownership::check(function))
+            .and_then(|()| ownership::check(function, &functions, &owned))
             .map_err(|error| format!("{}: {error}", function.name))
     })
 }
@@ -457,6 +482,7 @@ struct Validator<'a> {
     externs: &'a HashMap<&'a str, &'a Extern>,
     functions: &'a HashMap<&'a str, &'a Function>,
     structs: &'a HashMap<&'a str, &'a [Slot]>,
+    owned: &'a Owned,
     /// The block that defines each register, and the register's type.
     defined: HashMap<Register, (BlockId, Type)>,
 }
@@ -554,7 +580,8 @@ impl Validator<'_> {
 
     fn owner(&self, op: &Op, index: SlotId) -> Result<Type, String> {
         let ty = self.slot(index)?;
-        if self.function.owns(index) { Ok(ty) } else { Err(format!("{} of ${index}, which owns nothing", op.name())) }
+        let fits = matches!(op, Op::Free(_)) || ty.any_length().is_some();
+        if fits && self.function.owns(index, self.owned) { Ok(ty) } else { Err(format!("{} of ${index}, which owns nothing", op.name())) }
     }
 
     fn instruction(&self, item: &Instruction) -> Result<(), String> {
@@ -603,7 +630,8 @@ impl Validator<'_> {
                 ty => return Err(format!("result place in a function that returns {ty}")),
             },
             Op::Index(..) | Op::Part(..) | Op::Read(_) | Op::Write(..) | Op::Fill(..) | Op::Copy(..) | Op::View(_)
-            | Op::Length(_) => {
+            | Op::Length(_) | Op::Put(..) | Op::Drop(_) | Op::Move(..) => {
+                let owns = |ty: &Type| !owned_parts(ty, self.owned).is_empty();
                 let place = args[0].clone();
                 let Type::Ref(ty) = &place else { return Err(format!("{name} needs a reference, found {place}")) };
                 match (&item.op, &**ty) {
@@ -621,7 +649,13 @@ impl Validator<'_> {
                     (Op::Write(..), Type::I64 | Type::F64 | Type::U8 | Type::Bool | Type::Str) => {
                         (vec![place.clone(), (**ty).clone()], Type::Unit)
                     }
-                    (Op::Copy(..), Type::Array(_) | Type::Struct(_)) => (vec![place.clone(); 2], Type::Unit),
+                    (Op::Put(_, number, _), _) => match self.part(ty, *number)? {
+                        ty if ty.any_length().is_some() => (vec![place.clone(), ty], Type::Unit),
+                        ty => return Err(format!("put of {ty}")),
+                    },
+                    (Op::Drop(_), ty) if owns(ty) => (vec![place.clone()], Type::Unit),
+                    (Op::Move(..), Type::Struct(_)) if owns(ty) => (vec![place.clone(); 2], Type::Unit),
+                    (Op::Copy(..), Type::Array(_) | Type::Struct(_)) if !owns(ty) => (vec![place.clone(); 2], Type::Unit),
                     _ => return Err(format!("{name} of {ty}")),
                 }
             }
@@ -631,7 +665,9 @@ impl Validator<'_> {
             }
             Op::Call(callee, _) => {
                 let callee = self.functions.get(callee.as_str()).ok_or_else(|| format!("unknown function {callee}"))?;
-                let passed = |(slot, taken): (&Slot, &bool)| if *taken { slot.ty.clone() } else { slot.ty.passed() };
+                let passed = |(slot, taken): (&Slot, &bool)| {
+                    if *taken && slot.ty.any_length().is_some() { slot.ty.clone() } else { slot.ty.passed() }
+                };
                 let mut wanted: Vec<_> = callee.slots.iter().zip(&callee.takes).map(passed).collect();
                 if callee.result.in_place() {
                     wanted.push(callee.result.passed());

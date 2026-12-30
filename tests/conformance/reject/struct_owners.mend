@@ -1,0 +1,47 @@
+struct Text { bytes: [i64], used: i64 }
+struct Doc { text: Text, n: i64 }
+struct Many { all: [3 of Text] }
+struct List { all: [Text] }
+struct Tree { below: [Tree] }
+struct Rows { rows: [[i64]] }
+fn keep(move t: Text) -> i64 { return t.used }
+fn look(t: Text) -> i64 { return t.used }
+fn change(mut t: Text) -> i64 { t.used = 1 return 0 }
+fn whole(t: Text) -> Text { return t }
+fn part(t: Text) -> [i64] { return t.bytes }
+fn given(mut t: Text) { keep(move t) }
+fn two(mut t: Text, a: [i64]) { }
+fn number(move p: [2 of i64]) { }
+fn main() {
+    let t = Text(bytes: new [1], used: 0)
+    let u = t
+    let bytes = t.bytes
+    let gone = move t.bytes
+    let a = new [1]
+    let v = Text(bytes: a, used: 0)
+    let w = Text(bytes: [1, 2], used: 0)
+    let list = [t]
+    let more = [2 of t]
+    let new_ones = new [2 of t]
+    let copy = new t
+    t.bytes = new [2 of 0]
+    keep(t)
+    look(move t)
+    let mut d = Doc(text: t, n: 1)
+    d.text = t
+    let inner = d.text
+    keep(move d.text)
+    keep(d.text)
+    let mut m = Doc(text: move t, n: 2)
+    print(t.used)
+    m.text.bytes[0] = change(mut m.text)
+    m.text.bytes[change(mut m.text)] = 1
+    print(m.text.bytes[change(mut m.text)])
+    m.n = change(mut m.text)
+    two(mut m.text, m.text.bytes)
+    m.text.bytes = new [0 + change(mut m.text) of 1]
+    m.text.bytes[0] = look(m.text)
+    m.text = move a
+    while m.n < 3 { keep(move v) }
+    print(m.text)
+}

@@ -589,7 +589,7 @@ impl Parser {
             if named {
                 self.expect(":")?;
             }
-            let (value, value_depth) = if !named && (self.at("mut") || self.at("move")) { self.marked()? } else { self.binary(0)? };
+            let (value, value_depth) = if self.at("move") || !named && self.at("mut") { self.marked()? } else { self.binary(0)? };
             match field {
                 Some(name) => fields.push(Init { span: name.span.to(value.span), name, value }),
                 None => args.push(value),

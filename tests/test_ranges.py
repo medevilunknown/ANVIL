@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 from compiler import anvil, checker, emit_c, interpreter, parsing, ranges
-from compiler.layout import any_length, split_array, target
+from compiler.layout import any_length, owned_by, owned_parts, split_array, target
 from compiler.source import Source
 from tests import generate
 
@@ -47,6 +47,7 @@ class Machine:
         self.module = module(text)
         self.functions = {f.name: (f, ranges.unneeded(f)) for f in self.module.functions}
         self.fields = {s.name: [f.ty for f in s.fields] for s in self.module.structs}
+        self.owning = owned_by(self.fields)
         self.steps = self.left_out = self.arrays = 0
 
     def new(self, ty):
@@ -55,7 +56,19 @@ class Machine:
         if split_array(ty):
             length, element = split_array(ty)
             return [self.new(element) for _ in range(length)]
+        if any_length(ty):
+            return None
         return [self.new(f) for f in self.fields[ty]] if ty in self.fields else {'bool': False, 'str': '', 'f64': 0.0}.get(ty, 0)
+
+    def release(self, place, ty):
+        """Free every array in what a reference refers to."""
+        for way in owned_parts(ty, self.owning):
+            inside, last = place
+            for number in way:
+                inside, last = inside[last], number
+            assert inside[last] is not None, 'freed twice'
+            inside[last] = None
+            self.arrays -= 1
 
     def copied(self, value):
         return [self.copied(v) for v in value] if isinstance(value, list) else value
@@ -67,7 +80,6 @@ class Machine:
         given = f.params + (1 if len(args) > f.params else 0)
         assert len(args) == given
         slots = [[a] for a in args[:f.params]] + [[self.new(s.ty)] for s in f.slots[f.params:]]
-        # A parameter with parts is a reference already.
         types, r, block = {}, {}, 0
         while True:
             for item in f.blocks[block].instructions:
@@ -84,6 +96,11 @@ class Machine:
                 return r[end.args[0]] if end.args else None
             block = end.targets[0 if end.kind == 'jump' or r[end.args[0]] else 1]
 
+    def where(self, slots, slot, f):
+        """A parameter with parts is a reference already, unless it takes an array of any length."""
+        lent = slot < f.params and not (f.takes[slot] and any_length(f.slots[slot].ty))
+        return slots[slot][0] if lent else (slots[slot], 0)
+
     def instruction(self, item, a, slots, f, types, args, depth, left_out):
         op = item.op
         if op == 'const':
@@ -93,14 +110,19 @@ class Machine:
         if op == 'store':
             slots[item.imm][0] = a[0]
         elif op == 'address':
-            return slots[item.imm][0] if item.imm < f.params and not f.takes[item.imm] else (slots[item.imm], 0)
+            return self.where(slots, item.imm, f)
         elif op == 'take':
             slots[item.imm], (value,) = [None], slots[item.imm]
             return value
         elif op == 'free':
-            assert slots[item.imm][0] is not None, 'freed twice'
-            slots[item.imm][0] = None
-            self.arrays -= 1
+            self.release(self.where(slots, item.imm, f), f.slots[item.imm].ty)
+        elif op == 'drop':
+            self.release(a[0], target(types[item.args[0]]))
+        elif op == 'put':
+            a[0][0][a[0][1]][item.imm] = a[1]
+        elif op == 'move':
+            a[0][0][a[0][1]] = a[1][0][a[1][1]]
+            a[1][0][a[1][1]] = self.new(target(types[item.args[1]]))
         elif op == 'new':
             value = a[1][0][a[1][1]] if isinstance(a[1], tuple) else a[1]
             if a[0] < 0:

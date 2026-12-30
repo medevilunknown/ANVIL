@@ -4,8 +4,8 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
 use crate::effects::Effect;
-use crate::ir::{BinaryOp, Constant, End, Extern, Function, Instruction, Module, Op, Register, Slot};
-use crate::layout::{hexadecimal, measure, measure_struct, Array, Sizes, Type};
+use crate::ir::{self, BinaryOp, Constant, End, Extern, Function, Instruction, Module, Op, Register, Slot};
+use crate::layout::{hexadecimal, measure, measure_struct, owned_parts, Array, Owned, Sizes, Type, Way};
 use crate::ranges;
 use crate::source::Lines;
 
@@ -540,7 +540,7 @@ pub fn emit(module: &Module, text: &str, test_claims: bool, keep_checks: bool) -
     let arrays: HashMap<_, _> = module.functions.iter().map(|f| (&*f.name, array_bytes(f, &sizes))).collect();
     let is_deep = |f: &&Function| calls(f).next().is_some() || arrays[&*f.name] >= LARGE;
     let deep: HashSet<_> = module.functions.iter().filter(is_deep).map(|f| &*f.name).collect();
-    let frames = Frames { arrays, deep, structs, watched };
+    let frames = Frames { arrays, deep, structs, owned: ir::owned(&module.structs), watched };
     let large_main = frames.arrays["main"] >= LARGE;
     let checked = large_main || module.functions.iter().flat_map(calls).any(|name| frames.deep.contains(name));
     let is_watched = !frames.watched.is_empty();
@@ -744,6 +744,7 @@ struct Frames<'a> {
     /// The functions that are checked before a call.
     deep: HashSet<&'a str>,
     structs: Structs<'a>,
+    owned: Owned,
     /// The C functions whose output is watched.
     watched: HashSet<&'a str>,
 }
@@ -811,6 +812,24 @@ fn sizes(module: &Module, structs: &Structs) -> Sizes {
         }
     }
     sizes
+}
+
+/// Free all that a value owns. It is an array of any length, or the address of a structure.
+fn free(value: &str, ty: &Type, structs: &Structs, owned: &Owned) -> String {
+    if ty.any_length().is_some() {
+        return format!("free({value}.item)");
+    }
+    let call = |way: &Way| {
+        let (mut names, mut inner) = (Vec::new(), ty);
+        for number in way {
+            let Type::Struct(name) = inner else { unreachable!("only a structure has a field") };
+            let field = &structs[&**name][*number];
+            names.push(format!("mend_{}", field.name));
+            inner = &field.ty;
+        }
+        format!("free({value}->{}.item)", names.join("."))
+    };
+    owned_parts(ty, owned).iter().map(call).collect::<Vec<_>>().join(";\n  ")
 }
 
 fn array_bytes(f: &Function, sizes: &Sizes) -> u64 {
@@ -908,7 +927,7 @@ fn function(f: &Function, types: &Types, lines: &Lines, frames: &Frames) -> Stri
                 }
                 _ => {}
             }
-            line(format!("  {};", instruction(item, f, types, lines, &frames.structs)));
+            line(format!("  {};", instruction(item, f, types, lines, &frames.structs, &frames.owned)));
         }
         line(match block.terminator.end {
             End::Jump(target) => format!("  goto b{target};"),
@@ -922,7 +941,7 @@ fn function(f: &Function, types: &Types, lines: &Lines, frames: &Frames) -> Stri
     out + "\n}"
 }
 
-fn instruction(item: &Instruction, f: &Function, types: &Types, lines: &Lines, structs: &Structs) -> String {
+fn instruction(item: &Instruction, f: &Function, types: &Types, lines: &Lines, structs: &Structs, owned: &Owned) -> String {
     let target = |place: &Register| match &types.of[place] {
         Type::Ref(ty) => &**ty,
         ty => unreachable!("the validator rejects a place of type {ty}"),
@@ -936,8 +955,17 @@ fn instruction(item: &Instruction, f: &Function, types: &Types, lines: &Lines, s
             let star = if element.is_composite() { "*" } else { "" };
             return format!("for (size_t i = 0; i < {length}; i++) r{place}->item[i] = {star}r{value}");
         }
-        Op::Copy(place, source) => return format!("*r{place} = *r{source}"),
-        Op::Free(slot) => return format!("free(s{slot}.item)"),
+        Op::Copy(place, source) | Op::Move(place, source) => return format!("*r{place} = *r{source}"),
+        Op::Free(slot) => {
+            let ty = &f.slots[*slot].ty;
+            let is_value = *slot >= f.params && ty.any_length().is_none();
+            return free(&if is_value { format!("(&s{slot})") } else { format!("s{slot}") }, ty, structs, owned);
+        }
+        Op::Drop(place) => return free(&format!("r{place}"), target(place), structs, owned),
+        Op::Put(place, number, value) => {
+            let Type::Struct(name) = target(place) else { unreachable!("only a structure has a field") };
+            return format!("r{place}->mend_{} = r{value}", structs[&**name][*number].name);
+        }
         Op::New(..) | Op::Clone(_) => {
             let (made, ty) = item.result.as_ref().expect("both have a result");
             let (size, value) = match &item.op {
@@ -966,7 +994,10 @@ fn instruction(item: &Instruction, f: &Function, types: &Types, lines: &Lines, s
             }
         }
         Op::Part(place, number) => match target(place) {
-            Type::Struct(name) => format!("&r{place}->mend_{}", structs[&**name][*number].name),
+            Type::Struct(name) => {
+                let field = &structs[&**name][*number];
+                format!("{}r{place}->mend_{}", if field.ty.any_length().is_some() { "" } else { "&" }, field.name)
+            }
             _ => format!("&r{place}->item[{number}]"),
         },
         Op::View(place) => {
