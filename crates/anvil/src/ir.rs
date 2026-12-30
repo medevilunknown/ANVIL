@@ -11,7 +11,7 @@ use std::fmt;
 use crate::effects::Effect;
 use crate::layout::{hexadecimal, owned_by, owned_parts, Owned, Type};
 use crate::ownership;
-use crate::source::{Source, Span};
+use crate::source::{in_library, Source, Span};
 
 /// Indexes into a function's registers, slots and blocks.
 /// The name of a slot for a value that has none in the source.
@@ -146,6 +146,8 @@ pub enum Op {
     Print(Register),
     /// Ends the program with this status, after what was printed. Nothing after it runs.
     Stop(Register),
+    /// Trap if a bool is false. If it compares two values, they come after it, for the message.
+    Expect(Register, Option<(BinaryOp, Register, Register)>),
     /// Write a file that is open from the start to an empty place: standard input, output or errors by its number.
     Standard(Register, usize),
     /// Open the file with the name in an array of bytes, for reading (0) or writing (1), and write it to an empty place.
@@ -220,6 +222,7 @@ impl Op {
             Op::Widen(_) => "widen",
             Op::Print(_) => "print",
             Op::Stop(_) => "stop",
+            Op::Expect(..) => "expect",
             Op::Standard(..) => "standard",
             Op::OpenFile(..) => "open_file",
             Op::IsOpen(_) => "is_open",
@@ -264,6 +267,8 @@ impl Op {
             Op::OpenFile(place, path, _) => vec![*place, *path],
             Op::ReadFile(file, bytes, from) => vec![*file, *bytes, *from],
             Op::WriteFile(file, bytes, from, to) => vec![*file, *bytes, *from, *to],
+            Op::Expect(condition, None) => vec![*condition],
+            Op::Expect(condition, Some((_, left, right))) => vec![*condition, *left, *right],
             Op::Call(_, args) | Op::Foreign(_, args) => args.clone(),
         }
     }
@@ -275,7 +280,8 @@ impl Op {
             Op::Print(_) | Op::Stop(_) | Op::Standard(..) | Op::OpenFile(..) => &["io"],
             Op::ReadFile(..) | Op::WriteFile(..) => &["io", "trap"],
             Op::Foreign(..) => &["unknown"],
-            Op::Neg(_) | Op::Call(..) | Op::Index(..) | Op::Narrow(_) | Op::Truncate(_) | Op::New(..) | Op::Clone(_) => {
+            Op::Neg(_) | Op::Call(..) | Op::Index(..) | Op::Narrow(_) | Op::Truncate(_) | Op::New(..) | Op::Clone(_)
+            | Op::Expect(..) => {
                 &["trap"]
             }
             Op::Binary(op, ..) if op.is_arithmetic() => &["trap"],
@@ -357,6 +363,7 @@ pub struct Function {
     pub slots: Vec<Slot>,
     pub blocks: Vec<Block>,
     pub span: Span,
+    pub test: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -402,11 +409,18 @@ pub struct Module {
     pub functions: Vec<Function>,
 }
 
+/// The names of the tests in the files of the program. Those of the library run only if the first file is one of it.
+pub fn tests(module: &Module, source: &Source) -> Vec<String> {
+    let own = |f: &&Function| f.test && !source.other_file(f.span.start).is_some_and(in_library);
+    module.functions.iter().filter(own).map(|f| f.name.clone()).collect()
+}
+
 /// Keep only the functions that main can reach, for the C. Others are checked before that.
-pub fn keep_used(module: &mut Module) {
+/// A program for tests starts at each of them instead.
+pub fn keep_used(module: &mut Module, tests: &[String]) {
     let functions: HashMap<_, _> = module.functions.iter().map(|f| (&*f.name, f)).collect();
-    let mut reached = HashSet::from(["main".to_string()]);
-    let mut waiting = vec!["main"];
+    let mut waiting: Vec<_> = if tests.is_empty() { vec!["main"] } else { tests.iter().map(|name| &**name).collect() };
+    let mut reached: HashSet<_> = waiting.iter().map(|name| (*name).to_string()).collect();
     while let Some(name) = waiting.pop() {
         for item in functions[name].blocks.iter().flat_map(|block| &block.instructions) {
             if let Op::Call(callee, _) = &item.op {
@@ -448,7 +462,7 @@ pub fn to_text(module: &Module, source: &Source) -> String {
             format!("{mark}{slot}")
         };
         let params: Vec<_> = params.iter().enumerate().map(marked).collect();
-        out.push(format!("fn {}({}) -> {} {{", f.name, params.join(", "), f.result));
+        out.push(format!("{}fn {}({}) -> {} {{", if f.test { "test " } else { "" }, f.name, params.join(", "), f.result));
         out.extend(locals.iter().map(|slot| format!("  slot {slot}")));
         for (n, block) in f.blocks.iter().enumerate() {
             out.push(format!("  b{n}:"));
@@ -457,6 +471,7 @@ pub fn to_text(module: &Module, source: &Source) -> String {
                     Op::Const(value) => value.to_string(),
                     Op::Load(slot) | Op::Store(slot, _) | Op::Address(slot) | Op::Take(slot) | Op::Free(slot) => format!("${slot}"),
                     Op::Call(name, _) | Op::Foreign(name, _) => name.clone(),
+                    Op::Expect(_, Some((op, ..))) => op.name().into(),
                     Op::Part(_, number) | Op::Put(_, number, _) | Op::Standard(_, number) | Op::OpenFile(_, _, number) => {
                         number.to_string()
                     }
@@ -673,6 +688,13 @@ impl Validator<'_> {
             Op::Print(_) if matches!(args[0], Type::Ref(_) | Type::Any(_)) => return Err(format!("print of {}", args[0])),
             Op::Print(_) => (args.clone(), Type::Unit),
             Op::Stop(_) => (vec![Type::U8], Type::Unit),
+            Op::Expect(_, None) => (vec![Type::Bool], Type::Unit),
+            Op::Expect(_, Some((op, ..)))
+                if op.is_arithmetic() || !matches!(args[1], Type::I64 | Type::U8 | Type::F64 | Type::Bool) =>
+            {
+                return Err(format!("expect {} of {}", op.name(), args[1]));
+            }
+            Op::Expect(..) => (vec![Type::Bool, args[1].clone(), args[1].clone()], Type::Unit),
             Op::Standard(_, number) if *number > 2 => return Err(format!("standard file {number}")),
             Op::Standard(..) => (vec![Type::File.reference()], Type::Unit),
             Op::OpenFile(_, _, number) if *number > 1 => return Err(format!("open_file {number}")),

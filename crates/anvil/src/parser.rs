@@ -157,11 +157,10 @@ impl Parser {
             } else if self.at("@") {
                 let start = self.span();
                 self.at += 1;
-                if self.at_word("deny") {
-                    let deny = self.effects(false)?;
-                    if self.at_word("extern") {
-                        return self.fail("a C function cannot be checked, so it takes @assume instead of @deny");
-                    }
+                if self.at_word("test") {
+                    functions.push(self.test(start)?);
+                } else if self.at_word("deny") {
+                    let deny = self.denied()?;
                     functions.push(self.function(start, deny)?);
                 } else if self.at_word("assume") {
                     let assume = self.effects(true)?;
@@ -176,7 +175,7 @@ impl Parser {
                     }
                     externs.push(self.foreign(start, assume)?);
                 } else {
-                    return self.fail("expected deny or assume after @");
+                    return self.fail("expected deny, assume or test after @");
                 }
             } else {
                 return self.fail("expected fn, struct or extern");
@@ -184,6 +183,32 @@ impl Parser {
         }
         let span = Span::new(self.start, self.span().end);
         Ok(Program { span, imports, externs, structs, functions, problems: Vec::new(), unknown: Vec::new(), library: false })
+    }
+
+    fn test(&mut self, start: Span) -> Parsed<Function> {
+        self.at += 1;
+        if self.at_word("extern") {
+            return self.fail("a C function cannot be a test, write a test that calls it");
+        }
+        let mut deny = Vec::new();
+        if self.accept("@") {
+            if !self.at_word("deny") {
+                return self.fail("expected deny after @");
+            }
+            deny = self.denied()?;
+        }
+        Ok(Function { test: true, ..self.function(start, deny)? })
+    }
+
+    fn denied(&mut self) -> Parsed<Vec<Name>> {
+        let deny = self.effects(false)?;
+        if self.at_word("extern") {
+            return self.fail("a C function cannot be checked, so it takes @assume instead of @deny");
+        }
+        if self.at("@") && self.tokens[self.at + 1].kind == Kind::Name("test".into()) {
+            return self.fail("write @test before the contract");
+        }
+        Ok(deny)
     }
 
     fn imported(&mut self) -> Parsed<Import> {
@@ -286,7 +311,7 @@ impl Parser {
         self.expect("fn")?;
         let (name, params, _, result) = self.signature()?;
         let body = self.block()?;
-        Ok(Function { span: start.to(body.span), deny, public, name, params, result, body })
+        Ok(Function { span: start.to(body.span), test: false, deny, public, name, params, result, body })
     }
 
     /// The effects after deny, or after assume, where each has a no in front.

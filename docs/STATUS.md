@@ -19,7 +19,7 @@ Updated 2026-12-30. The compiler is an experimental bootstrap. No version has be
 | Functions, recursion, `if`, `while`, `return` | Implemented |
 | Overflow, division, index, call depth and array space checks | Implemented as runtime traps with source positions |
 | Typed IR, validator, text and JSON dumps | Implemented in Python. Rust version tested for equivalence |
-| Command line | Python, and Rust without `interpret` |
+| Command line | Python, and Rust without `interpret` and `test` |
 | Reference interpreter | Implemented in Python only |
 | C11 backend | Implemented in Python, macOS and Linux. Rust version tested for byte-identical output |
 | Output | `print` allocates no memory, on macOS and Linux. A test counts it. Output goes through a fixed buffer of 64 KB, and on a terminal every line appears at once |
@@ -31,6 +31,7 @@ Updated 2026-12-30. The compiler is an experimental bootstrap. No version has be
 | Other optimization passes | None. The C compiler optimizes |
 | Modules | The four steps of Mend RFC 0008. `import half, Row as Line from "lib/half.mend"` at the top of a file takes functions and structures that the other file marks with `pub`. `from text`, without quotes, takes them from the library, in `lib` next to the compiler or in the folder after `--library`. Errors, traps and all other positions name their file. Functions that `main` cannot reach are checked but not in the C, so a large library costs little to build. Implemented in Python. Rust version tested for equivalence |
 | Arguments and files | All of [Mend RFC 0009](https://github.com/medevilunknown/Mend/blob/main/docs/rfcs/0009-files-and-arguments.md): `fn main(arguments: [str])` gets what was typed after the program's name, `import stop from system` ends the program with a status, and `run` and `interpret` pass on what comes after `--`. `File`, `input`, `output`, `errors`, `read` and `write` move bytes through standard input, output and errors without C. A `File` has one owner like an array made with `new`. `open` and `create` open files by name, `is_open` says whether that worked and `problem` why not. A file is closed when its owner ends. Files need macOS or Linux. Implemented in Python. Rust version tested for equivalence |
+| Tests | The second step of [Mend RFC 0010](https://github.com/medevilunknown/Mend/blob/main/docs/rfcs/0010-command-and-tests.md): `@test` in front of a function without parameters, `expect` from `system`, and `anvil test`. Each test runs in a process of its own for at most ten seconds, or `--seconds`. A comparison that fails shows both values, as in `trap: expected 0 == -1 at 22:5`. A program with tests gives the same C as without them, apart from positions. Tests with parameters are not built. Tests run with the Python version only, the rest is also in the Rust version and tested for equivalence |
 | Windows | Not tested |
 
 Changes that can break programs written for the first bootstrap: a function can no longer be called `u8`, `f64`, `i64` or `sqrt`, `mut`, `if`, `else`, `while`, `return`, `true`, `false`, `struct`, `new`, `move`, `import` and `pub` are now reserved, and only space, tab, CR and LF count as whitespace. In `a[i] = f()` the index is now checked before `f` is called.

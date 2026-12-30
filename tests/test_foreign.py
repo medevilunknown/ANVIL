@@ -177,7 +177,7 @@ class Foreign(unittest.TestCase):
         for args, message in ((('run', name, '--with', 'lib/stats.h'), '--with takes a .c file, found lib/stats.h'),
                               (('run', name, '--lib', '-evil'), '--lib takes a name such as m, found -evil'),
                               (('run', name, '--lib', '../m'), '--lib takes a name such as m, found ../m'),
-                              (('check', name, '--lib', 'm'), '--with and --lib are only for run and build')):
+                              (('check', name, '--lib', 'm'), '--with and --lib are only for run, build and test')):
             args = [*args[:2], '='.join(args[2:])]
             for driver in self.drivers:
                 with self.subTest(args, driver=driver):

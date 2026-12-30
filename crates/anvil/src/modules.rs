@@ -13,6 +13,7 @@ use crate::source::{Diagnostic, Source, Span, SYSTEM};
 
 /// What the module system has. Its unique names have the name of the module behind them.
 pub const STOP: &str = "stop@system";
+pub const EXPECT: &str = "expect@system";
 pub const FILE: &str = "File@system";
 /// The functions that give a file which is open from the start, in the order of their numbers in the system.
 pub const STANDARD: [&str; 3] = ["input@system", "output@system", "errors@system"];
@@ -22,8 +23,8 @@ pub const WRITE: &str = "write@system";
 pub const OPENING: [&str; 2] = ["open@system", "create@system"];
 pub const IS_OPEN: &str = "is_open@system";
 pub const PROBLEM: &str = "problem@system";
-const SYSTEM_NAMES: [&str; 11] =
-    [STOP, FILE, STANDARD[0], STANDARD[1], STANDARD[2], READ, WRITE, OPENING[0], OPENING[1], IS_OPEN, PROBLEM];
+const SYSTEM_NAMES: [&str; 12] =
+    [STOP, EXPECT, FILE, STANDARD[0], STANDARD[1], STANDARD[2], READ, WRITE, OPENING[0], OPENING[1], IS_OPEN, PROBLEM];
 
 /// The unique name of something in the module system.
 fn in_system(name: &str) -> Option<&'static str> {
@@ -124,6 +125,7 @@ struct Declared<'a> {
     name: &'a Name,
     kind: Kind,
     public: bool,
+    test: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -176,16 +178,16 @@ impl<'a> Resolver<'a> {
         for item in &program.imports {
             found.imports[source.number(item.span.start)].push(item);
         }
-        let externs = program.externs.iter().map(|item| (item.span, &item.name, Kind::Extern, false));
-        let structs = program.structs.iter().map(|item| (item.span, &item.name, Kind::Struct, item.public));
-        let functions = program.functions.iter().map(|item| (item.span, &item.name, Kind::Function, item.public));
+        let externs = program.externs.iter().map(|item| (item.span, &item.name, Kind::Extern, false, false));
+        let structs = program.structs.iter().map(|item| (item.span, &item.name, Kind::Struct, item.public, false));
+        let functions = program.functions.iter().map(|item| (item.span, &item.name, Kind::Function, item.public, item.test));
         let mut items: Vec<_> = externs.chain(structs).chain(functions).collect();
         items.sort_by_key(|(span, ..)| span.start);
-        for (span, name, kind, public) in items {
+        for (span, name, kind, public, test) in items {
             let number = source.number(span.start);
             let text = name.text.as_str();
             if !found.declared[number].contains_key(text) {
-                found.declared[number].insert(text, Declared { name, kind, public });
+                found.declared[number].insert(text, Declared { name, kind, public, test });
                 if public {
                     found.public[number].push(text);
                 }
@@ -320,6 +322,7 @@ impl<'a> Resolver<'a> {
         if !item.public {
             let hint = match item.kind {
                 Kind::Extern => "a C function is private to its file, write a pub fn that calls it",
+                _ if item.test => "only tests of its own file can call a test",
                 _ => "write pub before it to let other files use it",
             };
             let error = Diagnostic::new("E0503", name.span, format!("{text} is private to {path}"));

@@ -270,6 +270,7 @@ Run any of these as `python3 compiler/anvil.py COMMAND examples/primes.mend`.
 | `emit-ir` | Print the typed IR with source positions and effects. Add `--json` for tools |
 | `emit-c` | Print the C11 program. If you compile it yourself on Linux and it uses `sqrt`, add `-lm` |
 | `run` | Compile and run. What comes after `--` goes to the program, as in `run hello.mend -- a b`. `interpret` does the same |
+| `test` | Run every function marked with `@test`, each in a process of its own, and say which failed. A program with tests is not larger or slower |
 | `build` | Write a native executable, here `build/primes` |
 
 Choose a C compiler with `--cc clang` or the `CC` environment variable.
@@ -296,7 +297,7 @@ cargo build --release --manifest-path crates/anvil/Cargo.toml
 ./crates/anvil/target/release/anvil run examples/primes.mend
 ```
 
-It takes the same commands as the Python version, except `interpret`. Tests require it to give the same trees, types, IR and errors as the Python version, and the same C byte for byte. You do not need Rust to use Anvil: the Python version stays the reference, and Mend includes a copy of it.
+It takes the same commands as the Python version, except `interpret` and `test`. Tests require it to give the same trees, types, IR and errors as the Python version, and the same C byte for byte. You do not need Rust to use Anvil: the Python version stays the reference, and Mend includes a copy of it.
 
 Time from source to C, including process start, on an Apple M2:
 

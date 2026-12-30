@@ -1,0 +1,28 @@
+import expect, stop from system
+
+@deny(io, alloc, copy, arithmetic) fn quiet(x: f64) -> bool {
+    expect(x * 2.0 >= 1.5)
+    return true
+}
+
+fn main() {
+    let byte = u8(200)
+    expect(true)
+    expect(quiet(0.75) == true)
+    expect(byte > u8(199) && !(byte == u8(1)))
+    expect(2 + 2 == 4)
+    expect("abc".bytes.len != 0)
+    print("fine")
+}
+
+@test
+fn a_test_is_left_out() {
+    helper(1)
+    stop(u8(3))
+}
+
+@test @deny(io) fn helper_works() { }
+
+fn helper(n: i64) {
+    print(n)
+}

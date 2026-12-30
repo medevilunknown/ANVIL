@@ -5,7 +5,7 @@ use std::fmt;
 use std::rc::Rc;
 
 use crate::ast::TypeNode;
-use crate::modules::{FILE, STOP};
+use crate::modules::{EXPECT, FILE, STOP};
 
 /// The largest value, in bytes. Two of them already exceed the usual stack.
 pub const LIMIT: u64 = 1 << 28;
@@ -110,11 +110,11 @@ impl Type {
         }
     }
 
-    /// The type of a call with one value, as in sqrt(x), stop(status) or a conversion, if this is the name of one.
+    /// The type of a call with one value, as in sqrt(x), stop(status), expect(condition) or a conversion, if this is the name of one.
     pub fn built_in(name: &str) -> Option<Type> {
         match name {
             SQUARE_ROOT => Some(Type::F64),
-            STOP => Some(Type::Unit),
+            STOP | EXPECT => Some(Type::Unit),
             _ => Type::conversion(name),
         }
     }

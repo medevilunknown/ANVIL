@@ -1,0 +1,2 @@
+@deny(io) @test fn a() { }
+fn main() { }

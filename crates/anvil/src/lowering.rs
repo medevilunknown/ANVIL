@@ -8,7 +8,7 @@ use crate::ast::{self, Expr, ExprKind, Program, Stmt, StmtKind};
 use crate::checker::Facts;
 use crate::effects::Effect;
 use crate::layout::{Owned, Type, SQUARE_ROOT};
-use crate::modules::{IS_OPEN, OPENING, PROBLEM, READ, STANDARD, STOP, WRITE};
+use crate::modules::{EXPECT, IS_OPEN, OPENING, PROBLEM, READ, STANDARD, STOP, WRITE};
 use crate::ir::{
     owned, BinaryOp, Block, BlockId, Constant, End, Extern, Function, Instruction, Module, Op, Register, Slot, SlotId, Struct, Terminator, UNNAMED,
 };
@@ -107,6 +107,7 @@ fn function(source: &ast::Function, Known { facts, fields, foreign, params, owni
         slots: lowerer.slots,
         blocks: blocks.collect(),
         span: source.span,
+        test: source.test,
     }
 }
 
@@ -699,8 +700,24 @@ impl Lowerer<'_> {
             self.push(Op::Stop(status), None, node.span);
             return;
         }
+        if name.text == EXPECT {
+            return self.expect(&args[0], node.span);
+        }
         let args = self.arguments(&name.text, args);
         self.push(self.called(&name.text, args), None, node.span);
+    }
+
+    fn expect(&mut self, condition: &Expr, span: Span) {
+        let (value, compared) = match &condition.kind {
+            ExprKind::Binary { op, left, right } if matches!(*op, "==" | "!=" | "<" | "<=" | ">" | ">=") => {
+                let left = self.value(left);
+                let right = self.value(right);
+                let op = binary(op);
+                (self.compute(Op::Binary(op, left, right), Type::Bool, condition.span), Some((op, left, right)))
+            }
+            _ => (self.value(condition), None),
+        };
+        self.push(Op::Expect(value, compared), None, span);
     }
 
     fn called(&self, name: &str, args: Vec<Register>) -> Op {

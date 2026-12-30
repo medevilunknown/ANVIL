@@ -1,0 +1,4 @@
+@test fn a() { b() }
+@test fn b() { }
+fn helper() { b() }
+fn main() { a() helper() }

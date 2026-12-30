@@ -1,0 +1,2 @@
+import expect from system
+fn main() { expect(0.1 + 0.2 == 0.3) }

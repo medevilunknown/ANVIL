@@ -422,6 +422,51 @@ const STOP: &str = r#"static _Noreturn void anvil_stop(uint8_t status) {
   exit(fflush(stdout) != 0 ? 1 : status);
 }"#;
 
+/// Instead of stop, in a program for tests.
+const STOP_TEST: &str = r#"static _Noreturn void anvil_stop(uint8_t status) {
+  fflush(stdout);
+  fprintf(stderr, "stop ended the test with status %d\n", status);
+  exit(101);
+}"#;
+
+/// The exit status of a program for tests if the test passed. 0 can also come from a C function that calls exit.
+const PASSED: u8 = 100;
+
+const EXPECT_I64: &str = r#"static _Noreturn void anvil_expect_i64(int64_t left, const char *sign, int64_t right, int line, int column) {
+  char reason[64];
+  snprintf(reason, sizeof reason, "expected %" PRId64 " %s %" PRId64, left, sign, right);
+  anvil_trap(reason, line, column);
+}"#;
+
+const EXPECT_F64: &str = r#"#include <string.h>
+/* As print shows it. The program ends here, so the C library can do it. */
+static const char *anvil_shown(char *text, double value) {
+  if (value != value) return "nan";
+  if (value - value != 0) return value > 0 ? "inf" : "-inf";
+  int digits = 0;
+  while (snprintf(text, 32, "%.*e", digits, value), digits < 16 && strtod(text, NULL) != value) digits++;
+  char *end = strchr(text, 'e');
+  int power = atoi(end + 1);
+  if (power >= -5 && power < 16) {
+    snprintf(text, 32, "%.*f", digits - power > 1 ? digits - power : 1, value);
+  } else if (digits == 0) {
+    memmove(end + 2, end, strlen(end) + 1);
+    memcpy(end, ".0", 2);
+  }
+  return text;
+}
+static _Noreturn void anvil_expect_f64(double left, const char *sign, double right, int line, int column) {
+  char reason[96], a[32], b[32];
+  snprintf(reason, sizeof reason, "expected %s %s %s", anvil_shown(a, left), sign, anvil_shown(b, right));
+  anvil_trap(reason, line, column);
+}"#;
+
+const EXPECT_BOOL: &str = r#"static _Noreturn void anvil_expect_bool(bool left, const char *sign, bool right, int line, int column) {
+  char reason[32];
+  snprintf(reason, sizeof reason, "expected %s %s %s", left ? "true" : "false", sign, right ? "true" : "false");
+  anvil_trap(reason, line, column);
+}"#;
+
 // If the program reads or writes files.
 const SYSTEM: &str = r#"#if !defined(__unix__) && !defined(__APPLE__)
 #error "files need a system with the functions of POSIX"
@@ -578,10 +623,12 @@ enum Helper {
     Problem,
     ReadFile,
     WriteFile,
+    /// If a value of this type is not as expected. Without a type, there is no function.
+    Expect(Option<&'static str>),
     Stop,
 }
 
-const HELPERS: [Helper; 20] = [
+const HELPERS: [Helper; 23] = [
     Helper::Binary(BinaryOp::Add),
     Helper::Binary(BinaryOp::Sub),
     Helper::Binary(BinaryOp::Mul),
@@ -601,6 +648,9 @@ const HELPERS: [Helper; 20] = [
     Helper::Problem,
     Helper::ReadFile,
     Helper::WriteFile,
+    Helper::Expect(Some("i64")),
+    Helper::Expect(Some("f64")),
+    Helper::Expect(Some("bool")),
     Helper::Stop,
 ];
 
@@ -614,6 +664,7 @@ impl Helper {
             Op::Truncate(_) => Some(Helper::Truncate),
             Op::New(..) | Op::Clone(_) => Some(Helper::New),
             Op::Stop(_) => Some(Helper::Stop),
+            Op::Expect(_, compared) => Some(Helper::Expect(compared.map(|(_, left, _)| printed(&types.of[&left])))),
             Op::OpenFile(..) => Some(Helper::OpenFile),
             Op::Problem(_) => Some(Helper::Problem),
             Op::ReadFile(..) => Some(Helper::ReadFile),
@@ -652,6 +703,9 @@ impl Helper {
             Helper::Problem => PROBLEM.into(),
             Helper::ReadFile => READ_FILE.into(),
             Helper::WriteFile => WRITE_FILE.into(),
+            Helper::Expect(Some("i64")) => EXPECT_I64.into(),
+            Helper::Expect(Some("f64")) => EXPECT_F64.into(),
+            Helper::Expect(_) => EXPECT_BOOL.into(),
             Helper::Stop => STOP.into(),
         }
     }
@@ -688,7 +742,8 @@ pub fn needs_math(module: &Module) -> bool {
 /// The module must have passed validation. The source gives traps their line and column.
 /// With `test_claims`, the program stops when a C function writes output or allocates memory although it is assumed not to.
 /// With `keep_checks`, it also has the checks that can never fail.
-pub fn emit(module: &Module, source: &Source, test_claims: bool, keep_checks: bool) -> String {
+/// With the names of tests, the program runs the one whose number it is given, instead of main.
+pub fn emit(module: &Module, source: &Source, test_claims: bool, keep_checks: bool, tests: &[String]) -> String {
     let watched = module.externs.iter().filter(|e| test_claims && TESTED.iter().any(|effect| e.assumes.contains(effect)));
     let watched: HashSet<_> = watched.map(|e| &*e.name).collect();
     let counts = test_claims && module.externs.iter().any(|e| e.assumes.contains(&Effect::Alloc));
@@ -712,8 +767,9 @@ pub fn emit(module: &Module, source: &Source, test_claims: bool, keep_checks: bo
     let is_deep = |f: &&Function| calls(f).next().is_some() || arrays[&*f.name] >= LARGE;
     let deep: HashSet<_> = module.functions.iter().filter(is_deep).map(|f| &*f.name).collect();
     let frames = Frames { arrays, deep, structs, owned: ir::owned(&module.structs), watched, opens };
-    let large_main = frames.arrays["main"] >= LARGE;
-    let checked = large_main || module.functions.iter().flat_map(calls).any(|name| frames.deep.contains(name));
+    let start_at = |f: &&Function| if tests.is_empty() { f.name == "main" } else { tests.contains(&f.name) };
+    let large_start = module.functions.iter().filter(start_at).any(|f| frames.arrays[&*f.name] >= LARGE);
+    let checked = large_start || module.functions.iter().flat_map(calls).any(|name| frames.deep.contains(name));
     let is_watched = !frames.watched.is_empty();
     let mut parts = Vec::new();
     if is_watched || opens {
@@ -766,7 +822,10 @@ pub fn emit(module: &Module, source: &Source, test_claims: bool, keep_checks: bo
     if frames.arrays.values().any(|size| *size >= LARGE) {
         parts.push(APART.into());
     }
-    parts.extend(HELPERS.iter().filter(|helper| needed.contains(helper)).map(|helper| helper.code()));
+    parts.extend(HELPERS.iter().filter(|helper| needed.contains(helper)).map(|helper| match helper {
+        Helper::Stop if !tests.is_empty() => STOP_TEST.into(),
+        helper => helper.code(),
+    }));
     let declarations: Vec<_> = module.functions.iter().map(|f| signature(f, &frames) + ";").collect();
     parts.push(declarations.join("\n"));
     parts.extend(functions.iter().map(|(f, types)| function(f, types, source, &frames)));
@@ -780,11 +839,28 @@ pub fn emit(module: &Module, source: &Source, test_claims: bool, keep_checks: bo
     if checked {
         start += "  anvil_start();\n";
     }
-    if let Some(main) = module.functions.iter().find(|f| large_main && f.name == "main") {
-        let (line, column) = source.flat(main.span.start);
-        writeln!(start, "  anvil_call({}, {line}, {column});", frames.arrays["main"]).expect("writing to a string");
+    // The stack for the arrays of the first function, if they are large.
+    let room = |f: &Function| match frames.arrays[&*f.name] {
+        size if size >= LARGE => {
+            let (line, column) = source.flat(f.span.start);
+            format!("  anvil_call({size}, {line}, {column});\n")
+        }
+        _ => String::new(),
+    };
+    if !tests.is_empty() {
+        let mut cases = String::new();
+        for (n, name) in tests.iter().enumerate() {
+            let f = module.functions.iter().find(|f| f.name == *name).expect("tests are kept");
+            write!(cases, "  case {n}:\n{}  mend_{}();\n  break;\n", room(f), in_c(name)).expect("writing to a string");
+        }
+        parts.push(format!(
+            "int main(int count, char **words) {{\n{start}  switch (count > 1 ? atoi(words[1]) : -1) {{\n{cases}  \
+             default:\n  return 2;\n  }}\n  return fflush(stdout) != 0 ? 1 : {PASSED};\n}}"
+        ));
+        return parts.join("\n\n") + "\n";
     }
     let main = module.functions.iter().find(|f| f.name == "main").expect("validated");
+    start += &room(main);
     let (mut given, mut arguments) = ("void", String::new());
     if main.params > 0 {
         parts.push(ARGUMENTS.into());
@@ -1232,6 +1308,17 @@ fn instruction(item: &Instruction, f: &Function, types: &Types, source: &Source,
         }
         Op::Standard(place, number) => return format!("*r{place} = (anvil_stream){{{number}, {}}}", OPEN[*number]),
         Op::OpenFile(place, path, number) => return format!("*r{place} = anvil_open_file(r{path}, {})", *number == 1),
+        Op::Expect(condition, compared) => {
+            let (line, column) = source.flat(item.span.start);
+            return match compared {
+                None => format!("if (!r{condition}) anvil_trap(\"expectation failed\", {line}, {column})"),
+                Some((op, left, right)) => format!(
+                    "if (!r{condition}) anvil_expect_{}(r{left}, \"{}\", r{right}, {line}, {column})",
+                    printed(&types.of[left]),
+                    op.symbol()
+                ),
+            };
+        }
         Op::New(..) | Op::Clone(_) => {
             let (made, ty) = item.result.as_ref().expect("both have a result");
             let (size, value) = match &item.op {
