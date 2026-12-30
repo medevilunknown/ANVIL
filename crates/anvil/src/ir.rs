@@ -146,6 +146,12 @@ pub enum Op {
     Print(Register),
     /// Ends the program with this status, after what was printed. Nothing after it runs.
     Stop(Register),
+    /// Write a file that is open from the start to an empty place: standard input, output or errors by its number.
+    Standard(Register, usize),
+    /// Read from a file into an array of bytes from an index on. Gives how many there were, and 0 at the end.
+    ReadFile(Register, Register, Register),
+    /// Write the bytes of an array from an index up to another one, after what was printed.
+    WriteFile(Register, Register, Register, Register),
     /// A call that gives an array or structure takes the place for it as an extra last argument.
     Call(String, Vec<Register>),
     /// Call a C function. Nothing is known about what it does.
@@ -177,11 +183,11 @@ pub enum Op {
     Clone(Register),
     /// Move the array of a slot to a register. Store does the opposite.
     Take(SlotId),
-    /// Free the array of a slot, or every array of the structure in it.
+    /// Free the array of a slot, or every array of the structure in it. Files are closed.
     Free(SlotId),
     /// Give an array to an empty field, given by its number.
     Put(Register, usize, Register),
-    /// Free every array in what a register refers to, which then is empty.
+    /// Free every array in what a register refers to, which then is empty. Files are closed.
     Drop(Register),
     /// Move a structure that owns arrays from the second reference to the first, which is empty. Then the second one is.
     Move(Register, Register),
@@ -208,6 +214,9 @@ impl Op {
             Op::Widen(_) => "widen",
             Op::Print(_) => "print",
             Op::Stop(_) => "stop",
+            Op::Standard(..) => "standard",
+            Op::ReadFile(..) => "read_file",
+            Op::WriteFile(..) => "write_file",
             Op::Call(..) => "call",
             Op::Foreign(..) => "foreign",
             Op::Address(_) => "address",
@@ -242,15 +251,19 @@ impl Op {
             Op::Index(first, second) | Op::Write(first, second) | Op::Fill(first, second) => vec![*first, *second],
             Op::Copy(first, second) | Op::Move(first, second) | Op::Put(first, _, second) => vec![*first, *second],
             Op::New(length, value) => vec![*length, *value],
+            Op::Standard(arg, _) => vec![*arg],
+            Op::ReadFile(file, bytes, from) => vec![*file, *bytes, *from],
+            Op::WriteFile(file, bytes, from, to) => vec![*file, *bytes, *from, *to],
             Op::Call(_, args) | Op::Foreign(_, args) => args.clone(),
         }
     }
 
     /// Effects of the instruction itself. A call traps if the stack is used up.
-    /// What its callee does is not included.
+    /// What its callee does is not included, and neither is closing a file, because it depends on the type.
     pub fn effects(&self) -> &'static [&'static str] {
         match self {
-            Op::Print(_) | Op::Stop(_) => &["io"],
+            Op::Print(_) | Op::Stop(_) | Op::Standard(..) => &["io"],
+            Op::ReadFile(..) | Op::WriteFile(..) => &["io", "trap"],
             Op::Foreign(..) => &["unknown"],
             Op::Neg(_) | Op::Call(..) | Op::Index(..) | Op::Narrow(_) | Op::Truncate(_) | Op::New(..) | Op::Clone(_) => {
                 &["trap"]
@@ -434,7 +447,7 @@ pub fn to_text(module: &Module, source: &Source) -> String {
                     Op::Const(value) => value.to_string(),
                     Op::Load(slot) | Op::Store(slot, _) | Op::Address(slot) | Op::Take(slot) | Op::Free(slot) => format!("${slot}"),
                     Op::Call(name, _) | Op::Foreign(name, _) => name.clone(),
-                    Op::Part(_, number) | Op::Put(_, number, _) => number.to_string(),
+                    Op::Part(_, number) | Op::Put(_, number, _) | Op::Standard(_, number) => number.to_string(),
                     _ => String::new(),
                 };
                 let result = item.result.as_ref().map_or(String::new(), |(r, ty)| format!("%{r}: {ty} = "));
@@ -648,6 +661,17 @@ impl Validator<'_> {
             Op::Print(_) if matches!(args[0], Type::Ref(_) | Type::Any(_)) => return Err(format!("print of {}", args[0])),
             Op::Print(_) => (args.clone(), Type::Unit),
             Op::Stop(_) => (vec![Type::U8], Type::Unit),
+            Op::Standard(_, number) if *number > 2 => return Err(format!("standard file {number}")),
+            Op::Standard(..) => (vec![Type::File.reference()], Type::Unit),
+            Op::ReadFile(..) | Op::WriteFile(..) => {
+                let mut wanted = vec![Type::File.reference(), Type::Any(Type::U8.into()).reference(), Type::I64];
+                if matches!(item.op, Op::ReadFile(..)) {
+                    (wanted, Type::I64)
+                } else {
+                    wanted.push(Type::I64);
+                    (wanted, Type::Unit)
+                }
+            }
             Op::Address(slot) => match self.slot(*slot)? {
                 ty if ty.is_composite() => (vec![], ty.reference()),
                 ty => return Err(format!("address of a slot that holds {ty}")),
@@ -681,7 +705,7 @@ impl Validator<'_> {
                         ty => return Err(format!("put of {ty}")),
                     },
                     (Op::Drop(_), ty) if owns(ty) => (vec![place.clone()], Type::Unit),
-                    (Op::Move(..), Type::Struct(_)) if owns(ty) => (vec![place.clone(); 2], Type::Unit),
+                    (Op::Move(..), Type::Struct(_) | Type::File) if owns(ty) => (vec![place.clone(); 2], Type::Unit),
                     (Op::Copy(..), Type::Array(_) | Type::Struct(_)) if !owns(ty) => (vec![place.clone(); 2], Type::Unit),
                     _ => return Err(format!("{name} of {ty}")),
                 }

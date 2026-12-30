@@ -9,7 +9,7 @@ use std::rc::Rc;
 use crate::ast::{Block, Expr, ExprKind, Extern, Function, Init, Name, Param, Program, Stmt, StmtKind, Struct, TypeNode};
 use crate::effects::Effect;
 use crate::layout::{measure, measure_struct, Measure, Sizes, Type, LIMIT, MOST_OWNED, SQUARE_ROOT};
-use crate::modules::STOP;
+use crate::modules::{plain, FILE, READ, STANDARD, STOP, WRITE};
 use crate::parser::MAX_DEPTH;
 use crate::source::{Diagnostic, Span};
 
@@ -132,8 +132,10 @@ struct Report<'a> {
     /// None for a duplicate name, because a use may mean either one.
     names: HashMap<&'a str, Option<Item>>,
     sizes: Sizes,
-    /// How many arrays each structure owns, for those that own any.
-    owned_arrays: HashMap<Rc<str>, usize>,
+    /// How many arrays and files each structure owns, for those that own any.
+    owned: HashMap<Rc<str>, usize>,
+    /// Those that own only files.
+    only_files: HashSet<Rc<str>>,
 }
 
 struct Structure<'a> {
@@ -186,13 +188,17 @@ impl<'a> Report<'a> {
         }
     }
 
-    /// Whether a value of the type owns an array of any length: it is one, or a structure with one inside.
+    /// Whether a value of the type owns an array of any length or a file: it is one, or a structure with one inside.
     fn owns(&self, ty: &Type) -> bool {
         match ty {
-            Type::Any(_) => true,
-            Type::Struct(name) => self.owned_arrays.contains_key(name),
+            Type::Any(_) | Type::File => true,
+            Type::Struct(name) => self.owned.contains_key(name),
             _ => false,
         }
+    }
+
+    fn only_files(&self, ty: &Type) -> bool {
+        matches!(ty, Type::File) || matches!(ty, Type::Struct(name) if self.only_files.contains(name))
     }
 
     /// Report an array with elements that own something.
@@ -201,6 +207,10 @@ impl<'a> Report<'a> {
         let owns = self.owns(element);
         if owns {
             let message = match element {
+                Type::File => "a File cannot be inside an array yet".into(),
+                Type::Struct(name) if self.only_files.contains(name) => {
+                    format!("{name} owns a file, so it cannot be inside an array yet")
+                }
                 Type::Struct(name) => format!("{name} owns an array, so it cannot be inside another array yet"),
                 _ => INSIDE.into(),
             };
@@ -311,14 +321,17 @@ impl<'a> Report<'a> {
         }
         let types = found.written.iter().flatten();
         let owned: usize = types.map(|ty| match ty {
-            Type::Any(_) => 1,
-            Type::Struct(name) => self.owned_arrays.get(name).copied().unwrap_or(0),
+            Type::Any(_) | Type::File => 1,
+            Type::Struct(name) => self.owned.get(name).copied().unwrap_or(0),
             _ => 0,
         }).sum();
         if owned > MOST_OWNED {
-            self.fail("E0306", node.name.span, format!("{} owns more than {MOST_OWNED} arrays", node.name.text));
+            self.fail("E0306", node.name.span, format!("{} owns more than {MOST_OWNED} arrays and files", node.name.text));
         } else if owned > 0 {
-            self.owned_arrays.insert(node.name.text.as_str().into(), owned);
+            self.owned.insert(node.name.text.as_str().into(), owned);
+            if found.written.iter().flatten().filter(|ty| self.owns(ty)).all(|ty| self.only_files(ty)) {
+                self.only_files.insert(node.name.text.as_str().into());
+            }
         }
         let measure = measure_struct(found.written.iter().flatten(), &self.sizes);
         if self.within_limits(&node.name.text, measure, node.name.span) {
@@ -374,6 +387,7 @@ impl<'a> Report<'a> {
             }
             TypeNode::Named(Name { text, span }) => match self.names.get(text.as_str()) {
                 _ if Type::scalar(text).is_some() => Type::scalar(text),
+                _ if text == FILE => Some(Type::File),
                 Some(Some(Item::Struct(_))) => Some(Type::Struct(text.as_str().into())),
                 Some(None) => None,
                 _ => {
@@ -623,7 +637,8 @@ impl<'a, 'f> Checker<'a, 'f> {
             self.gone.insert(binding.span, (name, node.span));
         } else {
             let hint = if copy { format!(" or new {name} to copy it") } else { String::new() };
-            let message = format!("{name} owns its array, write move {name} to give it away{hint}");
+            let what = if self.report.only_files(ty) { "file" } else { "array" };
+            let message = format!("{name} owns its {what}, write move {name} to give it away{hint}");
             self.report.fail("E0312", node.span, message);
         }
     }
@@ -665,7 +680,7 @@ impl<'a, 'f> Checker<'a, 'f> {
     fn in_use(&mut self, place: &'a Expr, node: &'a Expr) {
         let Some(root) = place.root() else { return };
         let Some(declared) = self.facts.uses.get(&root.span) else { return };
-        let owns = |ty: &Type| matches!(ty, Type::Struct(_)) && self.report.owns(ty);
+        let owns = |ty: &Type| ty.any_length().is_none() && self.report.owns(ty);
         let lending = self.in_array(place) && self.facts.types.get(&root.span).is_some_and(owns);
         let mut marked = Vec::new();
         collect_marked(node, 0, &mut marked);
@@ -1014,6 +1029,10 @@ impl<'a, 'f> Checker<'a, 'f> {
                     self.report.fail("E0207", name.span, format!("a str has no field {}, only bytes", name.text));
                     return None;
                 }
+                if ty == Type::File {
+                    self.report.fail("E0207", name.span, "a File has no fields");
+                    return None;
+                }
                 if ty.element().is_none() {
                     self.report.fail("E0300", base.span, format!("expected an array or a structure, found {ty}"));
                     return None;
@@ -1076,8 +1095,19 @@ impl<'a, 'f> Checker<'a, 'f> {
         }
         let (functions, structs) = (self.functions, self.structs);
         let mut params: &[(Known, Mode)] = &[];
-        let result = match self.declared(name, "function") {
-            None => None,
+        let of_system = of_system(&name.text);
+        let declared = if of_system.is_some() || name.text == FILE { None } else { self.declared(name, "function") };
+        let result = match declared {
+            None if name.text == FILE => Some(self.made(name)),
+            None => of_system.as_ref().map(|(wanted, result)| {
+                if wanted.len() == args.len() {
+                    params = wanted;
+                } else {
+                    let message = format!("{} takes {} arguments, found {}", name.text, wanted.len(), args.len());
+                    self.report.fail("E0301", name.span, message);
+                }
+                result.clone()
+            }),
             Some(Item::Struct(at)) => {
                 let found = &structs[at];
                 let more = if found.written.len() > 1 { ", ..." } else { "" };
@@ -1114,6 +1144,13 @@ impl<'a, 'f> Checker<'a, 'f> {
             self.alone(args);
         }
         result
+    }
+
+    /// Report that a program makes a File itself.
+    fn made(&mut self, name: &Name) -> Type {
+        let [input, output, errors] = STANDARD.map(plain);
+        self.report.fail("E0301", name.span, format!("a File comes from {input}, {output} or {errors}"));
+        Type::File
     }
 
     /// Check the mut or move before an argument, given what the function does with it.
@@ -1202,6 +1239,18 @@ impl<'a, 'f> Checker<'a, 'f> {
     }
 
     fn make(&mut self, name: &'a Name, fields: &'a [Init]) -> Known {
+        let is_built_in = name.text == SQUARE_ROOT || name.text == STOP;
+        let given = of_system(&name.text).map(|(_, result)| result).or(Type::built_in(&name.text).filter(|_| is_built_in));
+        if given.is_some() || name.text == FILE {
+            let result = given.unwrap_or_else(|| self.made(name));
+            if name.text != FILE {
+                self.report.fail("E0301", name.span, format!("{} is a function, its arguments have no names", name.text));
+            }
+            for init in fields {
+                self.expression(&init.value);
+            }
+            return Some(result);
+        }
         let at = match self.declared(name, "structure") {
             Some(Item::Struct(at)) => at,
             other => {
@@ -1240,6 +1289,18 @@ impl<'a, 'f> Checker<'a, 'f> {
             self.report.add(Diagnostic::new("E0301", name.span, message).note(found.name.span, "defined here"));
         }
         Some(Type::Struct(name.text.as_str().into()))
+    }
+}
+
+/// The parameters and the result of a function in the module system, except stop.
+fn of_system(name: &str) -> Option<(Vec<(Known, Mode)>, Type)> {
+    let bytes = |mode| (Some(Type::Any(Type::U8.into())), mode);
+    let number = || (Some(Type::I64), Mode::Look);
+    let file = (Some(Type::File), Mode::Change);
+    match name {
+        READ => Some((vec![file, bytes(Mode::Change), number()], Type::I64)),
+        WRITE => Some((vec![file, bytes(Mode::Look), number(), number()], Type::Unit)),
+        _ => STANDARD.contains(&name).then(|| (Vec::new(), Type::File)),
     }
 }
 

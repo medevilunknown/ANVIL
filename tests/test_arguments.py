@@ -37,6 +37,8 @@ fn main() { deep(1) }
 
 
 class Case(unittest.TestCase):
+    given_input = b''
+
     @classmethod
     def setUpClass(cls):
         cls.python = [sys.executable, str(CRATE.parent.parent / 'compiler/anvil.py')]
@@ -52,7 +54,7 @@ class Case(unittest.TestCase):
 
     def tool(self, command, *words, given=()):
         words = [*command, *words, '--library', str(CORPUS / 'library'), 't.mend', *(['--', *given] if given else [])]
-        done = subprocess.run(words, cwd=self.folder, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        done = subprocess.run(words, cwd=self.folder, input=self.given_input, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         # The compilers put different spaces into JSON.
         errors = json.loads(done.stderr) if '--json' in words[:words.index('t.mend')] else done.stderr.decode()
         return done.returncode, done.stdout, errors

@@ -158,7 +158,7 @@ fn update(n: i64) {
 }
 ```
 
-`@deny` says what a function must never do, itself or through anything it calls: `io` (print), `arithmetic` (operators that can stop the program), `recursion`, `copy` (of an array or structure that exists already), `alloc` (make an array with `new`) or `free` (free one). The program is rejected if it could happen, and the error shows the way there:
+`@deny` says what a function must never do, itself or through anything it calls: `io` (print, read, write or stop the program), `arithmetic` (operators that can stop the program), `recursion`, `copy` (of an array or structure that exists already), `alloc` (make an array with `new`) or `free` (free one). The program is rejected if it could happen, and the error shows the way there:
 
 ```text
 update.mend:1:7: error[E0400]: update denies io but can reach it
@@ -285,7 +285,7 @@ total.mend:2:7: note: declare it with let mut to allow assignment
     |       ^^^^^
 ```
 
-A rejected program exits with status 1. A program stopped while it runs, for example by overflow or a wrong index, exits with status 101. With `import stop from system`, a program can choose its own status. `--json` prints errors for editors and other tools.
+A rejected program exits with status 1. A program stopped while it runs, for example by overflow or a wrong index, exits with status 101. With `import stop from system`, a program can choose its own status. If the system refuses to read or write, the program says why and exits with status 1. `--json` prints errors for editors and other tools.
 
 ## The Rust version
 

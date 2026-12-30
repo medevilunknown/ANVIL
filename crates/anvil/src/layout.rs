@@ -5,11 +5,13 @@ use std::fmt;
 use std::rc::Rc;
 
 use crate::ast::TypeNode;
-use crate::modules::STOP;
+use crate::modules::{FILE, STOP};
 
 /// The largest value, in bytes. Two of them already exceed the usual stack.
 pub const LIMIT: u64 = 1 << 28;
-/// How many arrays of any length one structure can own, those of the structures inside it included.
+/// The most bytes that one call reads. Some systems refuse to move more than 2 GB at once.
+pub const MOST_READ: i64 = 1 << 30;
+/// How many arrays of any length and files one structure can own, those of the structures inside it included.
 pub const MOST_OWNED: usize = 256;
 /// The only function that is part of the language. It takes and gives an f64.
 pub const SQUARE_ROOT: &str = "sqrt";
@@ -30,6 +32,9 @@ pub enum Type {
     Any(Rc<Type>),
     /// A structure, by name.
     Struct(Rc<str>),
+    /// An open file: its number, and what it is open for. It is owned in the same way as an array of any length, and is
+    /// closed instead of freed.
+    File,
     /// A register that refers to a value. Only in the IR.
     Ref(Rc<Type>),
 }
@@ -73,14 +78,14 @@ impl Type {
         ty
     }
 
-    /// Whether values of the type have parts: an array or a structure.
+    /// Whether values of the type have parts: an array, a structure or a file.
     pub fn is_composite(&self) -> bool {
-        matches!(self, Type::Array(_) | Type::Any(_) | Type::Struct(_))
+        matches!(self, Type::Array(_) | Type::Any(_) | Type::Struct(_) | Type::File)
     }
 
     /// Whether values are held where their variable is. The elements of an array of any length are not.
     pub fn in_place(&self) -> bool {
-        matches!(self, Type::Array(_) | Type::Struct(_))
+        matches!(self, Type::Array(_) | Type::Struct(_) | Type::File)
     }
 
     /// The type of a register that refers to such a value.
@@ -136,6 +141,7 @@ impl Type {
     /// A type as written. Any other name is taken for a structure.
     pub fn parse(node: &TypeNode) -> Type {
         match node {
+            TypeNode::Named(name) if name.text == FILE => Type::File,
             TypeNode::Named(name) => {
                 Type::scalar(&name.text).unwrap_or_else(|| Type::Struct(name.text.as_str().into()))
             }
@@ -157,6 +163,7 @@ impl fmt::Display for Type {
             Type::Array(array) => write!(f, "[{} of {}]", array.length, array.element),
             Type::Any(element) => write!(f, "[{element}]"),
             Type::Struct(name) => f.write_str(name),
+            Type::File => f.write_str(FILE),
             Type::Ref(ty) => write!(f, "&{ty}"),
         }
     }
@@ -188,6 +195,7 @@ pub fn measure(ty: &Type, structs: &Sizes) -> Measure {
     let (size, align) = match ty {
         Type::I64 | Type::F64 => (8, 8),
         Type::U8 | Type::Bool => (1, 1),
+        Type::File => (8, 4),
         // An address and a size. The elements of an array of any length are elsewhere.
         Type::Str | Type::Any(_) => (16, 8),
         Type::Array(array) => {
@@ -200,17 +208,17 @@ pub fn measure(ty: &Type, structs: &Sizes) -> Measure {
     Measure { size, align, depth: 0 }
 }
 
-/// The numbers of the fields that lead to an array inside a value.
+/// The numbers of the fields that lead to an array or a file inside a value.
 pub type Way = Vec<usize>;
 
-/// The ways to the arrays that each structure owns, for those that own any.
+/// The ways to the arrays and files that each structure owns, for those that own any.
 pub type Owned = HashMap<Rc<str>, Vec<Way>>;
 
-/// The ways to the arrays that a value owns.
+/// The ways to the arrays and files that a value owns.
 pub fn owned_parts<'a>(ty: &Type, structs: &'a Owned) -> &'a [Way] {
     const WHOLE: &[Way] = &[Vec::new()];
     match ty {
-        Type::Any(_) => WHOLE,
+        Type::Any(_) | Type::File => WHOLE,
         Type::Struct(name) => structs.get(name).map_or(&[], |ways| ways),
         _ => &[],
     }
@@ -235,6 +243,19 @@ pub fn owned_by(fields: &HashMap<Rc<str>, Vec<&Type>>) -> Owned {
     fields.keys().for_each(|name| visit(name, fields, &mut found));
     found.retain(|_, ways| !ways.is_empty());
     found
+}
+
+/// Whether each array and file that a value owns is a file.
+pub fn files(ty: &Type, fields: &HashMap<Rc<str>, Vec<&Type>>, owned: &Owned) -> Vec<bool> {
+    let is_file = |way: &Way| {
+        let mut inner = ty;
+        for number in way {
+            let Type::Struct(name) = inner else { unreachable!("only a structure has a field") };
+            inner = fields[name][*number];
+        }
+        *inner == Type::File
+    };
+    owned_parts(ty, owned).iter().map(is_file).collect()
 }
 
 /// Measure every structure, given the types of the fields of each. The checker has limited how deep they go.

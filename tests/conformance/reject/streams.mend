@@ -1,0 +1,16 @@
+import File, input, output, read, write from system
+
+struct Log { to: File }
+
+fn main() {
+    let file = input()
+    let second = file
+    let files = [output()]
+    let mut log = Log(to: file)
+    read(mut log.to, "text".bytes, 0)
+    write(log.to, "text", 0)
+    print(log.to.number)
+    let made = File(number: 1)
+    let gone = move log
+    write(mut log.to, "text".bytes, 0, 4)
+}

@@ -13,7 +13,17 @@ use crate::source::{Diagnostic, Source, Span, SYSTEM};
 
 /// What the module system has. Its unique names have the name of the module behind them.
 pub const STOP: &str = "stop@system";
-const SYSTEM_NAMES: [&str; 1] = [STOP];
+pub const FILE: &str = "File@system";
+/// The functions that give a file which is open from the start, in the order of their numbers in the system.
+pub const STANDARD: [&str; 3] = ["input@system", "output@system", "errors@system"];
+pub const READ: &str = "read@system";
+pub const WRITE: &str = "write@system";
+const SYSTEM_NAMES: [&str; 7] = [STOP, FILE, STANDARD[0], STANDARD[1], STANDARD[2], READ, WRITE];
+
+/// The unique name of something in the module system.
+fn in_system(name: &str) -> Option<&'static str> {
+    SYSTEM_NAMES.into_iter().find(|found| plain(found) == name)
+}
 
 fn unique(name: &str, number: usize) -> String {
     if number == 0 { name.into() } else { format!("{name}@{number}") }
@@ -40,7 +50,8 @@ impl<'a> Reader<'a> {
         let externs = program.externs.iter().map(|item| &item.name);
         let structs = program.structs.iter().map(|item| &item.name);
         let names = externs.chain(structs).chain(program.functions.iter().map(|item| &item.name));
-        Reader::new(source, names.map(|name| &*name.text))
+        let taken = program.imports.iter().filter(|item| item.path == SYSTEM).flat_map(|item| &item.names);
+        Reader::new(source, names.map(|name| &*name.text).chain(taken.filter_map(|item| in_system(&item.name.text))))
     }
 
     pub fn of_module(source: &'a Source, module: &'a Module) -> Self {
@@ -67,6 +78,10 @@ impl<'a> Reader<'a> {
             let name = &before[before.trim_end_matches(is_word).len()..];
             out += before;
             if let Some(after) = after.strip_prefix(SYSTEM).filter(|_| !name.is_empty()) {
+                if self.several.contains(name) {
+                    out += " of ";
+                    out += SYSTEM;
+                }
                 rest = after;
                 continue;
             }
@@ -245,7 +260,7 @@ impl<'a> Resolver<'a> {
             None => None,
         };
         let is_type = local == "unit" || Type::scalar(local).is_some();
-        if Type::conversion(local).is_some() || is_type && item.is_some_and(|item| item.kind == Kind::Struct) {
+        if Type::conversion(local).is_some() || is_type && (item.is_some_and(|item| item.kind == Kind::Struct) || found.as_deref() == Some(FILE)) {
             return self.fail("E0203", *span, format!("{local} is a built-in type"));
         }
         if local == SQUARE_ROOT {
@@ -271,11 +286,11 @@ impl<'a> Resolver<'a> {
 
     /// The unique name of something in the module system, or None after reporting that it is not there.
     fn built_in(&mut self, name: &Name) -> Option<String> {
-        let found = SYSTEM_NAMES.iter().find(|found| plain(found) == name.text);
+        let found = in_system(&name.text);
         if found.is_none() {
             self.absent(SYSTEM, name, &SYSTEM_NAMES.map(plain));
         }
-        found.map(|found| found.to_string())
+        found.map(str::to_string)
     }
 
     fn absent(&mut self, path: &str, name: &Name, others: &[&str]) {

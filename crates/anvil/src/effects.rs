@@ -8,13 +8,13 @@ use std::collections::{HashMap, HashSet};
 
 use crate::ast::Program;
 use crate::ir::{self, Extern, Instruction, Module, Op};
-use crate::layout::{measure, measure_all, Sizes, Type};
-use crate::modules::{plain, Reader};
+use crate::layout::{files, measure, measure_all, Sizes, Type};
+use crate::modules::{plain, Reader, STANDARD};
 use crate::source::{Diagnostic, Source};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Effect {
-    /// Prints.
+    /// Prints, reads, writes, gets or closes a file, or stops the program with a status.
     Io,
     /// Uses an operator that is checked and may trap.
     Arithmetic,
@@ -71,8 +71,10 @@ pub struct Step<'a> {
     pub function: &'a str,
     pub item: &'a Instruction,
     pub copied: Option<Copied>,
-    /// What owned the arrays that are freed, such as text or text.bytes, or `ir::UNNAMED`.
+    /// What owned the arrays that are freed or the files that are closed, such as text or text.bytes, or `ir::UNNAMED`.
     pub ends: Option<String>,
+    /// What ends is a file, or has one.
+    pub closes: bool,
 }
 
 /// What a copying instruction copies.
@@ -84,6 +86,15 @@ pub struct Copied {
     pub rebuilt: bool,
 }
 
+/// What an instruction frees or closes.
+#[derive(Clone, Debug)]
+struct Ended {
+    /// What owned it.
+    name: String,
+    arrays: bool,
+    files: bool,
+}
+
 /// For one function, the instruction that has the effect or calls towards it,
 /// and the function called.
 type Link<'a> = Option<(&'a Instruction, Option<usize>)>;
@@ -92,8 +103,8 @@ pub struct Summary<'a> {
     module: &'a Module,
     /// The instructions that copy, by function.
     copies: Vec<HashMap<*const Instruction, Copied>>,
-    /// The instructions that free, by function, each with the name of what owned it.
-    ends: Vec<HashMap<*const Instruction, String>>,
+    /// The instructions that free or close, by function.
+    ends: Vec<HashMap<*const Instruction, Ended>>,
     /// By effect, in the order of `Effect::ALL`, then by function.
     found: Vec<Vec<Link<'a>>>,
     /// The way to a C function without a claim, by effect as in `Effect::PROMISES`, then by function.
@@ -106,13 +117,13 @@ impl<'a> Summary<'a> {
     /// The effects of a function, each with a shortest path to its cause.
     pub fn of(&self, function: usize) -> Vec<(Effect, Vec<Step<'a>>)> {
         let effects = Effect::ALL.into_iter().zip(&self.found);
-        effects.map(|(e, links)| (e, self.path(function, links, e == Effect::Copy))).filter(|(_, p)| !p.is_empty()).collect()
+        effects.map(|(e, links)| (e, self.path(function, links, Some(e)))).filter(|(_, p)| !p.is_empty()).collect()
     }
 
     /// The shortest path to a C function without a claim about this effect. Empty if there is none.
     pub fn unclaimed(&self, function: usize, effect: Effect) -> Vec<Step<'a>> {
         let at = Effect::PROMISES.iter().position(|promise| *promise == effect);
-        at.map_or(Vec::new(), |at| self.path(function, &self.unclaimed[at], false))
+        at.map_or(Vec::new(), |at| self.path(function, &self.unclaimed[at], None))
     }
 
     /// The C functions that a function can reach, in the order of the source.
@@ -120,13 +131,14 @@ impl<'a> Summary<'a> {
         self.module.externs.iter().zip(&self.foreign).filter(|(_, links)| links[function].is_some()).map(|(e, _)| e).collect()
     }
 
-    fn path(&self, function: usize, links: &[Link<'a>], copies: bool) -> Vec<Step<'a>> {
+    fn path(&self, function: usize, links: &[Link<'a>], effect: Option<Effect>) -> Vec<Step<'a>> {
         let (mut path, mut next) = (Vec::new(), Some(function));
         while let Some((at, (item, callee))) = next.and_then(|at| links[at].map(|link| (at, link))) {
-            let copied = self.copies[at].get(&(item as *const _)).filter(|_| copies).copied();
+            let copied = self.copies[at].get(&(item as *const _)).filter(|_| effect == Some(Effect::Copy)).copied();
             let function = &self.module.functions[at];
-            let ends = self.ends[at].get(&(item as *const _)).cloned();
-            path.push(Step { function: &function.name, item, copied, ends });
+            let ends = self.ends[at].get(&(item as *const _)).map(|ended| ended.name.clone());
+            let closes = ends.is_some() && effect == Some(Effect::Io);
+            path.push(Step { function: &function.name, item, copied, ends, closes });
             next = callee;
         }
         path
@@ -151,14 +163,17 @@ pub fn summarize(module: &Module) -> Summary<'_> {
     let fields = module.structs.iter().map(|s| (s.name.as_str().into(), s.fields.iter().map(|f| &f.ty).collect()));
     let sizes = measure_all(&fields.collect());
     let copies: Vec<_> = module.functions.iter().map(|function| copies(function, &sizes)).collect();
-    let ends = module.functions.iter().map(|function| ends(function, module)).collect();
+    let ends: Vec<_> = module.functions.iter().map(|function| ends(function, module)).collect();
     let externs: HashMap<_, _> = module.externs.iter().map(|e| (e.name.as_str(), e)).collect();
     // Whether an instruction calls a C function of this kind.
     let calls_one = |item: &Instruction, kind: &dyn Fn(&Extern) -> bool| {
         matches!(&item.op, Op::Foreign(name, _) if kind(externs[name.as_str()]))
     };
     let causes = |effect: Effect, n: usize, item: &Instruction| match effect {
-        Effect::Io => matches!(item.op, Op::Print(_) | Op::Stop(_)),
+        Effect::Io => {
+            matches!(item.op, Op::Print(_) | Op::Stop(_) | Op::Standard(..) | Op::ReadFile(..) | Op::WriteFile(..))
+                || ends[n].get(&(item as *const _)).is_some_and(|ended| ended.files)
+        }
         Effect::Arithmetic => match item.op {
             Op::Neg(_) => true,
             Op::Binary(op, ..) => op.is_arithmetic(),
@@ -167,7 +182,7 @@ pub fn summarize(module: &Module) -> Summary<'_> {
         Effect::Recursion => callee(item).is_some_and(|to| circle[to] == circle[n]),
         Effect::Copy => copies[n].contains_key(&(item as *const _)),
         Effect::Alloc => matches!(item.op, Op::New(..) | Op::Clone(_)),
-        Effect::Free => matches!(item.op, Op::Free(_) | Op::Drop(_)),
+        Effect::Free => ends[n].get(&(item as *const _)).is_some_and(|ended| ended.arrays),
         Effect::Unknown => {
             calls_one(item, &|e| Effect::PROMISES.iter().any(|effect| !e.assumes.contains(effect)))
         }
@@ -237,8 +252,14 @@ fn copies(function: &ir::Function, sizes: &Sizes) -> HashMap<*const Instruction,
     found
 }
 
-/// The instructions that free something, each with the name of what owned it.
-fn ends(function: &ir::Function, module: &Module) -> HashMap<*const Instruction, String> {
+/// The instructions that free or close something.
+fn ends(function: &ir::Function, module: &Module) -> HashMap<*const Instruction, Ended> {
+    let types = module.structs.iter().map(|s| (s.name.as_str().into(), s.fields.iter().map(|f| &f.ty).collect())).collect();
+    let owned = ir::owned(&module.structs);
+    let ended = |name: String, ty: &Type| {
+        let files = files(ty, &types, &owned);
+        Ended { name, arrays: files.contains(&false), files: files.contains(&true) }
+    };
     let fields: HashMap<_, _> = module.structs.iter().map(|s| (s.name.as_str(), &s.fields)).collect();
     // The name and the type of what each register refers to.
     let (mut names, mut found) = (HashMap::<_, (String, &Type)>::new(), HashMap::new());
@@ -254,10 +275,11 @@ fn ends(function: &ir::Function, module: &Module) -> HashMap<*const Instruction,
                 }
             }
             (Op::Free(slot), _) => {
-                found.insert(item as *const _, function.slots[*slot].name.clone());
+                found.insert(item as *const _, ended(function.slots[*slot].name.clone(), &function.slots[*slot].ty));
             }
             (Op::Drop(from), _) => {
-                found.insert(item as *const _, names[from].0.clone());
+                let (name, ty) = &names[from];
+                found.insert(item as *const _, ended(name.clone(), ty));
             }
             _ => {}
         }
@@ -349,6 +371,9 @@ pub fn reason(step: &Step<'_>, last: bool) -> String {
         let why = if rebuilt { ", because the new value uses the old one" } else { "" };
         return format!("{name} copies {bytes} bytes{why}");
     }
+    if let (Some(ends), true) = (step.ends.as_deref(), step.closes) {
+        return format!("{name} closes {}", if ends == ir::UNNAMED { "a file without a name" } else { ends });
+    }
     if let Some(ends) = step.ends.as_deref() {
         return format!("{name} frees {}", if ends == ir::UNNAMED { "an array without a name" } else { ends });
     }
@@ -360,6 +385,9 @@ pub fn reason(step: &Step<'_>, last: bool) -> String {
         Op::Neg(_) => format!("{name} uses -, which may trap"),
         Op::New(..) | Op::Clone(_) => format!("{name} makes a new array"),
         Op::Stop(_) => format!("{name} stops the program"),
+        Op::Standard(_, number) => format!("{name} gets standard {}", ["input", "output", "error"][*number]),
+        Op::ReadFile(..) => format!("{name} reads a file"),
+        Op::WriteFile(..) => format!("{name} writes to a file"),
         _ => format!("{name} prints"),
     }
 }
@@ -399,10 +427,16 @@ pub fn to_text(module: &Module, source: &Source) -> String {
                         (Op::Binary(op, ..), _) => op.symbol().into(),
                         (Op::Neg(_), _) => "-".into(),
                         (Op::New(..) | Op::Clone(_), _) => "new".into(),
-                        (Op::Free(_) | Op::Drop(_), _) => match step.ends.as_deref() {
-                            Some(name) if name != ir::UNNAMED => format!("free of {name}"),
-                            _ => "free".into(),
-                        },
+                        (Op::Free(_) | Op::Drop(_), _) => {
+                            let what = if step.closes { "close" } else { "free" };
+                            match step.ends.as_deref() {
+                                Some(name) if name != ir::UNNAMED => format!("{what} of {name}"),
+                                _ => what.into(),
+                            }
+                        }
+                        (Op::Standard(_, number), _) => plain(STANDARD[*number]).into(),
+                        (Op::ReadFile(..), _) => "read".into(),
+                        (Op::WriteFile(..), _) => "write".into(),
                         (op, _) => op.name().into(),
                     };
                     format!("{what} at {}", source.at(step.item.span.start))

@@ -9,6 +9,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from compiler.checker import SYSTEM
 from compiler import anvil, effects, emit_c, interpreter, lowering, syntax as ast
 from compiler.source import Diagnostic, Source
 from tests import generate, test_differential
@@ -102,8 +103,18 @@ class Observer(interpreter.Interpreter):
         return array
 
     def free(self, array):
-        self.note('free')
+        if isinstance(array, interpreter.Array):
+            self.note('free')
         super().free(array)
+
+    def close(self, file):
+        self.note('io')
+        super().close(file)
+
+    def called(self, node, env):
+        if node.name in SYSTEM:
+            self.note('io')
+        return super().called(node, env)
 
     def hold(self, array):
         self.name(array)
@@ -136,7 +147,7 @@ class Observer(interpreter.Interpreter):
         return super().fit(value, node)
 
     def trap(self, reason, node):
-        if reason not in ('index out of range', 'negative array length', 'number does not fit in u8', 'number does not fit in i64'):
+        if reason not in ('index out of range', 'file is not open for reading', 'file is not open for writing', 'negative array length', 'number does not fit in u8', 'number does not fit in i64'):
             self.note('arithmetic')
         super().trap(reason, node)
 

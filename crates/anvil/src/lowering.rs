@@ -8,7 +8,7 @@ use crate::ast::{self, Expr, ExprKind, Program, Stmt, StmtKind};
 use crate::checker::Facts;
 use crate::effects::Effect;
 use crate::layout::{Owned, Type, SQUARE_ROOT};
-use crate::modules::STOP;
+use crate::modules::{READ, STANDARD, STOP, WRITE};
 use crate::ir::{
     owned, BinaryOp, Block, BlockId, Constant, End, Extern, Function, Instruction, Module, Op, Register, Slot, SlotId, Struct, Terminator, UNNAMED,
 };
@@ -33,6 +33,9 @@ pub fn lower(program: &Program, facts: &Facts) -> Module {
     let foreign = program.externs.iter().map(|e| e.name.text.as_str()).collect();
     let mut params: Params = program.functions.iter().map(|f| (f.name.text.as_str(), types(&f.params))).collect();
     params.extend(program.externs.iter().map(|e| (e.name.text.as_str(), types(&e.params))));
+    let read = [Type::File, Type::Any(Type::U8.into()), Type::I64].map(|ty| (ty, false));
+    params.insert(WRITE, [&read[..], &[(Type::I64, false)]].concat());
+    params.insert(READ, read.into());
     let owning = owned(&structs);
     let known = Known { facts, fields: &fields, foreign: &foreign, params: &params, owning: &owning };
     let functions = program.functions.iter().map(|f| function(f, known)).collect();
@@ -232,7 +235,7 @@ impl Lowerer<'_> {
     /// Whether a value owns an array: it is one of any length, or a structure with one inside.
     fn owns(&self, node: &Expr) -> bool {
         match &self.facts.types[&node.span] {
-            Type::Any(_) => true,
+            Type::Any(_) | Type::File => true,
             Type::Struct(name) => self.owning.contains_key(name),
             _ => false,
         }
@@ -599,6 +602,10 @@ impl Lowerer<'_> {
                 let value = self.operand(value);
                 self.push(Op::Fill(place, value), None, node.span);
             }
+            ExprKind::Call { name, .. } if STANDARD.contains(&name.text.as_str()) => {
+                let number = STANDARD.iter().position(|standard| *standard == name.text).expect("found above");
+                self.push(Op::Standard(place, number), None, node.span);
+            }
             ExprKind::Call { name, args } => {
                 let mut args = self.arguments(&name.text, args);
                 args.push(place);
@@ -690,7 +697,12 @@ impl Lowerer<'_> {
     }
 
     fn called(&self, name: &str, args: Vec<Register>) -> Op {
-        if self.foreign.contains(name) { Op::Foreign(name.into(), args) } else { Op::Call(name.into(), args) }
+        match (name, &args[..]) {
+            (READ, &[file, bytes, from]) => Op::ReadFile(file, bytes, from),
+            (WRITE, &[file, bytes, from, to]) => Op::WriteFile(file, bytes, from, to),
+            _ if self.foreign.contains(name) => Op::Foreign(name.into(), args),
+            _ => Op::Call(name.into(), args),
+        }
     }
 
     fn short_circuit(&mut self, span: Span, op: &str, left: &Expr, right: &Expr) -> Register {
