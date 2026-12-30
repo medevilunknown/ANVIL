@@ -113,6 +113,42 @@ t.mend:2:12: error[E0001]: Mend has no semicolons, remove it
   2 |   let a = 1;
     |            ^''')
 
+    def test_enumeration_messages(self):
+        for body, message in {
+            'match d { a { } }': 'this match of D also needs b, long, or else',
+            'match d { a { } else { } a { } }': 'else is the last part of a match',
+            'match d { a { } a { } else { } }': 'a was handled before, so this never runs',
+            'match d { a { } b { } long { } else { } }': 'every case is handled, so this else never runs',
+            'match d { a { } b { } lon { } }': 'D has no case lon, did you mean long?',
+            'match d { a(x) { } }': 'a case cannot have fields yet',
+            'match d { D.a { } }': 'in a match, a case is written without its type',
+            'match d { 1 { } }': 'expected the name of a case, else or }',
+            'match 1 { a { } }': 'match takes a value of an enumeration, found i64',
+            'print(d)': 'print takes a number, bool or str, found D',
+            'print(d < D.b)': 'expected i64, found D',
+            'print([d] == [d])': '== compares numbers or bool, found [1 of D]',
+            'print(d == E.a)': 'expected D, found E',
+            'D.a = d': 'D.a is a case, which cannot change',
+            'let e = D(a: 1)': 'D is an enumeration, write D.a',
+            'let e = D.other': 'D has no case other',
+            'let e: [2 of D] = [d]': 'expected [2 of D], found [1 of D]',
+        }.items():
+            with self.subTest(body):
+                self.assertEqual(self.rejection('enum D { a, b, long } enum E { a } fn main() { let d = D.a ' + body + ' }').message, message)
+
+    def test_an_enumeration_is_a_byte(self):
+        found = module('enum D { a, b } struct S { d: D, all: [3 of D] } fn f(d: [D]) -> D { return d[0] } fn main() { let d = [D.a, D.b] f(d) }')
+        self.assertEqual([slot.ty for slot in found.structs[0].fields], ['u8', '[3 of u8]'])
+        self.assertEqual([slot.ty for f in found.functions for slot in f.slots], ['[u8]', '[2 of u8]'])
+        self.assertEqual(found.functions[0].result, 'u8')
+        ir.validate(found)
+
+    def test_expect_does_not_show_the_number_of_a_case(self):
+        text = 'import expect from system enum D { a, b } fn main() { expect(D.a == D.b) }'
+        with self.assertRaises(interpreter.Trap) as caught:
+            interpreter.run(checker.check(parsing.parse(src(text))), lambda b: None)
+        self.assertNotRegex(str(caught.exception), '[0-9] ==')
+
     def test_array_messages(self):
         for body, message in {
             'print([1, 2, 3][3])': 'index 3 is outside an array of 3',
@@ -141,7 +177,7 @@ t.mend:2:12: error[E0001]: Mend has no semicolons, remove it
             'print(Q(x: 1))': 'unknown structure Q',
             'print(1.x)': 'expected an array or a structure, found i64',
             'let mut a = [1] a.len = 2': 'the length of an array cannot change',
-            'let a: Q = 1': 'unknown type Q, expected i64, f64, u8, bool, str or a structure',
+            'let a: Q = 1': 'unknown type Q, expected i64, f64, u8, bool, str, a structure or an enumeration',
             'P(x: 1)': 'a value is not a statement',
             'let a = [2 of [16777216 of "a"]]': '[2 of [16777216 of str]] needs more than 268435456 bytes',
         }.items():
@@ -150,7 +186,7 @@ t.mend:2:12: error[E0001]: Mend has no semicolons, remove it
                 self.assertEqual(self.rejection(text).message, message)
         for text, message in {'struct A { b: B } struct B { a: A }': 'A contains itself', 'struct A {}': 'a structure needs at least one field',
                               'struct str { a: i64 }': 'str is a built-in type', 'struct A { a: i64, a: i64 }': 'duplicate field a',
-                              'struct A { a: i64 } fn A() {}': 'duplicate function A', 'let': 'expected fn, struct or extern'}.items():
+                              'struct A { a: i64 } fn A() {}': 'duplicate function A', 'let': 'expected fn, struct, enum or extern'}.items():
             with self.subTest(text):
                 self.assertEqual(self.rejection(text + ' fn main() {}').message, message)
 

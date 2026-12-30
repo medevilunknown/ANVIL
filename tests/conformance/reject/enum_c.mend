@@ -1,0 +1,5 @@
+enum State { start }
+
+extern "a.h" fn f(state: State, all: [State]) -> State
+
+fn main() { }

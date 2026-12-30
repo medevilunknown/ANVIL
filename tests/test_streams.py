@@ -181,7 +181,7 @@ fn main() {
                 ('let a = File(1)', ('E0301', 'a File comes from open, create, input, output or errors')),
                 ('let a = File()', ('E0301', 'a File comes from open, create, input, output or errors')),
                 ('let a = input(x: 1)', ('E0301', 'input is a function, its arguments have no names')),
-                ('let a: input = 1', ('E0205', 'unknown type input, expected i64, f64, u8, bool, str or a structure')),
+                ('let a: input = 1', ('E0205', 'unknown type input, expected i64, f64, u8, bool, str, a structure or an enumeration')),
                 ('let a = new input()', ('E0300', 'new makes an array, found File')),
                 ('input(1)', ('E0301', 'input takes 0 arguments, found 1')),
                 ('let mut a = input() print(read(mut a))', ('E0301', 'read takes 3 arguments, found 1')),
@@ -245,8 +245,8 @@ fn main() { let mut o = out() write_all(mut o, "hi\\n".bytes) write(system_File(
         for line, expected in (
                 ('import File as u8 from system', ('E0203', 'u8 is a built-in type')),
                 ('import File as str from system', ('E0203', 'str is a built-in type')),
-                ('import reed from system', ('E0502', 'system has no function or structure reed, did you mean read?')),
-                ('import file from system', ('E0502', 'system has no function or structure file, did you mean File?'))):
+                ('import reed from system', ('E0502', 'system has no function or type reed, did you mean read?')),
+                ('import file from system', ('E0502', 'system has no function or type file, did you mean File?'))):
             with self.subTest(line):
                 self.rejected(line + ' fn main() { }', expected)
 

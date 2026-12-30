@@ -1,0 +1,92 @@
+enum State { start, inside, quotes, }
+
+struct Reader { state: State, seen: [3 of State], count: i64 }
+
+enum Only { one }
+
+fn name(state: State) -> str {
+    match state {
+        quotes { return "quotes" }
+        start { return "start" }
+        inside { return "inside" }
+    }
+}
+
+fn is_start(state: State) -> bool {
+    match state {
+        start { return true }
+        else { return false }
+    }
+}
+
+fn step(mut reader: Reader) -> State {
+    let old = reader.state
+    match reader.state {
+        start { reader.state = State.inside }
+        inside { reader.state = State.quotes }
+        quotes { }
+    }
+    reader.count = reader.count + 1
+    return old
+}
+
+fn count(states: [State], wanted: State) -> i64 {
+    let mut n = 0
+    let mut i = 0
+    while i < states.len {
+        if states[i] == wanted { n = n + 1 }
+        i = i + 1
+    }
+    return n
+}
+
+// The value is made once, before any case is looked at.
+fn loud(n: i64) -> State {
+    print(n)
+    if n == 1 { return State.inside }
+    return State.quotes
+}
+
+// What one case gives away is freed at the end of the others.
+fn length(state: State, move numbers: [i64]) -> i64 {
+    let mut kept = new [1 of 0]
+    match state {
+        start { kept = move numbers }
+        inside { return numbers.len * 100 }
+        else {
+            let more = new [numbers.len + 1 of 7]
+            kept = move more
+        }
+    }
+    return kept.len
+}
+
+fn last(states: [State]) -> State { return states[states.len - 1] }
+
+fn main() {
+    let mut reader = Reader(state: State.start, seen: [3 of State.quotes], count: 0)
+    print(name(step(mut reader)))
+    print(name(reader.state))
+    print(is_start(State.start) && !is_start(State.quotes))
+    reader.seen[1] = reader.state
+    print(count(reader.seen, State.quotes))
+    print(name(reader.seen[1]))
+    print(State.start != State.start || reader.state != State.start)
+    match loud(1) {
+        start { print("wrong") }
+        inside { print("right") }
+        quotes { print("wrong") }
+    }
+    match loud(2) { else { print("rest") } }
+    match Only.one { one { print("only") } }
+    let mut heap = new [5 of State.inside]
+    heap[4] = State.start
+    print(name(last(heap)))
+    print(name(last([State.quotes, State.inside])))
+    print(length(State.start, new [3 of 0]))
+    print(length(State.inside, new [4 of 0]))
+    print(length(State.quotes, new [5 of 0]))
+    // A variable comes before an enumeration with the same name.
+    let Only = reader
+    print(Only.count)
+}

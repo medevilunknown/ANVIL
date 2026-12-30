@@ -12,7 +12,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from compiler import anvil, checker, emit_c, ir, parsing, syntax
+from compiler import anvil, checker, emit_c, ir, layout, parsing, syntax
 from compiler.source import Diagnostic, Source
 from tests import generate, test_ranges
 from tests.test_conformance import CORPUS, frontend, interpret, load, native
@@ -56,8 +56,9 @@ def python_check(path):
                 visit(item)
         elif isinstance(node, syntax.Node):
             if getattr(node, 'ty', None):
-                types.append([*source.byte_span(node.span), node.ty])
-            if isinstance(node, (syntax.Name, syntax.Assign)):
+                types.append([*source.byte_span(node.span), node.ty.replace(layout.ENUM, '')])
+            # State in State.start is no variable.
+            if isinstance(node, (syntax.Name, syntax.Assign)) and node.binding:
                 span = node.name_span if isinstance(node, syntax.Assign) else node.span
                 uses.append([*source.byte_span(span), *source.byte_span(node.binding.span)])
             for key, value in vars(node).items():
@@ -255,6 +256,22 @@ class RustParity(unittest.TestCase):
             'lend3': b'struct S { a: [2 of i64], b: [2 of i64] } fn f(mut a: [2 of i64], b: [2 of i64]) -> i64 { return f(b, mut a) } '
                      b'fn main() { let mut s = S(a: [1, 2], b: [3, f(mut s.a, s.b)]) print(f(mut s.a, s.b)) S(mut s) let q = f(mut s, mut s) '
                      b'f(mut s.a, [f(mut s.b, [1, 2]), 1]) f(mut s.a, s) f(mut s.a, [s.a[0], s.a.len]) f(mut q, [1, 2]) }',
+            'enums1': b'enum A { a, b, a, c, b } enum A { x } enum unit { a } enum i64 { a } enum B { a } struct B { a: C } fn C() {} enum C { a } enum D { e, f } '
+                      b'struct S { a: D, b: [2 of [3 of D]], c: [D], d: A } fn f(mut a: D, move b: D, c: [D], d: S) -> D { a = D.e a = 1 c[0] = D.f d.a = D.g return D } '
+                      b'fn main() { let a = A.a let b = B.a let c = C.a let d = D.e let D = 1 print(D.e) print(E.e) let g = main.e let h = S.a }',
+            'enums2': b'enum D { e, f, long } struct S { a: D } fn d() -> D { return D.f } fn main() { D.e = 1 D.e = D.f D.q = D.e D.e.a = 1 D.e[0] = 1 '
+                      b'let mut s = S(a: D.lonk) s.a = d() s.a.x = 1 f(mut D.e) d(mut D.e) d(move D.e) d(move D.q) let a = move D.e let b = new D.e let c = new [D.e of D.e] '
+                      b'let g = [D.e, 1, D.f] print(g[D.e]) print(-D.e) print(!D.e) print(D.e + D.f) print(D.e && true) print(D.e <= D.f) print(1 == D.e) print([D.e] == D.e) '
+                      b'D() D(1) print(D(e: q)) let h: D = D(e: 1) print(D.e.len) print(d() == D.e) print(d()) print(u8(D.e)) print(D) while D.e { } if D.e == s.a { } }',
+            'enums3': b'enum D { e, f, g } fn keep(move a: [i64]) { } fn f(d: D, n: i64) -> i64 { let a = new [1] let b = new [1] match d { e { keep(move a) } f { return 1 } g { keep(move b) } } '
+                      b'keep(move a) keep(move b) match n { e { } e { let x = q } } match d { } match d { else { } } match d { e { } f { } else { } g { } } } fn main() { }',
+            'enums4': b'enum D { e, f, g } fn keep(move a: [i64]) { } fn f(d: D, n: i64) -> i64 { let a = new [1] let b = new [1] match d { e { return 1 } else { return 2 } h { } } }',
+            'enums5': b'enum D { e, f, g } fn keep(move a: [i64]) { } fn f(d: D, n: i64) -> i64 { let a = new [1] let b = new [1] match d { e { keep(move a) } e { keep(move a) } h { keep(move b) } } '
+                      b'match d { e { } } match d { f { } h { } } match d { e { } f { } g { } else { keep(move b) } } match q { e { } e { } h { } } match f(d, 1) { } match keep(move b) { e { } } '
+                      b'while n > 1 { match d { e { keep(move a) } else { return 1 } } } match d { g { return 1 } f { return 2 } e { return 3 } } return 4 } fn main() { }',
+            'enums6': b'enum D { e } @test fn a(d: D) { } @test fn b(d: [2 of [3 of D]]) { } @test fn c(d: S) { } struct S { a: T } struct T { a: [D] } '
+                      b'extern "a.h" fn g(d: D, mut e: [D]) -> D fn main() { g(D.e, mut D.e) }',
+            'enums_most': ('enum D { ' + ', '.join(f'c{n}' for n in range(257)) + ' } fn main() { match D.c256 { c1 { } } }').encode(),
             'struct_chain': ('struct S0 { x: i64 } ' + ' '.join(f'struct S{n} {{ x: S{n - 1} }}' for n in range(1, 3000))
                              + ' fn main() {}').encode(),
             'struct_chain_back': (' '.join(f'struct S{n} {{ x: [1 of S{n + 1}] }}' for n in range(3000))
@@ -329,7 +346,7 @@ class RustParity(unittest.TestCase):
             return {error['code'] for r in rejected for error in r.get('errors', ())}
 
         semantic = {'E0200', 'E0201', 'E0202', 'E0203', 'E0204', 'E0205',
-                    'E0207', 'E0208', 'E0300', 'E0301', 'E0302', 'E0303', 'E0304', 'E0305', 'E0306', 'E0307', 'E0308',
+                    'E0207', 'E0208', 'E0210', 'E0300', 'E0301', 'E0302', 'E0303', 'E0304', 'E0305', 'E0306', 'E0307', 'E0308',
                     'E0311', 'E0312', 'E0313', 'E0314'}
         self.assertLessEqual(semantic, codes(results))
         generated = results[-1700:-200]

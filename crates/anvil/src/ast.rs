@@ -48,7 +48,8 @@ pub enum ExprKind {
     /// An array with length copies of one value.
     Fill { length: u32, value: Box<Expr> },
     Index { base: Box<Expr>, index: Box<Expr> },
-    Field { base: Box<Expr>, name: Name },
+    /// The owner is what the base means if it is a name and no variable has it, as in State.start.
+    Field { base: Box<Expr>, name: Name, owner: Option<String> },
     /// An argument that the called function can change. The place is a Name, or an Index or Field that starts at one.
     Lend(Box<Expr>),
     /// An array that its owner gives away for good. The place is as in Lend, and only a Name is allowed.
@@ -117,7 +118,16 @@ pub enum StmtKind {
     /// An else-if is a block holding one If.
     If { condition: Expr, then: Block, otherwise: Option<Block> },
     While { condition: Expr, body: Block },
+    Match { value: Expr, arms: Vec<Arm>, otherwise: Option<Block> },
     Return(Option<Expr>),
+}
+
+/// What a match does in one case.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Arm {
+    pub span: Span,
+    pub name: Name,
+    pub body: Block,
 }
 
 /// A parameter, or a field of a structure.
@@ -166,6 +176,15 @@ pub struct Struct {
 }
 
 #[derive(Debug, PartialEq, Eq)]
+pub struct Enum {
+    pub span: Span,
+    /// Other files can import it.
+    pub public: bool,
+    pub name: Name,
+    pub cases: Vec<Name>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
 pub struct Function {
     pub span: Span,
     /// The command `test` runs it, and nothing else can call it.
@@ -198,6 +217,7 @@ pub struct Program {
     pub imports: Vec<Import>,
     pub externs: Vec<Extern>,
     pub structs: Vec<Struct>,
+    pub enums: Vec<Enum>,
     pub functions: Vec<Function>,
     /// What `modules::resolve` found wrong with the imports.
     pub problems: Vec<Diagnostic>,

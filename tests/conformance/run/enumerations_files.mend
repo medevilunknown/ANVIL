@@ -1,0 +1,24 @@
+import Light, Pair, next, other from "modules/lights.mend"
+
+// The other file has a private one with this name.
+enum State { start, stop, wait }
+
+fn main() {
+    let state = State.wait
+    match state {
+        wait { print("wait") }
+        else { print("wrong") }
+    }
+    let mut light = Light.red
+    let mut i = 0
+    while true {
+        match next(light) {
+            red { print("red") return }
+            green { print("green") }
+            else { print("yellow") }
+        }
+        light = next(light)
+        i = i + 1
+        if i == 2 { print(other(Pair(a: light, b: Light.red)) == Light.yellow) }
+    }
+}

@@ -1,0 +1,11 @@
+enum State { start, inside }
+
+fn f(state: State) -> i64 {
+    match state {
+        start { return 1 }
+        inside { return 2 }
+    }
+    return 3
+}
+
+fn main() { print(f(State.start)) }

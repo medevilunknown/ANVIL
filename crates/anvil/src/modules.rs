@@ -55,7 +55,8 @@ impl<'a> Reader<'a> {
     pub fn of_program(source: &'a Source, program: &'a Program) -> Self {
         let externs = program.externs.iter().map(|item| &item.name);
         let structs = program.structs.iter().map(|item| &item.name);
-        let names = externs.chain(structs).chain(program.functions.iter().map(|item| &item.name));
+        let enums = program.enums.iter().map(|item| &item.name);
+        let names = externs.chain(structs).chain(enums).chain(program.functions.iter().map(|item| &item.name));
         let taken = program.imports.iter().filter(|item| item.path == SYSTEM).flat_map(|item| &item.names);
         Reader::new(source, names.map(|name| &*name.text).chain(taken.filter_map(|item| in_system(&item.name.text))))
     }
@@ -130,7 +131,8 @@ struct Declared<'a> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
-    Struct,
+    /// A structure or an enumeration.
+    Type,
     Function,
     Extern,
 }
@@ -179,9 +181,10 @@ impl<'a> Resolver<'a> {
             found.imports[source.number(item.span.start)].push(item);
         }
         let externs = program.externs.iter().map(|item| (item.span, &item.name, Kind::Extern, false, false));
-        let structs = program.structs.iter().map(|item| (item.span, &item.name, Kind::Struct, item.public, false));
+        let structs = program.structs.iter().map(|item| (item.span, &item.name, Kind::Type, item.public, false));
+        let enums = program.enums.iter().map(|item| (item.span, &item.name, Kind::Type, item.public, false));
         let functions = program.functions.iter().map(|item| (item.span, &item.name, Kind::Function, item.public, item.test));
-        let mut items: Vec<_> = externs.chain(structs).chain(functions).collect();
+        let mut items: Vec<_> = externs.chain(structs).chain(enums).chain(functions).collect();
         items.sort_by_key(|(span, ..)| span.start);
         for (span, name, kind, public, test) in items {
             let number = source.number(span.start);
@@ -273,7 +276,7 @@ impl<'a> Resolver<'a> {
             None => None,
         };
         let is_type = local == "unit" || Type::scalar(local).is_some();
-        if Type::conversion(local).is_some() || is_type && (item.is_some_and(|item| item.kind == Kind::Struct) || found.as_deref() == Some(FILE)) {
+        if Type::conversion(local).is_some() || is_type && (item.is_some_and(|item| item.kind == Kind::Type) || found.as_deref() == Some(FILE)) {
             return self.fail("E0203", *span, format!("{local} is a built-in type"));
         }
         if local == SQUARE_ROOT {
@@ -308,7 +311,7 @@ impl<'a> Resolver<'a> {
 
     fn absent(&mut self, path: &str, name: &Name, others: &[&str]) {
         let near = nearest(&name.text, others).map_or(String::new(), |near| format!(", did you mean {near}?"));
-        self.fail("E0502", name.span, format!("{path} has no function or structure {}{near}", name.text));
+        self.fail("E0502", name.span, format!("{path} has no function or type {}{near}", name.text));
     }
 
     /// The declaration that an import names, or None after reporting that there is none.
@@ -346,7 +349,7 @@ impl<'a> Resolver<'a> {
             }
             let TypeNode::Named(Name { text, span }) = node else { continue };
             let Some(inside) = self.declared[number].get(text.as_str()) else { continue };
-            if inside.kind == Kind::Struct && !inside.public && seen.insert(text) {
+            if inside.kind == Kind::Type && !inside.public && seen.insert(text) {
                 let message = format!("the public {kind} {} mentions {text}, which is private", name.text);
                 self.errors.push(*Diagnostic::new("E0504", *span, message).note(inside.name.span, "write pub before it"));
             }
@@ -355,7 +358,7 @@ impl<'a> Resolver<'a> {
 }
 
 /// The name that needs the fewest letters added, removed or replaced, if they are few.
-fn nearest<'a>(name: &str, others: &[&'a str]) -> Option<&'a str> {
+pub fn nearest<'a>(name: &str, others: &[&'a str]) -> Option<&'a str> {
     let (mut best, mut least) = (None, (name.len() / 3).max(1) + 1);
     for other in others {
         let mut row: Vec<_> = (0..=other.len()).collect();
@@ -389,6 +392,9 @@ fn rename(program: &mut Program, source: &Source, meanings: &[Meanings]) {
             names.structure(&mut item.name);
         }
         names.signature(&mut item.fields, &mut None);
+    }
+    for item in program.enums.iter_mut().filter(|item| item.name.text != "unit") {
+        within(item.span).structure(&mut item.name);
     }
     for item in &mut program.functions {
         let names = within(item.span);
@@ -460,6 +466,10 @@ impl Names<'_> {
                 self.expression(condition);
                 self.block(body);
             }
+            StmtKind::Match { value, arms, otherwise } => {
+                self.expression(value);
+                arms.iter_mut().map(|arm| &mut arm.body).chain(otherwise).for_each(|body| self.block(body));
+            }
             StmtKind::Return(value) => value.iter_mut().for_each(|value| self.expression(value)),
         }
     }
@@ -469,9 +479,14 @@ impl Names<'_> {
             ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) | ExprKind::Name(_) => {}
             ExprKind::Unary { operand: part, .. }
             | ExprKind::Fill { value: part, .. }
-            | ExprKind::Field { base: part, .. }
             | ExprKind::Lend(part)
             | ExprKind::Move(part) => self.expression(part),
+            ExprKind::Field { base, owner, .. } => {
+                if let Some(owner) = owner {
+                    *owner = self.meanings.get(owner).cloned().unwrap_or_else(|| unique(owner, self.number));
+                }
+                self.expression(base);
+            }
             ExprKind::Binary { left, right, .. } | ExprKind::Index { base: left, index: right } => {
                 self.expression(left);
                 self.expression(right);

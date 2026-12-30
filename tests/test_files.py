@@ -37,6 +37,13 @@ def usual(main=MAIN, half=HALF, pick=PICK):
     return ('main.mend', main), ('empty.mend', ''), ('lib/half.mend', half), ('pick.mend', pick)
 
 
+# A name that two files have, one that is private and one that does not exist.
+ENUMS = (('main.mend', 'import paint, Hidden, Colr, Color as Paint from "a.mend"\nenum Color { red }\n'
+                       'fn main() { paint(Color.red) paint(Paint.blue) match Paint.red { red { } } let h = Hidden.x let c = Colr.y }'),
+         ('a.mend', 'pub enum Color { red, green } enum Hidden { x } pub struct S { a: [2 of Hidden] } pub fn f(h: Hidden) { } '
+                    'pub fn paint(color: Color) { let Hidden = 1 let a = Hidden }'))
+
+
 class Positions(unittest.TestCase):
     def test_every_character_of_every_file(self):
         files = usual()
@@ -183,6 +190,16 @@ class Imports(unittest.TestCase):
             program(*files)
         return [f'{e.code} {e.source.at(e.span.start)} {e.message}' for e in caught.exception.errors]
 
+    def test_enumerations_of_other_files(self):
+        self.assertEqual(self.errors(*ENUMS), [
+            'E0503 1:15 Hidden is private to a.mend',
+            'E0502 1:23 a.mend has no function or type Colr, did you mean Color?',
+            'E0300 3:19 expected Color of a.mend, found Color',
+            'E0207 3:42 Color of a.mend has no case blue',
+            'E0210 3:54 this match of Color of a.mend also needs green, or else',
+            'E0504 a.mend:1:73 the public structure S mentions Hidden, which is private',
+            'E0504 a.mend:1:95 the public function f mentions Hidden, which is private'])
+
     def test_a_function_and_a_c_function_can_share_a_name(self):
         checked = program(('main.mend', 'import labs from "a.mend" import twice from "b.mend" fn main() { print(labs(-3)) print(twice(-3)) }'),
                           ('a.mend', 'pub fn labs(n: i64) -> i64 { return n }'),
@@ -243,7 +260,7 @@ class Imports(unittest.TestCase):
             with self.subTest(wanted):
                 error, = self.errors(('main.mend', f'import {wanted} from "a.mend" fn main() {{}}'),
                                      ('a.mend', 'pub fn length() {} pub fn size() {} pub struct Color { a: i64 } pub fn y() {} fn ad() {} fn largest2() {}'))
-                self.assertEqual(error.split('a.mend has ')[1], f'no function or structure {wanted}' + (f', did you mean {found}?' if found else ''))
+                self.assertEqual(error.split('a.mend has ')[1], f'no function or type {wanted}' + (f', did you mean {found}?' if found else ''))
 
 
 class Packages(unittest.TestCase):
@@ -349,6 +366,7 @@ class Rust(unittest.TestCase):
             usual(half='import main from "main.mend" import half from "lib/half.mend" import a as half, pick as b, b as c, b from "pick.mend" pub fn haft() {}'),
             usual(half='@deny(recursion, alloc) pub fn half(n: i64) -> i64 { return pick(n) } fn pick(n: i64) -> i64 { let a = new [n of 1] return half(n) + a[0] }'),
             usual(half='extern "a.h" fn f() @deny(io) pub fn half(n: i64) -> i64 { f() return n } struct S { a: [2 of S] } pub struct T { s: S }'),
+            ENUMS, [ENUMS[0], ('a.mend', ENUMS[1][1].replace(' enum H', ' pub enum H'))],
             [(name[4:], text) for name, text in Packages.TEXTS.items() if name.startswith('app/') and name != 'app/main.mend'][::-1],
             *([(name[4:], text.replace('from text', 'from b')) for name, text in Packages.TEXTS.items() if name.startswith('app/')][n:] + more
               for n in (0, 2) for more in ([], [('packages/a/packages/b/b.mend', 'import f as g from a pub fn f() {}')], [('packages/b/g.mend', 'extern "math.h" fn g()')]))]
@@ -426,7 +444,7 @@ class Rust(unittest.TestCase):
                     with self.subTest(before=before, command=command[-1]):
                         self.assertEqual(run('run', before + 'main.mend'), (0, 'é\n4\n2\n', ''))
                         self.assertEqual(run('run', before + 'c.mend')[:2], (0, '8\n'))
-                        self.assertIn('lib/half.mend has no function or structure a', run('check', before + 'bad.mend')[2])
+                        self.assertIn('lib/half.mend has no function or type a', run('check', before + 'bad.mend')[2])
                         # The terminal and an editor can open this path.
                         self.assertTrue(run('check', before + 'worse.mend')[2].startswith(before + 'lib/worse.mend:1:14: error[E0202]'))
                         found = json.loads(run('check', before + 'worse.mend', '--json')[2])

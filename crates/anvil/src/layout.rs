@@ -1,6 +1,6 @@
 //! Types and the space their values need, mirroring compiler/layout.py.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::rc::Rc;
 
@@ -13,6 +13,8 @@ pub const LIMIT: u64 = 1 << 28;
 pub const MOST_READ: i64 = 1 << 30;
 /// How many arrays of any length and files one structure can own, those of the structures inside it included.
 pub const MOST_OWNED: usize = 256;
+/// The most cases of one enumeration.
+pub const MOST_CASES: usize = 256;
 /// The only function that is part of the language. It takes and gives an f64.
 pub const SQUARE_ROOT: &str = "sqrt";
 
@@ -32,6 +34,8 @@ pub enum Type {
     Any(Rc<Type>),
     /// A structure, by name.
     Struct(Rc<str>),
+    /// An enumeration, by name. The IR only knows the numbers of its cases, as U8.
+    Enum(Rc<str>),
     /// An open file: its number, and what it is open for. It is owned in the same way as an array of any length, and is
     /// closed instead of freed.
     File,
@@ -138,6 +142,18 @@ impl Type {
         self.convertible().as_ref() == Some(from) || (self, from) == (&Type::I64, &Type::F64)
     }
 
+    /// The type in the IR, given the names of the enumerations. `parse` takes those for structures.
+    pub fn in_ir(&self, enums: &HashSet<&str>) -> Type {
+        match self {
+            Type::Enum(_) => Type::U8,
+            Type::Struct(name) if enums.contains(&**name) => Type::U8,
+            Type::Array(array) => Type::array_of(array.length, array.element.in_ir(enums)),
+            Type::Any(element) => Type::Any(element.in_ir(enums).into()),
+            Type::Ref(ty) => ty.in_ir(enums).reference(),
+            ty => ty.clone(),
+        }
+    }
+
     /// A type as written. Any other name is taken for a structure.
     pub fn parse(node: &TypeNode) -> Type {
         match node {
@@ -162,7 +178,7 @@ impl fmt::Display for Type {
             Type::Unit => f.write_str("unit"),
             Type::Array(array) => write!(f, "[{} of {}]", array.length, array.element),
             Type::Any(element) => write!(f, "[{element}]"),
-            Type::Struct(name) => f.write_str(name),
+            Type::Struct(name) | Type::Enum(name) => f.write_str(name),
             Type::File => f.write_str(FILE),
             Type::Ref(ty) => write!(f, "&{ty}"),
         }
@@ -194,7 +210,7 @@ pub type Sizes = HashMap<Rc<str>, Measure>;
 pub fn measure(ty: &Type, structs: &Sizes) -> Measure {
     let (size, align) = match ty {
         Type::I64 | Type::F64 => (8, 8),
-        Type::U8 | Type::Bool => (1, 1),
+        Type::U8 | Type::Bool | Type::Enum(_) => (1, 1),
         Type::File => (8, 4),
         // An address and a size. The elements of an array of any length are elsewhere.
         Type::Str | Type::Any(_) => (16, 8),

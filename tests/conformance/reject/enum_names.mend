@@ -1,0 +1,7 @@
+enum State { start }
+struct State { a: i64 }
+enum i64 { a }
+enum f { a }
+fn f() { }
+
+fn main() { let a = State.start }
