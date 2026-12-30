@@ -15,7 +15,7 @@ from pathlib import Path
 from compiler import anvil, checker, emit_c, ir, parsing, syntax
 from compiler.source import Diagnostic, Source
 from tests import generate, test_ranges
-from tests.test_conformance import CORPUS, frontend, interpret, native
+from tests.test_conformance import CORPUS, frontend, interpret, load, native
 
 CRATE = Path(__file__).resolve().parent.parent / 'crates/anvil'
 
@@ -41,7 +41,7 @@ class Differential(unittest.TestCase):
 
 def python_syntax(path):
     try:
-        return syntax.to_json(parsing.parse(Source.open(path)))
+        return syntax.to_json(parsing.parse(load(path)))
     except Diagnostic as error:
         return error.to_json()
 
@@ -65,7 +65,7 @@ def python_check(path):
                     visit(value)
 
     try:
-        source, types, uses = Source.open(path), [], []
+        source, types, uses = load(path), [], []
         visit(checker.check(parsing.parse(source)).functions)
         return {'schema': 'anvil-types/0', 'types': sorted(types), 'uses': sorted(uses)}
     except Diagnostic as error:
@@ -74,7 +74,7 @@ def python_check(path):
 
 def python_ir(path, emit=ir.to_json):
     try:
-        return emit(anvil.to_module(checker.check(parsing.parse(Source.open(path)))))
+        return emit(anvil.to_module(checker.check(parsing.parse(load(path)))))
     except Diagnostic as error:
         return error.to_json()
 
@@ -143,7 +143,7 @@ class RustParity(unittest.TestCase):
             for name, data in extra.items():
                 paths.append(Path(tmp) / f'{name}.mend')
                 paths[-1].write_bytes(data)
-            done = subprocess.run([str(CRATE / 'target/release/anvil-dump'), *flags, *map(str, paths)],
+            done = subprocess.run([str(CRATE / 'target/release/anvil-dump'), '--library', str(CORPUS / 'library'), *flags, *map(str, paths)],
                                   stdout=subprocess.PIPE, check=False)
             self.assertIn(done.returncode, (0, 1))
             lines = done.stdout.decode().splitlines()
@@ -190,7 +190,7 @@ class RustParity(unittest.TestCase):
             extra[f'owned_field{n}'] = f'fn main() {{ S(x: 1, y: {text}) print(S(x: {text})) }}'.encode()
             extra[f'owned_return{n}'] = f'fn main() {{ return {text} }}'.encode()
         for n, text in enumerate(('import', 'import a', 'import a from', 'import from "x.mend"', 'import from from "x.mend"', 'import a, from "x.mend"', 'import a, b "x.mend"',
-                                  'import a as from "x.mend"', 'import a as b from x', 'import as as as from "x.mend"', 'import a as fn from "x.mend"', 'import * from "x.mend"',
+                                  'import a as from "x.mend"', 'import a as b from x', 'import a from from', 'import a, b as c from x import d from x', 'import a from x.mend', 'import a from mut', 'import a from 1', 'import a from i64', 'import as as as from "x.mend"', 'import a as fn from "x.mend"', 'import * from "x.mend"',
                                   'import a from "x"', 'import a from "../x.mend"', 'import a from "/x.mend"', 'import a from "x\\n.mend"', 'import a from "a//x.mend"',
                                   'import a from ".mend"', 'import a from ""', 'import a from "x.mend" import b from "x.mend"', 'fn f() {} import a from "x.mend"',
                                   'pub', 'pub pub fn f() {}', 'pub fn f() {}', 'pub struct S { a: i64 }', 'pub struct', 'pub extern "a.h" fn f()', 'pub @deny(io) fn f() {}',

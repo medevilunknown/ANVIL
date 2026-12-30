@@ -2,7 +2,7 @@
 
 use crate::ast::{Block, Expr, ExprKind, Extern, Function, Import, Imported, Init, Name, Param, Program, Stmt, StmtKind, Struct, TypeNode};
 use crate::lexer::{tokenize, Kind, Token};
-use crate::source::{Diagnostic, Source, Span};
+use crate::source::{in_library, Diagnostic, Source, Span};
 
 /// Bounds recursion here and in every later pass over the tree.
 pub const MAX_DEPTH: usize = 128;
@@ -31,7 +31,14 @@ pub fn parse(source: &mut Source) -> Parsed<Program> {
     while programs.len() < source.count() {
         let (text, start) = source.text(programs.len());
         let program = file(text, start)?;
-        program.imports.iter().try_for_each(|item| source.request(&item.path))?;
+        let library = !programs.is_empty() && in_library(source.file_name(programs.len()));
+        for item in &program.imports {
+            if library && !in_library(&item.path) {
+                let message = "a file of the library can only import others of the library, by name";
+                return Err(Diagnostic::new("E0500", item.path_span, message));
+            }
+            source.request(&item.path)?;
+        }
         programs.push(program);
     }
     let mut programs = programs.into_iter();
@@ -189,13 +196,16 @@ impl Parser {
             names.push(Imported { span: name.span.to(alias.as_ref().map_or(name.span, |alias| alias.span)), name, alias });
         }
         if !self.at_word("from") {
-            return self.fail("expected from and the path of a file");
+            return self.fail("expected from and a library name or the path of a file");
         }
         self.at += 1;
-        let Token { kind: Kind::Str(path), span: path_span } = self.tokens[self.at].clone() else {
-            return self.fail("expected the path of a file in quotes");
+        let Token { kind, span: path_span } = self.tokens[self.at].clone();
+        let (path, valid) = match kind {
+            Kind::Name(name) => (name, true),
+            Kind::Str(path) => (path.clone(), is_header(&path) && path.ends_with(".mend")),
+            _ => return self.fail("expected a library name or the path of a file in quotes"),
         };
-        if !is_header(&path) || !path.ends_with(".mend") {
+        if !valid {
             let message = "a file to import is a relative path such as rows.mend, without ..";
             return Err(Diagnostic::new("E0500", path_span, message));
         }

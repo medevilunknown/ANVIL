@@ -13,7 +13,7 @@ from pathlib import Path
 from compiler import anvil as bootstrap, checker, emit_c, ir, lowering, parsing, syntax
 from compiler.source import Diagnostic, Source
 from tests.test_anvil import NO_COMPILER
-from tests.test_conformance import CORPUS
+from tests.test_conformance import CORPUS, load
 from tests.test_differential import CRATE, build_rust
 
 ANVIL = str(CRATE / 'target/release/anvil')
@@ -21,11 +21,11 @@ VALID = sorted((CORPUS / 'run').glob('*.mend')) + sorted(Path('examples').glob('
 
 
 def anvil(*args, **kwargs):
-    return subprocess.run([ANVIL, *map(str, args)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kwargs)
+    return subprocess.run([ANVIL, '--library', str(CORPUS / 'library'), *map(str, args)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kwargs)
 
 
 def tree(path):
-    return parsing.parse(Source.open(path))
+    return parsing.parse(load(path))
 
 
 @unittest.skipUnless(shutil.which('cargo'), 'cargo is not installed')

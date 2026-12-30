@@ -1,0 +1,3 @@
+struct Count { total: i64 }
+
+pub fn mine(count: Count) {}

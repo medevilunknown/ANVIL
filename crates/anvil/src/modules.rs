@@ -181,8 +181,7 @@ impl<'a> Resolver<'a> {
             let mut places = HashMap::new();
             for item in self.imports[number].clone() {
                 if self.source.numbered(&item.path).is_none() {
-                    let message = format!("cannot read {} in the folder of {}", item.path, self.source.file_name(0));
-                    self.fail("E0500", item.path_span, message);
+                    self.fail("E0500", item.path_span, self.source.missing(&item.path));
                 }
                 for name in &item.names {
                     self.take(number, &item.path, name, &mut places);

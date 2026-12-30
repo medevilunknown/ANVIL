@@ -209,6 +209,21 @@ class Imports(unittest.TestCase):
         found = self.errors(('main.mend', 'import a, T from "b.mend" fn f(t: T) -> T { return a(t, 1) } fn main() {}'))
         self.assertEqual(found, ['E0500 1:18 cannot read b.mend in the folder of main.mend'])
 
+    def test_a_program_without_a_library(self):
+        self.assertEqual(self.errors(('main.mend', 'import a from b fn main() { a() }')),
+                         ['E0500 1:15 cannot import b, because there is no library'])
+
+    def test_a_library_and_a_program_with_equal_names(self):
+        # The path b.mend and the name b are different files.
+        files = {('.', 'b.mend'): b'pub fn f() { print(1) }', ('l', 'b.mend'): b'import g from c pub fn f() { g() }',
+                 ('l', 'c.mend'): b'pub fn g() { print(2) }'}
+        source = Source('main.mend', b'import f from "b.mend" import f as g from b fn main() { f() g() }',
+                        lambda folder, name: files[str(folder), name], 'l')
+        checked = checker.check(parsing.parse(source))
+        self.assertEqual([(file.name, file.path) for file in source.files],
+                         [('main.mend', 'main.mend'), ('b.mend', 'b.mend'), ('b', 'l/b.mend'), ('c', 'l/c.mend')])
+        self.assertEqual(interpret(checked)[0], b'1\n2\n')
+
     def test_circles(self):
         def text(*names):
             return ' '.join(f'import f as {name} from "{name}.mend"' for name in names) + ' pub fn f() {}'
@@ -283,6 +298,30 @@ class Rust(unittest.TestCase):
                     with self.subTest(program=n, stage=stage):
                         self.assertEqual(json.loads(line), described(stage, paths[n]))
                 self.assertEqual(n + 1, len(programs))
+
+    def test_where_the_library_is(self):
+        """In lib next to the compiler, for a script and for an executable, unless --library says something else."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp).resolve()
+            shutil.copytree(CRATE.parent.parent / 'compiler', tmp / 'compiler')
+            (tmp / 'bin').mkdir()
+            shutil.copy(CRATE / 'target/release/anvil', tmp / 'bin')
+            (tmp / 'program.mend').write_text('import f from b fn main() { f() }')
+            for command in ([sys.executable, str(tmp / 'compiler/anvil.py')], [str(tmp / 'bin/anvil')]):
+                def run(*words):
+                    done = subprocess.run([*command, *words, 'program.mend'], cwd=tmp, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                    return done.returncode, done.stdout.decode(), done.stderr.decode()
+                with self.subTest(command[-1]):
+                    self.assertIn(f'cannot read b.mend in the library folder {tmp}/lib, choose another one', run('check')[2])
+                    for folder, text in ('lib', '1'), ('other', '2'):
+                        (tmp / folder).mkdir()
+                        (tmp / folder / 'b.mend').write_text(f'pub fn f() {{ print({text}) }}')
+                    self.assertEqual(run('run'), (0, '1\n', ''))
+                    self.assertEqual(run('run', '--library', 'other'), (0, '2\n', ''))
+                    self.assertEqual(run('run', '--library=other'), (0, '2\n', ''))
+                    self.assertEqual(run('check', '--library')[0], 2)
+                    for folder in 'lib', 'other':
+                        shutil.rmtree(tmp / folder)
 
     def test_command_lines(self):
         """Files are found from the folder of the first one, wherever the command runs."""

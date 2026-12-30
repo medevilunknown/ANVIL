@@ -1,0 +1,13 @@
+import Count, empty_count, add from counts
+
+pub fn counted(list: [i64]) -> Count {
+    let mut count = empty_count()
+    let mut i = 0
+    while i < list.len {
+        add(mut count, list[i])
+        i = i + 1
+    }
+    return count
+}
+
+pub fn from(start: i64) -> [i64] { return new [start, start + 1, start + 2] }

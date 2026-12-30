@@ -1,0 +1,16 @@
+// Names without quotes come from the library, paths in quotes from the program.
+import average, add as add_number, Count from counts
+import counted, from from lists
+import add, doubled from "library/counts.mend"
+
+fn show(count: Count) { print(average(count)) }
+
+fn main() {
+    let mut count = counted([1, 2, 3, 6])
+    show(count)
+    add_number(mut count, 13)
+    show(count)
+    print(add(2, 3))
+    print(doubled(4))
+    show(counted(from(7)))
+}

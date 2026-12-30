@@ -1,0 +1,6 @@
+import average, empty_count from counts
+
+fn main() {
+    print(1)
+    print(average(empty_count()))
+}

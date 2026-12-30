@@ -20,6 +20,8 @@ pub mod parser;
 pub mod ranges;
 pub mod source;
 
+use std::path::PathBuf;
+
 use modules::Reader;
 use source::{Diagnostic, Source};
 
@@ -44,8 +46,8 @@ pub enum Stage {
 /// JSON. The flag reports whether the program was accepted.
 ///
 /// The bytes are those of the first file. Others are read when it imports them.
-pub fn describe(file: &str, data: &[u8], stage: Stage) -> (bool, String) {
-    let mut source = Source::default();
+pub fn describe(file: &str, data: &[u8], library: Option<PathBuf>, stage: Stage) -> (bool, String) {
+    let mut source = Source::new(library);
     let read = source.open(file, data).and_then(|()| parser::parse(&mut source));
     let result = read.map_err(|error| vec![*error]).and_then(|mut program| match stage {
         Stage::Parse => Ok(json::program(&program, &source)),
