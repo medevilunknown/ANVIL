@@ -1,6 +1,8 @@
 """The Rust command line, against the corpus and the Python driver."""
 import json
 import os
+import random
+import re
 import shutil
 import signal
 import subprocess
@@ -22,6 +24,23 @@ VALID = sorted((CORPUS / 'run').glob('*.mend')) + sorted(Path('examples').glob('
 
 def anvil(*args, **kwargs):
     return subprocess.run([ANVIL, '--library', str(CORPUS / 'library'), *map(str, args)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kwargs)
+
+
+# Names, numbers, strings and operators.
+WORDS = re.compile(r'([A-Za-z_]\w*)|([0-9][\w.]*)|("[^"\n]*")|(==|!=|<=|>=|&&|\|\||[-+*/%<>])')
+FIXED = {'fn', 'let', 'mut', 'print', 'if', 'else', 'while', 'return', 'struct', 'new', 'move', 'import', 'pub', 'from', 'as', 'deny',
+         'assume', 'test', 'extern'}
+
+
+def swapped(text, rng):
+    """The program with one to three words replaced by others of the same kind, so that most of them still parse."""
+    found = [word for word in WORDS.finditer(text) if word.group() not in FIXED]
+    for word in sorted(rng.sample(found, min(len(found), rng.randint(1, 3))), key=lambda word: -word.start()):
+        same = [other.group() for other in found if other.lastindex == word.lastindex]
+        if word.lastindex == 1:
+            same += ['i64', 'f64', 'u8', 'bool', 'str', 'true', 'false']
+        text = text[:word.start()] + rng.choice(same) + text[word.end():]
+    return text
 
 
 def tree(path):
@@ -61,6 +80,24 @@ class RustDriver(unittest.TestCase):
                 done = anvil('run', path, '--json')
                 self.assertEqual((done.returncode, done.stdout), (1, b''))
                 self.assertEqual(json.loads(done.stderr), caught.exception.to_json())
+
+    def test_programs_with_swapped_words(self):
+        """Mistakes that nobody thought of get the same errors from both, and what is accepted the same C."""
+        rng, texts = random.Random(1), [path.read_bytes().decode('utf8') for path in [*VALID, *sorted((CORPUS / 'reject').glob('*.mend'))]]
+        paths = [self.write(swapped(rng.choice(texts), rng), f'{n}.mend') for n in range(3000)]
+        accepted = 0
+        with ThreadPoolExecutor(4) as pool:
+            for path, done in zip(paths, pool.map(lambda path: anvil('emit-c', path, '--json'), paths)):
+                with self.subTest(path.read_text(encoding='utf8')):
+                    try:
+                        expected = emit_c.emit(ir.used(bootstrap.to_module(checker.check(tree(path)))))
+                    except Diagnostic as error:
+                        self.assertEqual((done.returncode, done.stdout), (1, b''))
+                        self.assertEqual(json.loads(done.stderr), error.to_json())
+                    else:
+                        self.assertEqual((done.returncode, done.stdout.decode()), (0, expected))
+                        accepted += 1
+        self.assertGreater(accepted, 100)
 
     def test_emitted_stages_match_the_bootstrap(self):
         odd = self.write('fn main() { print("\\"\\\\ é 😀 \\u0001\\u007f \\n\\t") if 1 < 2 && true { print(-1) } }')

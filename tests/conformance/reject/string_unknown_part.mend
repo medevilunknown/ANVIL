@@ -1,0 +1,6 @@
+fn main() {
+    let mut text = "abc"
+    // The unknown field is one error, and nothing is said about its length.
+    text.size.len = 2
+    print(text)
+}
