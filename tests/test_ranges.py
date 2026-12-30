@@ -252,6 +252,81 @@ def loops(seed):
                       *(f'print(step(mut list, {n}))' for n in (number(), number())), '}'])
 
 
+
+def lengths(seed):
+    """A program about arrays with any length, which it compares with numbers, follows with counters and replaces."""
+    pick = random.Random(seed)
+    names, arrays = ['i', 'j', 'n'], ['a', 'b', 'own', 'two', 't.list', 't.more']
+
+    def size():
+        return pick.choice([pick.choice(arrays) + '.len', pick.choice(arrays) + '.len', *names, str(pick.randint(0, 5))])
+
+    def near(value):
+        return value if pick.random() < .6 else f'{value} {pick.choice("+-")} {pick.randint(1, 2)}'
+
+    def fresh():
+        # Without a limit, a program could need too much memory.
+        return f'new [some({near(size())}) of 1]' if pick.random() < .5 else f'new [{pick.choice(["a.len", "own.len", "3", "4"])} of 1]'
+
+    def changes():
+        return [f'own = {fresh()}', f'two = {fresh()}', f't.list = {fresh()}', f't.more = {fresh()}', 'change(mut t, n)', 'change(mut t, 0)',
+                't = Text(list: new a, more: new own)', 'let old = move own own = move two two = move old']
+
+    def tested(name, array):
+        """Test an index, maybe change something that matters, and use the index."""
+        short = f'new [{pick.randint(0, 2)} of 1]'
+        replaced = {'own': [f'own = {short}', 'let old = move own own = move two two = move old'], 'two': [f'two = {short}'],
+                    't.list': [f't.list = {short}', 'change(mut t, 0)', f't = Text(list: {short}, more: new own)'],
+                    't.more': [f't.more = {short}', f't = Text(list: new a, more: {short})']}.get(array, [''])
+        between = pick.choice(['', pick.choice(replaced), pick.choice(replaced), f'{name} = {name} + {pick.randint(1, 3)}', f'{name} = {near(size())}'])
+        below, start = f'{near(name)} {pick.choice(["<", "<", "<="])} {array}.len', pick.choice(['', '', f'{name} = {pick.randint(0, 4)}'])
+        fits = f'{name} >= 0 && {below}'
+        use = f'{pick.choice([array] * 5 + arrays)}[{near(name)}] = i'
+        return [start, *pick.choice([
+            [f'if {fits} {{', between, use, '}'], [f'if {fits} {{', between, use, '}'],
+            [f'if {name} >= 0 {{', f'fits = {below}', between, 'if fits {', use, '}', '}'],
+            [f'fits = {condition(0)}', f'fits = {fits}', between, 'if fits {', use, '}'],
+            [f'if {name} >= 0 {{', f'fits = {below}', f'fits = {condition(0)}', 'if fits {', use, '}', '}']])]
+
+    def condition(depth=2):
+        if depth and pick.random() < .4:
+            return f'({condition(depth - 1)} {pick.choice(["&&", "||"])} {condition(depth - 1)})'
+        text = f'{near(pick.choice(names))} {pick.choice(["<", "<", "<=", ">", ">=", "==", "!="])} {near(size())}'
+        return f'!({text})' if pick.random() < .2 else text
+
+    def statements(depth):
+        lines = []
+        for _ in range(pick.randint(1, 4)):
+            name, other, array, kind = pick.choice(names), pick.choice(names), pick.choice(arrays), pick.random()
+            if depth and kind < .25:
+                step = pick.choice([f'{name} = {name} + 1'] * 3 + [f'{name} = {name} + 1 {other} = {other} + 1', f'{name} = {near(size())}'])
+                lines += [pick.choice([f'{name} = 0', f'{name} = {other}', '']),
+                          f'while {name} {pick.choice(["<", "<", "<=", "!="])} {near(size())} {pick.choice(["", "&& " + condition(0)])} {{',
+                          *statements(depth - 1), step, '}']
+            elif depth and kind < .45:
+                lines += [f'if {condition()} {{', *statements(depth - 1), pick.choice(['', '', 'return i']), '}']
+            elif kind < .75:
+                lines += tested(name, array)
+            elif kind < .78:
+                lines.append(f'{array}[{near(name)}] = {pick.choice(arrays)}[{near(other)}]')
+            elif kind < .87:
+                lines.append(f'{name} = {near(size())}')
+            else:
+                lines.append(pick.choice(changes()))
+        # The same name can be used only once in a function.
+        return [line.replace('old', f'old{pick.getrandbits(40)}') for line in lines]
+
+    return '\n'.join(['struct Text { list: [i64], more: [i64] }',
+                      'fn some(n: i64) -> i64 { if n < 0 { return 0 } if n > 9 { return 9 } return n }',
+                      f'fn change(mut t: Text, n: i64) {{ {pick.choice(["t.list = new [some(n) of 2]"] * 2 + ["t.more = new [1 of 2]"])} }}',
+                      'fn step(mut a: [i64], mut b: [i64], n0: i64) -> i64 {',
+                      f'let mut i = {pick.choice(["0", "0", "n0"])} let mut j = {pick.choice(["0", "0", "a.len"])} let mut n = n0 let mut fits = false',
+                      'let mut own = new [a.len of 0] let mut two = new [2 of 0] let mut t = Text(list: new [5 of 0], more: new b)',
+                      *statements(3), 'return i + j', '}',
+                      'fn main() {', *(f'if true {{ let mut a = [{pick.randint(1, 6)} of 1] let mut b = [{pick.randint(1, 6)} of 2] print(step(mut a, mut b, {n})) }}'
+                                       for n in (0, pick.randint(-2, 6))), '}'])
+
+
 class Ranges(unittest.TestCase):
     def test_the_result_of_each_operation(self):
         pairs = [(a, b) for a, b in itertools.product(EDGES, EDGES) if a <= b]
@@ -279,10 +354,16 @@ class Ranges(unittest.TestCase):
             ('one too far', 'let mut i = 0 while i < a.len { a[i] = a[i + 1] i = i + 1 }', ['index']),
             ('an unknown start', 'let mut i = n while i < a.len { a[i] = 0 i = i + 1 }', ['index']),
             ('two loops', 'let mut i = 0 while i < 10 { let mut j = i while j < 10 { a[j] = i * j j = j + 1 } i = i + 1 }', []),
-            ('a condition with two parts', 'if n >= 0 && n < 10 { a[n] = 1 }', ['index']),
+            ('a condition with two parts', 'if n >= 0 && n < 10 { a[n] = 1 }', []),
+            ('one of two', 'if n >= 0 || n < 10 { a[n] = 1 }', ['index']),
+            ('neither of two', 'if n < 0 || n > 9 { return } a[n] = 1', []),
+            ('not both', 'if !(n >= 0 && n < 10) { return } a[n] = 1', []),
+            ('conditions inside each other', 'if (n == 3 || n > 4 && n < 8) && n != 9 { a[n] = 1 }', []),
+            ('a condition with a name', 'let fits = n >= 0 && n < 10 if fits { a[n] = 1 }', []),
+            ('a condition that is too old', 'let mut m = n let fits = m >= 0 && m < 10 m = g(n) if fits { a[m] = 1 }', ['index']),
             ('two conditions', 'if n >= 0 { if n < 10 { a[n] = 1 } }', []),
             ('the same index again', 'a[n] = 1 a[n] = 2', ['index']),
-            ('an index that changed', 'let mut i = n a[i] = 1 i = n a[i] = 2 i = g(n) a[i] = 3', ['index'] * 3),
+            ('an index that changed', 'let mut i = n a[i] = 1 i = n a[i] = 2 i = g(n) a[i] = 3', ['index'] * 2),
             ('a remainder', 'if n >= 0 { a[n % 10] = 1 }', []),
             ('a negative remainder', 'a[n % 10] = 1', ['index']),
             ('division', 'print(n / 2) if n != 0 { print(10 / n) }', ['div']),
@@ -303,14 +384,32 @@ class Ranges(unittest.TestCase):
 
     def test_checks_for_an_array_of_any_length(self):
         for name, body, expected in [
-            ('every element', 'let mut i = 0 while i < a.len { a[i] = i i = i + 1 }', ['index']),
-            ('backwards', 'let mut i = a.len while i > 0 { i = i - 1 a[i] = i }', ['index']),
+            ('every element', 'let mut i = 0 while i < a.len { a[i] = i i = i + 1 }', []),
+            ('one too many', 'let mut i = 0 while i <= a.len { a[i] = i i = i + 1 }', ['index']),
+            ('the next one', 'let mut i = 0 while i < a.len { print(a[i + 1]) i = i + 1 }', ['index']),
+            ('neighbours', 'let mut i = 0 while i < a.len - 1 { a[i] = a[i + 1] i = i + 1 }', []),
+            ('an unknown start', 'let mut i = b[0] while i < a.len { a[i] = i i = i + 1 }', ['index', 'index']),
+            ('a name for the length', 'let n = a.len let mut i = 0 while i < n { a[i] = i i = i + 1 }', []),
+            ('two arrays', 'let mut i = 0 while i < a.len { a[i] = b[i] i = i + 1 }', ['index']),
+            ('two arrays of the same length', 'if a.len != b.len { return } let mut i = 0 while i < a.len { a[i] = b[i] i = i + 1 }', []),
+            ('a counter', 'let mut i = 0 let mut n = 0 while i < a.len { if a[i] > 0 { n = n + 1 } i = i + 1 }', []),
+            ('a counter that is too fast', 'let mut i = 0 let mut n = 0 while i < a.len { n = n + 2 i = i + 1 }', ['add']),
+            ('a counter as an index', 'let mut i = 0 let mut n = 0 while i < a.len { if a[i] > 0 { a[n] = a[i] n = n + 1 } i = i + 1 }', []),
+            ('tested before the loop', 'let mut i = b[0] let end = b[1] if i < 0 || end > a.len { return } while i < end { a[i] = 0 i = i + 1 }', ['index'] * 2),
+            ('a new array', 'let mut c = new [a.len of 0] let mut i = 0 while i < a.len { c[i] = a[i] i = i + 1 }', []),
+            ('another array', 'let mut c = new [9 of 0] c = new [a.len of 0] c[8] = 1', ['index']),
+            ('a shorter array', 'let mut c = new [9 of 0] c[8] = 1 c = new [8 of 0] c[8] = 1', ['index']),
+            ('a field', 'let mut t = Text(list: new [a.len of 0], n: 0) let mut i = 0 while i < t.list.len { t.list[i] = i i = i + 1 }', []),
+            ('a field that was changed', 'let mut t = Text(list: new [9 of 0], n: 0) t.list = new [a.len of 0] t.list[8] = 1', ['index']),
+            ('a field that a call can change', 'let mut t = Text(list: new [9 of 0], n: 0) t.list[8] = 1 change(mut t) t.list[8] = 1', ['index']),
+            ('backwards', 'let mut i = a.len while i > 0 { i = i - 1 a[i] = i }', []),
             ('a literal', 'print(a[0]) print(a[9])', ['index'] * 2),
             ('the length is not negative', 'print(-a.len) print(a.len - 1)', []),
             ('the length can be large', 'print(a.len + 1)', ['add']),
         ]:
             with self.subTest(name):
-                text = 'fn f(mut a: [i64]) { %s } fn main() { let mut a = [10 of 0] f(mut a) }'
+                text = ('struct Text { list: [i64], n: i64 } fn f(mut a: [i64], b: [i64]) { %s } fn change(mut t: Text) { t.list = new [1 of 0] } '
+                        'fn main() { let mut a = [10 of 0] f(mut a, [2, 3]) }')
                 self.assertEqual(kept(text % body), expected)
 
     def test_no_check_that_is_left_out_ever_fails(self):
@@ -328,6 +427,31 @@ class Ranges(unittest.TestCase):
         # The programs have to use what is tested here.
         self.assertGreater(left_out, 100_000)
         self.assertGreater(stopped, 500)
+
+    def lengths(self, seeds):
+        """Several tests, so that they can run side by side."""
+        left_out = finished = 0
+        for text in map(lengths, seeds):
+            machine = Machine(text)
+            try:
+                machine.call('main', [])
+                finished += 1
+            except Stop:
+                pass
+            except AssertionError as error:
+                self.fail(f'{error}\n{text}')
+            left_out += machine.left_out
+        self.assertGreater(left_out, 10_000)
+        self.assertGreater(finished, 100)
+
+    def test_no_check_that_needs_a_length_ever_fails_1(self):
+        self.lengths(range(500))
+
+    def test_no_check_that_needs_a_length_ever_fails_2(self):
+        self.lengths(range(500, 1000))
+
+    def test_no_check_that_needs_a_length_ever_fails_3(self):
+        self.lengths(range(1000, 1500))
 
     def test_programs_behave_the_same_with_all_checks(self):
         def ends(text):
