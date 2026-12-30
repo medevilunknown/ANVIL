@@ -1,0 +1,30 @@
+struct Label { name: str }
+fn change(mut bytes: [u8]) { }
+fn take(move bytes: [u8]) { }
+fn look(bytes: [u8]) { }
+fn give(text: str) -> [u8] { return text.bytes }
+fn main() {
+    let mut text = "abc"
+    let mut label = Label(name: "abc")
+    text.bytes[0] = u8(65)
+    text.bytes = [u8(1)]
+    text.bytes.len = 2
+    label.name.bytes[0] = u8(65)
+    change(mut text.bytes)
+    change(mut label.name.bytes)
+    take(move text.bytes)
+    take(text.bytes)
+    take("abc".bytes)
+    let part = text.bytes
+    let other = [text.bytes]
+    look(text)
+    look("abc")
+    print(text.len)
+    print(text[0])
+    print(text.bytes)
+    print(text.bytes[-1])
+    print("abc".size)
+    print(text.bytes.size)
+    let five = 5
+    print(five.bytes)
+}

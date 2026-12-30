@@ -2,7 +2,7 @@
 
 Start here in a new session, after `python3 -m tests.parallel`.
 
-1. Bytes reach C as arrays of `u8`. Decide how text does: C wants `char *` with a zero at the end, and a `str` is a constant without operations. A C function that changes a number of its caller, as in `unsigned long *size`, also still needs an adapter. The gaps in calling C are in [STATUS](STATUS.md).
+1. Bytes reach C as arrays of `u8`. So does a string, as `text.bytes`. Decide how C gets text as `char *` with a zero at the end, which many functions want. A C function that changes a number of its caller, as in `unsigned long *size`, also still needs an adapter. The gaps in calling C are in [STATUS](STATUS.md).
 2. `ranges.py` leaves out checks. It looks at one function at a time, so a function that tests its arguments and stops the program tells its caller nothing. It does not know `row * columns + column`, and it knows nothing about fields that are numbers, such as `text.used`. In `wc` counters in a structure are most of what checks cost.
 3. ([issue 9](https://github.com/medevilunknown/ANVIL/issues/9)) Decide how people get the Rust version: prebuilt executables from CI, and whether Mend pins a binary, a crate or keeps the Python copy. The Python version works offline without a build, so it stays pinned until this is settled.
 4. The five steps of [Mend RFC 0006](https://github.com/medevilunknown/Mend/blob/main/docs/rfcs/0006-memory.md) are built. An array cannot have elements that own something, such as a list of texts. That needs a loop to free it, a value for a place that was given away, and an answer to what `a[i] = move b` does with the old element. Wait for a program that needs it. `@assume(no free)` could be tested like `no alloc`.

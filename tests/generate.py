@@ -71,6 +71,8 @@ class Generator:
         if view(ty):
             if known and pick.random() < .5:
                 return pick.choice(known)
+            if ty == '[u8]' and pick.random() < .3:
+                return f'{self.expression("str", scope, max(depth - 1, 0))}.bytes'
             return self.owned(ty, scope, depth) if pick.random() < .3 else self.expression(self.fixed(ty), scope, depth)
         if ty in OWNING:
             return pick.choice(known) if known and pick.random() < .7 else self.owned(ty, scope, depth)
@@ -120,6 +122,8 @@ class Generator:
                 return f'{pick.choice(looks)}.len'
             if pick.random() < .05:
                 return f'{sub(pick.choice([c for c in COMPOSITES if c[0] == "["]))}.len'
+            if pick.random() < .03:
+                return f'{sub("str")}.bytes.len'
             if pick.random() < .1:
                 return f'-({sub(ty)})'
             if pick.random() < .1:
@@ -138,6 +142,8 @@ class Generator:
                 return f'sqrt({sub(ty)})'
             return f'-({sub(ty)})' if pick.random() < .1 else f'({sub(ty)} {pick.choice("+-*/")} {sub(ty)})'
         if ty == 'u8':
+            if pick.random() < .05:
+                return f'{pick.choice([chr(34) + "abc" + chr(34), sub("str")])}.bytes[{self.index(None, scope, 0)}]'
             # Mostly numbers that fit. The checker rejects a literal that does not, so a literal gets an operator.
             return f'u8(0 + {sub("i64")})' if pick.random() < .1 else f'u8(({sub("i64")} % 100) + {pick.randint(99, 156)})'
         if ty == 'bool':
@@ -176,7 +182,8 @@ class Generator:
             return f'new [{length} of {self.expression(split(ty)[1], scope, depth)}]'
         looks = [n for n, (t, _) in scope.items() if t == ty]
         looks += [self.reach(n, steps, scope, 0) for n, (t, _) in scope.items() if t in OWNING for steps in self.ways(t, ty)]
-        return 'new ' + (pick.choice(looks) if looks and kind < .8 else self.array(self.fixed(ty), scope, depth))
+        return 'new ' + (pick.choice(looks) if looks and kind < .8 else f'{self.expression("str", scope, 0)}.bytes' if ty == '[u8]' and kind < .9
+                         else self.array(self.fixed(ty), scope, depth))
 
     def array(self, ty, scope, depth):
         length, element = split(ty)
@@ -362,7 +369,7 @@ def mutate(text, seed):
     junk = ['(', ')', '{', '}', '"', '\\', '-', '<', '&', '9' * 19, '08', 'let', 'if', 'else', 'return',
             'é', '\t', '\n', '//', ',', '\\ud800', '->', 'fn', '=', '!', '\0', '\u00a0', '@', '@deny(io)', '@deny(',
             '[', ']', '.', '.len', ' of ', '[0]', '[2 of ', '[]', '[0 of 1]',
-            'struct', 'struct S {', 'mut ', 'move ', 'new ', 'new [', 'a:', ': ', 'Pair(', '.a', ' = ', 'u8(', 'i64(', 'f64(', 'sqrt(', '.5', '1.5', '2.', 'e9', '1.0e-', '1.5e999', '0.1e-9']
+            'struct', 'struct S {', 'mut ', 'move ', 'new ', 'new [', 'a:', ': ', 'Pair(', '.a', '.bytes', '.bytes[0]', ' = ', 'u8(', 'i64(', 'f64(', 'sqrt(', '.5', '1.5', '2.', 'e9', '1.0e-', '1.5e999', '0.1e-9']
     for _ in range(pick.randint(1, 3)):
         at, size = pick.randrange(len(text) + 1), pick.choice([0, 0, 1, 5])
         text = text[:at] + pick.choice(junk) + text[at + size:]

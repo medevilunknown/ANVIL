@@ -525,6 +525,10 @@ impl Lowerer<'_> {
                 let index = self.value(index);
                 return self.compute(Op::Index(base, index), self.facts.types[&node.span].clone().reference(), node.span);
             }
+            ExprKind::Field { base, .. } if self.facts.types[&base.span] == Type::Str => {
+                let text = self.value(base);
+                return self.compute(Op::Bytes(text), self.facts.types[&node.span].clone().reference(), node.span);
+            }
             ExprKind::Field { base, name } => {
                 let place = self.reference(base);
                 let Type::Struct(owner) = &self.facts.types[&base.span] else {

@@ -167,6 +167,8 @@ pub enum Op {
     View(Register),
     /// What a view added.
     Length(Register),
+    /// Refer to the bytes of a str, which never change and are never freed.
+    Bytes(Register),
     /// Make an array of so many elements with one value. An array or structure is given by reference.
     New(Register, Register),
     /// Copy the array of any length that a register refers to.
@@ -215,6 +217,7 @@ impl Op {
             Op::Copy(..) => "copy",
             Op::View(_) => "view",
             Op::Length(_) => "length",
+            Op::Bytes(_) => "bytes",
             Op::New(..) => "new",
             Op::Clone(_) => "clone",
             Op::Take(_) => "take",
@@ -229,7 +232,7 @@ impl Op {
     pub fn args(&self) -> Vec<Register> {
         match self {
             Op::Const(_) | Op::Load(_) | Op::Address(_) | Op::Result | Op::Take(_) | Op::Free(_) => Vec::new(),
-            Op::Store(_, arg) | Op::Neg(arg) | Op::Not(arg) | Op::Print(arg) => vec![*arg],
+            Op::Store(_, arg) | Op::Neg(arg) | Op::Not(arg) | Op::Print(arg) | Op::Bytes(arg) => vec![*arg],
             Op::View(arg) | Op::Length(arg) | Op::NegFraction(arg) | Op::SquareRoot(arg) | Op::Round(arg) | Op::Truncate(arg) => vec![*arg],
             Op::Drop(arg) | Op::Part(arg, _) | Op::Clone(arg) | Op::Read(arg) | Op::Narrow(arg) | Op::Widen(arg) => vec![*arg],
             Op::Binary(_, left, right) | Op::Fraction(_, left, right) => vec![*left, *right],
@@ -622,6 +625,7 @@ impl Validator<'_> {
             Op::Not(_) => (vec![Type::Bool], Type::Bool),
             Op::Narrow(_) => (vec![Type::I64], Type::U8),
             Op::Widen(_) => (vec![Type::U8], Type::I64),
+            Op::Bytes(_) => (vec![Type::Str], Type::Any(Type::U8.into()).reference()),
             Op::Print(_) if matches!(args[0], Type::Ref(_) | Type::Any(_)) => return Err(format!("print of {}", args[0])),
             Op::Print(_) => (args.clone(), Type::Unit),
             Op::Address(slot) => match self.slot(*slot)? {

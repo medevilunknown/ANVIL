@@ -153,6 +153,8 @@ class Machine:
                     'gt': a[0] > a[-1], 'ge': a[0] >= a[-1]}[op]
         elif op in ('widen', 'view'):
             return a[0]
+        elif op == 'bytes':
+            return [list(a[0].encode('utf8'))], 0
         elif op == 'length':
             return len(a[0][0][a[0][1]])
         elif op == 'narrow':
@@ -256,7 +258,8 @@ def loops(seed):
 def lengths(seed):
     """A program about arrays with any length, which it compares with numbers, follows with counters and replaces."""
     pick = random.Random(seed)
-    names, arrays = ['i', 'j', 'n'], ['a', 'b', 'own', 'two', 't.list', 't.more']
+    names, arrays = ['i', 'j', 'n'], ['a', 'b', 'own', 'two', 't.list', 't.more', 's.bytes']
+    texts = ['""', '"a"', '"abcd"', '"h\u00e9"']
 
     def size():
         return pick.choice([pick.choice(arrays) + '.len', pick.choice(arrays) + '.len', *names, str(pick.randint(0, 5))])
@@ -264,29 +267,36 @@ def lengths(seed):
     def near(value):
         return value if pick.random() < .6 else f'{value} {pick.choice("+-")} {pick.randint(1, 2)}'
 
+    def use(array, at, value='i'):
+        return f'print({array}[{at}])' if array == 's.bytes' else f'{array}[{at}] = {value}'
+
+    def element(array, at):
+        return f'i64({array}[{at}])' if array == 's.bytes' else f'{array}[{at}]'
+
     def fresh():
         # Without a limit, a program could need too much memory.
         return f'new [some({near(size())}) of 1]' if pick.random() < .5 else f'new [{pick.choice(["a.len", "own.len", "3", "4"])} of 1]'
 
     def changes():
         return [f'own = {fresh()}', f'two = {fresh()}', f't.list = {fresh()}', f't.more = {fresh()}', 'change(mut t, n)', 'change(mut t, 0)',
-                't = Text(list: new a, more: new own)', 'let old = move own own = move two two = move old']
+                't = Text(list: new a, more: new own)', f's = {pick.choice(texts)}', 'let old = move own own = move two two = move old']
 
     def tested(name, array):
         """Test an index, maybe change something that matters, and use the index."""
         short = f'new [{pick.randint(0, 2)} of 1]'
         replaced = {'own': [f'own = {short}', 'let old = move own own = move two two = move old'], 'two': [f'two = {short}'],
                     't.list': [f't.list = {short}', 'change(mut t, 0)', f't = Text(list: {short}, more: new own)'],
-                    't.more': [f't.more = {short}', f't = Text(list: new a, more: {short})']}.get(array, [''])
+                    't.more': [f't.more = {short}', f't = Text(list: new a, more: {short})'],
+                    's.bytes': [f's = {pick.choice(texts)}']}.get(array, [''])
         between = pick.choice(['', pick.choice(replaced), pick.choice(replaced), f'{name} = {name} + {pick.randint(1, 3)}', f'{name} = {near(size())}'])
         below, start = f'{near(name)} {pick.choice(["<", "<", "<="])} {array}.len', pick.choice(['', '', f'{name} = {pick.randint(0, 4)}'])
         fits = f'{name} >= 0 && {below}'
-        use = f'{pick.choice([array] * 5 + arrays)}[{near(name)}] = i'
+        used = use(pick.choice([array] * 5 + arrays), near(name))
         return [start, *pick.choice([
-            [f'if {fits} {{', between, use, '}'], [f'if {fits} {{', between, use, '}'],
-            [f'if {name} >= 0 {{', f'fits = {below}', between, 'if fits {', use, '}', '}'],
-            [f'fits = {condition(0)}', f'fits = {fits}', between, 'if fits {', use, '}'],
-            [f'if {name} >= 0 {{', f'fits = {below}', f'fits = {condition(0)}', 'if fits {', use, '}', '}']])]
+            [f'if {fits} {{', between, used, '}'], [f'if {fits} {{', between, used, '}'],
+            [f'if {name} >= 0 {{', f'fits = {below}', between, 'if fits {', used, '}', '}'],
+            [f'fits = {condition(0)}', f'fits = {fits}', between, 'if fits {', used, '}'],
+            [f'if {name} >= 0 {{', f'fits = {below}', f'fits = {condition(0)}', 'if fits {', used, '}', '}']])]
 
     def condition(depth=2):
         if depth and pick.random() < .4:
@@ -308,7 +318,7 @@ def lengths(seed):
             elif kind < .75:
                 lines += tested(name, array)
             elif kind < .78:
-                lines.append(f'{array}[{near(name)}] = {pick.choice(arrays)}[{near(other)}]')
+                lines.append(use(array, near(name), element(pick.choice(arrays), near(other))))
             elif kind < .87:
                 lines.append(f'{name} = {near(size())}')
             else:
@@ -322,6 +332,7 @@ def lengths(seed):
                       'fn step(mut a: [i64], mut b: [i64], n0: i64) -> i64 {',
                       f'let mut i = {pick.choice(["0", "0", "n0"])} let mut j = {pick.choice(["0", "0", "a.len"])} let mut n = n0 let mut fits = false',
                       'let mut own = new [a.len of 0] let mut two = new [2 of 0] let mut t = Text(list: new [5 of 0], more: new b)',
+                      f'let mut s = {pick.choice(texts)}',
                       *statements(3), 'return i + j', '}',
                       'fn main() {', *(f'if true {{ let mut a = [{pick.randint(1, 6)} of 1] let mut b = [{pick.randint(1, 6)} of 2] print(step(mut a, mut b, {n})) }}'
                                        for n in (0, pick.randint(-2, 6))), '}'])
@@ -405,10 +416,15 @@ class Ranges(unittest.TestCase):
             ('backwards', 'let mut i = a.len while i > 0 { i = i - 1 a[i] = i }', []),
             ('a literal', 'print(a[0]) print(a[9])', ['index'] * 2),
             ('the length is not negative', 'print(-a.len) print(a.len - 1)', []),
+            ('a string', 'let s = "abc" let mut i = 0 while i < s.bytes.len { print(s.bytes[i]) i = i + 1 } print(s.bytes[2])', []),
+            ('past the end of a string', 'let s = "h\u00e9" print(s.bytes[2]) print(s.bytes[3])', ['index']),
+            ('another string', 'let mut s = "abc" let mut i = 0 while i < s.bytes.len { s = "ab" print(s.bytes[i]) i = i + 1 }', ['index']),
+            ('a string that is not known', 'let s = some() if s.bytes.len > 1 { print(s.bytes[1]) } print(s.bytes[1])', ['index']),
+            ('a string and an array', 'let s = "abc" let mut i = 0 while i < a.len { print(s.bytes[i]) i = i + 1 }', ['index']),
             ('the length can be large', 'print(a.len + 1)', ['add']),
         ]:
             with self.subTest(name):
-                text = ('struct Text { list: [i64], n: i64 } fn f(mut a: [i64], b: [i64]) { %s } fn change(mut t: Text) { t.list = new [1 of 0] } '
+                text = ('struct Text { list: [i64], n: i64 } fn f(mut a: [i64], b: [i64]) { %s } fn change(mut t: Text) { t.list = new [1 of 0] } fn some() -> str { return "abc" } '
                         'fn main() { let mut a = [10 of 0] f(mut a, [2, 3]) }')
                 self.assertEqual(kept(text % body), expected)
 
