@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use crate::ast::Program;
 use crate::ir::{self, Extern, Instruction, Module, Op};
 use crate::layout::{measure, measure_all, Sizes, Type};
-use crate::modules::Reader;
+use crate::modules::{plain, Reader};
 use crate::source::{Diagnostic, Source};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -361,6 +361,23 @@ pub fn reason(step: &Step<'_>, last: bool) -> String {
         Op::New(..) | Op::Clone(_) => format!("{name} makes a new array"),
         _ => format!("{name} prints"),
     }
+}
+
+/// One line for each public function of the first file. Without positions, it changes only when an effect does.
+pub fn public_text(program: &Program, module: &Module) -> String {
+    let summary = summarize(module);
+    let public: HashSet<_> = program.functions.iter().filter(|f| f.public).map(|f| &*f.name.text).collect();
+    let mut lines = Vec::new();
+    for (n, function) in module.functions.iter().enumerate() {
+        if !public.contains(&*function.name) || plain(&function.name) != function.name {
+            continue;
+        }
+        let mut parts: Vec<_> = summary.of(n).iter().map(|(effect, _)| effect.name().to_string()).collect();
+        let trusted = summary.foreign(n).into_iter().filter(|e| !e.assumes.is_empty());
+        parts.extend(trusted.map(|e| format!("trusts {}: {}", plain(&e.name), e.claims())));
+        lines.push(format!("{}: {}", function.name, if parts.is_empty() { "none".into() } else { parts.join(", ") }));
+    }
+    lines.join("\n")
 }
 
 /// The summary as text, for people. The source text gives each step its position.

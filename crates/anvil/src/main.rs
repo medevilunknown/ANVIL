@@ -13,7 +13,7 @@ use anvil::{effects, emit_c, json, parser};
 
 const HELP: &str = "\
 usage: anvil ACTION FILE.mend [--json] [--cc CC] [--with FILE.c] [--lib NAME] [--library FOLDER]
-             [--test-claims] [--keep-checks]
+             [--test-claims] [--keep-checks] [--public]
 
 actions:
   check     validate without running anything
@@ -31,6 +31,7 @@ options:
   --with FILE.c  compile this C file into the program. Can be repeated
   --lib NAME     link this library, such as m. Can be repeated
   --library FOLDER  where imports without quotes are found, defaults to lib next to the folder of this program
+  --public       for effects: one line for each public function of the file, which needs no main
   --test-claims  stop if a C function writes output or allocates although it is assumed not to, and report what was tested
   --keep-checks  keep the checks that are proven unnecessary. The program must behave the same
 ";
@@ -58,6 +59,7 @@ struct Args {
     library: Option<PathBuf>,
     test_claims: bool,
     keep_checks: bool,
+    public: bool,
 }
 
 enum Failure {
@@ -103,13 +105,14 @@ fn print(text: &str) -> Result<(), Failure> {
 fn parse(mut words: impl Iterator<Item = OsString>) -> Result<Option<Args>, String> {
     let (mut json, mut cc, mut rest) = (false, None, Vec::new());
     let (mut sources, mut libs, mut test_claims, mut keep_checks) = (Vec::new(), Vec::new(), false, false);
-    let mut library = None;
+    let (mut library, mut public) = (None, false);
     while let Some(word) = words.next() {
         match word.to_str() {
             Some("-h" | "--help") => return Ok(None),
             Some("--json") => json = true,
             Some("--test-claims") => test_claims = true,
             Some("--keep-checks") => keep_checks = true,
+            Some("--public") => public = true,
             Some("--cc") => cc = Some(words.next().ok_or("--cc needs a compiler")?),
             Some(option) if option.starts_with("--cc=") => cc = Some(option["--cc=".len()..].into()),
             Some("--with") => sources.push(words.next().ok_or("--with needs a C file")?.into()),
@@ -142,7 +145,7 @@ fn parse(mut words: impl Iterator<Item = OsString>) -> Result<Option<Args>, Stri
     };
     let cc = cc.or_else(|| std::env::var_os("CC")).unwrap_or_else(|| "cc".into());
     let library = library.or_else(own_library);
-    Ok(Some(Args { action, file: file.into(), json, cc, sources, libs, library, test_claims, keep_checks }))
+    Ok(Some(Args { action, file: file.into(), json, cc, sources, libs, library, test_claims, keep_checks, public }))
 }
 
 /// In lib, next to the folder of this program.
@@ -171,6 +174,9 @@ fn check_options(args: &Args) -> Result<(), String> {
     if args.test_claims && !matches!(args.action, Action::Run | Action::Build | Action::EmitC) {
         return Err("--test-claims is only for run, build and emit-c".into());
     }
+    if args.public && (args.action != Action::Effects || args.json) {
+        return Err("--public is only for effects, without --json".into());
+    }
     Ok(())
 }
 
@@ -191,6 +197,7 @@ fn execute(args: &Args) -> Result<u8, Failure> {
         })
     };
     let mut program = read.map_err(|error| reject(&[*error]))?;
+    program.library = args.public;
     if args.action == Action::EmitAst {
         return print(&(json::program(&program, &source) + "\n")).map(|()| 0);
     }
@@ -204,6 +211,10 @@ fn execute(args: &Args) -> Result<u8, Failure> {
     }
     match args.action {
         Action::Check => Ok(0),
+        Action::Effects if args.public => match &*effects::public_text(&program, &module) {
+            "" => Err(Failure::Other(format!("{file} has no public functions"))),
+            text => print(&format!("{text}\n")).map(|()| 0),
+        },
         Action::Effects if args.json => print(&(json::effects(&module, &source) + "\n")).map(|()| 0),
         Action::Effects => print(&(effects::to_text(&module, &source) + "\n")).map(|()| 0),
         Action::EmitIr if args.json => print(&(json::module(&module, &source) + "\n")).map(|()| 0),
