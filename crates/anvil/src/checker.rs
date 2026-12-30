@@ -9,7 +9,7 @@ use std::rc::Rc;
 use crate::ast::{Block, Expr, ExprKind, Extern, Function, Init, Name, Param, Program, Stmt, StmtKind, Struct, TypeNode};
 use crate::effects::Effect;
 use crate::layout::{measure, measure_struct, Measure, Sizes, Type, LIMIT, MOST_OWNED, SQUARE_ROOT};
-use crate::modules::{plain, FILE, READ, STANDARD, STOP, WRITE};
+use crate::modules::{FILE, IS_OPEN, OPENING, PROBLEM, READ, STANDARD, STOP, WRITE};
 use crate::parser::MAX_DEPTH;
 use crate::source::{Diagnostic, Span};
 
@@ -1148,8 +1148,7 @@ impl<'a, 'f> Checker<'a, 'f> {
 
     /// Report that a program makes a File itself.
     fn made(&mut self, name: &Name) -> Type {
-        let [input, output, errors] = STANDARD.map(plain);
-        self.report.fail("E0301", name.span, format!("a File comes from {input}, {output} or {errors}"));
+        self.report.fail("E0301", name.span, "a File comes from open, create, input, output or errors");
         Type::File
     }
 
@@ -1300,6 +1299,9 @@ fn of_system(name: &str) -> Option<(Vec<(Known, Mode)>, Type)> {
     match name {
         READ => Some((vec![file, bytes(Mode::Change), number()], Type::I64)),
         WRITE => Some((vec![file, bytes(Mode::Look), number(), number()], Type::Unit)),
+        IS_OPEN => Some((vec![(Some(Type::File), Mode::Look)], Type::Bool)),
+        PROBLEM => Some((vec![(Some(Type::File), Mode::Look)], Type::Str)),
+        _ if OPENING.contains(&name) => Some((vec![bytes(Mode::Look)], Type::File)),
         _ => STANDARD.contains(&name).then(|| (Vec::new(), Type::File)),
     }
 }

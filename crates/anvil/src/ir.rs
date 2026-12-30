@@ -148,6 +148,12 @@ pub enum Op {
     Stop(Register),
     /// Write a file that is open from the start to an empty place: standard input, output or errors by its number.
     Standard(Register, usize),
+    /// Open the file with the name in an array of bytes, for reading (0) or writing (1), and write it to an empty place.
+    /// If that fails, the file knows why.
+    OpenFile(Register, Register, usize),
+    IsOpen(Register),
+    /// Why a file is not open.
+    Problem(Register),
     /// Read from a file into an array of bytes from an index on. Gives how many there were, and 0 at the end.
     ReadFile(Register, Register, Register),
     /// Write the bytes of an array from an index up to another one, after what was printed.
@@ -215,6 +221,9 @@ impl Op {
             Op::Print(_) => "print",
             Op::Stop(_) => "stop",
             Op::Standard(..) => "standard",
+            Op::OpenFile(..) => "open_file",
+            Op::IsOpen(_) => "is_open",
+            Op::Problem(_) => "problem",
             Op::ReadFile(..) => "read_file",
             Op::WriteFile(..) => "write_file",
             Op::Call(..) => "call",
@@ -251,7 +260,8 @@ impl Op {
             Op::Index(first, second) | Op::Write(first, second) | Op::Fill(first, second) => vec![*first, *second],
             Op::Copy(first, second) | Op::Move(first, second) | Op::Put(first, _, second) => vec![*first, *second],
             Op::New(length, value) => vec![*length, *value],
-            Op::Standard(arg, _) => vec![*arg],
+            Op::Standard(arg, _) | Op::IsOpen(arg) | Op::Problem(arg) => vec![*arg],
+            Op::OpenFile(place, path, _) => vec![*place, *path],
             Op::ReadFile(file, bytes, from) => vec![*file, *bytes, *from],
             Op::WriteFile(file, bytes, from, to) => vec![*file, *bytes, *from, *to],
             Op::Call(_, args) | Op::Foreign(_, args) => args.clone(),
@@ -262,7 +272,7 @@ impl Op {
     /// What its callee does is not included, and neither is closing a file, because it depends on the type.
     pub fn effects(&self) -> &'static [&'static str] {
         match self {
-            Op::Print(_) | Op::Stop(_) | Op::Standard(..) => &["io"],
+            Op::Print(_) | Op::Stop(_) | Op::Standard(..) | Op::OpenFile(..) => &["io"],
             Op::ReadFile(..) | Op::WriteFile(..) => &["io", "trap"],
             Op::Foreign(..) => &["unknown"],
             Op::Neg(_) | Op::Call(..) | Op::Index(..) | Op::Narrow(_) | Op::Truncate(_) | Op::New(..) | Op::Clone(_) => {
@@ -447,7 +457,9 @@ pub fn to_text(module: &Module, source: &Source) -> String {
                     Op::Const(value) => value.to_string(),
                     Op::Load(slot) | Op::Store(slot, _) | Op::Address(slot) | Op::Take(slot) | Op::Free(slot) => format!("${slot}"),
                     Op::Call(name, _) | Op::Foreign(name, _) => name.clone(),
-                    Op::Part(_, number) | Op::Put(_, number, _) | Op::Standard(_, number) => number.to_string(),
+                    Op::Part(_, number) | Op::Put(_, number, _) | Op::Standard(_, number) | Op::OpenFile(_, _, number) => {
+                        number.to_string()
+                    }
                     _ => String::new(),
                 };
                 let result = item.result.as_ref().map_or(String::new(), |(r, ty)| format!("%{r}: {ty} = "));
@@ -663,6 +675,10 @@ impl Validator<'_> {
             Op::Stop(_) => (vec![Type::U8], Type::Unit),
             Op::Standard(_, number) if *number > 2 => return Err(format!("standard file {number}")),
             Op::Standard(..) => (vec![Type::File.reference()], Type::Unit),
+            Op::OpenFile(_, _, number) if *number > 1 => return Err(format!("open_file {number}")),
+            Op::OpenFile(..) => (vec![Type::File.reference(), Type::Any(Type::U8.into()).reference()], Type::Unit),
+            Op::IsOpen(_) => (vec![Type::File.reference()], Type::Bool),
+            Op::Problem(_) => (vec![Type::File.reference()], Type::Str),
             Op::ReadFile(..) | Op::WriteFile(..) => {
                 let mut wanted = vec![Type::File.reference(), Type::Any(Type::U8.into()).reference(), Type::I64];
                 if matches!(item.op, Op::ReadFile(..)) {

@@ -231,6 +231,10 @@ impl Arrays<'_> {
                 put(&Places::from([Place(root, [&way[..], &[*number]].concat())]), name, state)
             }
             Op::Standard(place, _) => put(&self.inside(*place), name, state),
+            Op::OpenFile(place, path, _) => {
+                self.read(*path, name, state)?;
+                put(&self.inside(*place), name, state)
+            }
             Op::Drop(place) => self.empty(&self.inside(*place), name, state),
             Op::Move(to, from) => {
                 self.empty(&self.inside(*from), name, state)?;
@@ -238,6 +242,7 @@ impl Arrays<'_> {
             }
             Op::Call(callee, args) => self.call(self.functions[callee.as_str()], args, state),
             Op::Copy(_, from) | Op::Fill(_, from) => self.read(*from, name, state),
+            Op::IsOpen(file) | Op::Problem(file) => self.read(*file, name, state),
             Op::Read(_) | Op::Index(..) | Op::New(..) | Op::Clone(_) | Op::Foreign(..) | Op::ReadFile(..) | Op::WriteFile(..) => {
                 item.op.args().into_iter().try_for_each(|arg| self.read(arg, name, state))
             }

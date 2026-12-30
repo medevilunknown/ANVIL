@@ -8,7 +8,7 @@ use crate::ast::{self, Expr, ExprKind, Program, Stmt, StmtKind};
 use crate::checker::Facts;
 use crate::effects::Effect;
 use crate::layout::{Owned, Type, SQUARE_ROOT};
-use crate::modules::{READ, STANDARD, STOP, WRITE};
+use crate::modules::{IS_OPEN, OPENING, PROBLEM, READ, STANDARD, STOP, WRITE};
 use crate::ir::{
     owned, BinaryOp, Block, BlockId, Constant, End, Extern, Function, Instruction, Module, Op, Register, Slot, SlotId, Struct, Terminator, UNNAMED,
 };
@@ -36,6 +36,8 @@ pub fn lower(program: &Program, facts: &Facts) -> Module {
     let read = [Type::File, Type::Any(Type::U8.into()), Type::I64].map(|ty| (ty, false));
     params.insert(WRITE, [&read[..], &[(Type::I64, false)]].concat());
     params.insert(READ, read.into());
+    params.extend(OPENING.map(|name| (name, vec![(Type::Any(Type::U8.into()), false)])));
+    params.extend([IS_OPEN, PROBLEM].map(|name| (name, vec![(Type::File, false)])));
     let owning = owned(&structs);
     let known = Known { facts, fields: &fields, foreign: &foreign, params: &params, owning: &owning };
     let functions = program.functions.iter().map(|f| function(f, known)).collect();
@@ -606,6 +608,11 @@ impl Lowerer<'_> {
                 let number = STANDARD.iter().position(|standard| *standard == name.text).expect("found above");
                 self.push(Op::Standard(place, number), None, node.span);
             }
+            ExprKind::Call { name, args } if OPENING.contains(&name.text.as_str()) => {
+                let number = usize::from(name.text == OPENING[1]);
+                let path = self.arguments(&name.text, args)[0];
+                self.push(Op::OpenFile(place, path, number), None, node.span);
+            }
             ExprKind::Call { name, args } => {
                 let mut args = self.arguments(&name.text, args);
                 args.push(place);
@@ -698,6 +705,8 @@ impl Lowerer<'_> {
 
     fn called(&self, name: &str, args: Vec<Register>) -> Op {
         match (name, &args[..]) {
+            (IS_OPEN, &[file]) => Op::IsOpen(file),
+            (PROBLEM, &[file]) => Op::Problem(file),
             (READ, &[file, bytes, from]) => Op::ReadFile(file, bytes, from),
             (WRITE, &[file, bytes, from, to]) => Op::WriteFile(file, bytes, from, to),
             _ if self.foreign.contains(name) => Op::Foreign(name.into(), args),

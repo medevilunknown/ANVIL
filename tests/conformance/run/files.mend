@@ -1,0 +1,25 @@
+// A file that cannot be opened says why. Asking does not reach outside, so it can be denied.
+import File, create, errors, is_open, open, problem, read from system
+
+@deny(io, alloc, free)
+fn described(file: File) -> str {
+    if is_open(file) { return "open" }
+    return problem(file)
+}
+
+struct Pair { first: File, second: File }
+
+fn main() {
+    print(described(errors()))
+    print(described(open("no such file".bytes)))
+    print(described(open(".".bytes)))
+    print(described(create("no such folder/file".bytes)))
+    let mut pair = Pair(first: open(".".bytes), second: open("/dev/null".bytes))
+    print(described(pair.first))
+    print(described(pair.second))
+    pair.first = open("/dev/null".bytes)
+    let mut bytes = [4 of u8(1)]
+    print(read(mut pair.first, mut bytes, 0))
+    pair.second = open("no such file".bytes)
+    print(read(mut pair.second, mut bytes, 0))
+}

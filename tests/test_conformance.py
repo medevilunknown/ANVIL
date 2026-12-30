@@ -19,6 +19,11 @@ STRICT = ['-std=c11', '-pedantic', '-Wall', '-Wextra', '-Werror',
           '-Wno-unused', '-Wno-unused-parameter', '-Wno-overlength-strings', '-Wno-infinite-recursion']
 
 
+class Files(interpreter.Streams):
+    """Opens files as the command line does. Standard input is empty."""
+    open = anvil.Console.open
+
+
 def load(path):
     return Source.open(path, CORPUS / 'library')
 
@@ -30,7 +35,7 @@ def frontend(source):
 def interpret(program):
     out = bytearray()
     try:
-        status = interpreter.run(program, out.extend)
+        status = interpreter.run(program, out.extend, streams=Files())
     except interpreter.Trap as trap:
         return bytes(out), 101, str(trap)
     return bytes(out), status, ''
