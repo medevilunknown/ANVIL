@@ -25,7 +25,7 @@ def anvil(*args, **kwargs):
 
 
 def tree(path):
-    return parsing.parse(Source(str(path), path.read_bytes()))
+    return parsing.parse(Source.open(path))
 
 
 @unittest.skipUnless(shutil.which('cargo'), 'cargo is not installed')

@@ -1,0 +1,19 @@
+import colour, secret, Missing, Row as i64, Row, get as sqrt from "modules/rows.mend"
+import thing from "modules/gone.mend"
+import size, labs from "modules/rows.mend"
+import other, other as twice, other from "modules/other.mend"
+import again from "modules/Rows.mend"
+
+struct Text { n: i64 }
+fn size() -> i64 { return 1 }
+fn twice() {}
+
+fn main() {
+    // What is imported wrongly is not reported again.
+    thing(1) again() labs(2) colour(3, 4) size(1) twice(5) other(6)
+    secret()
+    print(hidden())
+    let row = Row(n: true, text: Text(n: 1))
+    let text: Hidden = 1
+    get(row)
+}

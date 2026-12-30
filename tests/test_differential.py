@@ -41,7 +41,7 @@ class Differential(unittest.TestCase):
 
 def python_syntax(path):
     try:
-        return syntax.to_json(parsing.parse(Source(str(path), path.read_bytes())))
+        return syntax.to_json(parsing.parse(Source.open(path)))
     except Diagnostic as error:
         return error.to_json()
 
@@ -65,8 +65,7 @@ def python_check(path):
                     visit(value)
 
     try:
-        source = path if isinstance(path, Source) else Source(str(path), path.read_bytes())
-        types, uses = [], []
+        source, types, uses = Source.open(path), [], []
         visit(checker.check(parsing.parse(source)).functions)
         return {'schema': 'anvil-types/0', 'types': sorted(types), 'uses': sorted(uses)}
     except Diagnostic as error:
@@ -75,7 +74,7 @@ def python_check(path):
 
 def python_ir(path, emit=ir.to_json):
     try:
-        return emit(anvil.to_module(checker.check(parsing.parse(Source(str(path), path.read_bytes())))))
+        return emit(anvil.to_module(checker.check(parsing.parse(Source.open(path)))))
     except Diagnostic as error:
         return error.to_json()
 
@@ -190,6 +189,14 @@ class RustParity(unittest.TestCase):
             extra[f'owned_argument{n}'] = f'fn main() {{ f({text}, 1) }}'.encode()
             extra[f'owned_field{n}'] = f'fn main() {{ S(x: 1, y: {text}) print(S(x: {text})) }}'.encode()
             extra[f'owned_return{n}'] = f'fn main() {{ return {text} }}'.encode()
+        for n, text in enumerate(('import', 'import a', 'import a from', 'import from "x.mend"', 'import from from "x.mend"', 'import a, from "x.mend"', 'import a, b "x.mend"',
+                                  'import a as from "x.mend"', 'import a as b from x', 'import as as as from "x.mend"', 'import a as fn from "x.mend"', 'import * from "x.mend"',
+                                  'import a from "x"', 'import a from "../x.mend"', 'import a from "/x.mend"', 'import a from "x\\n.mend"', 'import a from "a//x.mend"',
+                                  'import a from ".mend"', 'import a from ""', 'import a from "x.mend" import b from "x.mend"', 'fn f() {} import a from "x.mend"',
+                                  'pub', 'pub pub fn f() {}', 'pub fn f() {}', 'pub struct S { a: i64 }', 'pub struct', 'pub extern "a.h" fn f()', 'pub @deny(io) fn f() {}',
+                                  '@deny(io) pub fn f() {}', '@deny(io) pub struct S { a: i64 }', '@assume(no io) pub extern "a.h" fn f()', '@deny(io) pub extern "a.h" fn f()',
+                                  'pub let a = 1', 'fn pub() {}', 'fn f(import: i64) {}', 'fn from(as: i64) { let from = as }')):
+            extra[f'imports{n}'] = f'{text} fn main() {{}}'.encode()
         for n, text in enumerate(('move', 'move move a: i64', 'mut move a: i64', 'move mut a: i64', 'move: i64', 'new: i64', 'move a')):
             extra[f'owned_param{n}'] = f'fn f({text}) {{}} fn move() {{}}'.encode()
         pick = random.Random(1)

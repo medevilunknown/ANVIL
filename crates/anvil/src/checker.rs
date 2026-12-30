@@ -29,7 +29,7 @@ type Known = Option<Type>;
 
 /// Check a parsed program. On failure, returns every error by position.
 pub fn check(program: &Program) -> Result<Facts, Vec<Diagnostic>> {
-    let mut report = Report::default();
+    let mut report = Report { errors: program.problems.clone(), ..Report::default() };
     let mut items: Vec<_> = program.structs.iter().enumerate().map(|(at, item)| (&item.name, Item::Struct(at))).collect();
     items.extend(program.functions.iter().enumerate().map(|(at, item)| (&item.name, Item::Function(at))));
     // C functions are numbered after the others.
@@ -54,6 +54,7 @@ pub fn check(program: &Program) -> Result<Facts, Vec<Diagnostic>> {
             report.names.insert(text, Some(item));
         }
     }
+    report.names.extend(program.unknown.iter().map(|name| (name.as_str(), None)));
     match program.functions.iter().find(|function| function.name.text == "main") {
         None => {
             let end = program.span.end;

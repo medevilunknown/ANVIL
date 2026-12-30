@@ -1,0 +1,4 @@
+import secret from "modules/rows.mend"
+import more from "modules/other.mend"
+pub fn other(n: i64) -> bool { return n }
+fn size() -> i64 { return 0 }

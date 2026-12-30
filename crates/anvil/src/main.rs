@@ -170,7 +170,7 @@ fn execute(args: &Args) -> Result<u8, Failure> {
     check_options(args).map_err(Failure::Other)?;
     let data = fs::read(&args.file).map_err(|error| Failure::Other(format!("{file}: {error}")))?;
     let mut source = Source::default();
-    let read = source.add(&file, &data);
+    let read = source.open(&file, &data).and_then(|()| parser::parse(&mut source));
     let reject = |errors: &[Diagnostic]| {
         Failure::Rejected(if args.json {
             json::diagnostics(&source, errors)
@@ -178,16 +178,15 @@ fn execute(args: &Args) -> Result<u8, Failure> {
             source::render(&source, errors)
         })
     };
-    read.map_err(|error| reject(&[*error]))?;
-    let program = parser::parse(&source).map_err(|error| reject(&[*error]))?;
+    let mut program = read.map_err(|error| reject(&[*error]))?;
     if args.action == Action::EmitAst {
         return print(&(json::program(&program, &source) + "\n")).map(|()| 0);
     }
     if args.action == Action::Graph {
-        let module = anvil::unchecked(&file, &program).map_err(|errors| reject(&errors))?;
+        let module = anvil::unchecked(&source, &mut program).map_err(|errors| reject(&errors))?;
         return print(&(json::graph(&source, &program, &module) + "\n")).map(|()| 0);
     }
-    let module = anvil::module(&file, &program).map_err(|errors| reject(&errors))?;
+    let module = anvil::module(&source, &mut program).map_err(|errors| reject(&errors))?;
     match args.action {
         Action::Check => Ok(0),
         Action::Effects if args.json => print(&(json::effects(&module, &source) + "\n")).map(|()| 0),

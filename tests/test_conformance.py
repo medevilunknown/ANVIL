@@ -20,7 +20,7 @@ STRICT = ['-std=c11', '-pedantic', '-Wall', '-Wextra', '-Werror',
 
 
 def load(path):
-    return Source(str(path), path.read_bytes())
+    return Source.open(path)
 
 
 def frontend(source):
@@ -83,7 +83,7 @@ class Conformance(unittest.TestCase):
             with self.subTest(path.name):
                 with self.assertRaises(Diagnostic) as caught:
                     anvil.to_module(frontend(load(path)))
-                found = ['%s %d:%d' % (e.code, *e.position) for e in caught.exception.errors]
+                found = [f'{e.code} {e.source.at(e.span.start)}' for e in caught.exception.errors]
                 self.assertEqual(found, expected, caught.exception.render())
 
     def test_deep_recursion_traps(self):

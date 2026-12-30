@@ -1,0 +1,35 @@
+// Three files. Each has names of its own, and some of them are the same.
+import Shape, area, square as make_square, longest from "modules/shapes.mend"
+import Row, add, empty,
+    total
+    from "modules/deep/rows.mend"
+import fn_count from "modules/deep/rows.mend"
+
+struct Hidden { from: i64, as: bool }
+
+fn helper(n: i64) -> i64 { return n + 1 }
+fn square(n: i64) -> i64 { return n * n }
+
+fn grow(mut row: Row) {
+    add(mut row, 30)
+    row.items[0] = row.items[0] + 1
+}
+
+fn main() {
+    let shape = make_square(3)
+    print(shape.wide)
+    print(area(shape))
+    print(square(3))
+    print(helper(1))
+    let from = Hidden(from: 1, as: true)
+    print(from.as)
+    let mut row = empty()
+    add(mut row, 10)
+    grow(mut row)
+    let kept = move row
+    print(total(kept))
+    print(kept.used)
+    print(fn_count())
+    let shapes = [Shape(wide: 1, high: 2), make_square(5), shape]
+    print(longest(shapes))
+}

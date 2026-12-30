@@ -1,0 +1,6 @@
+import nth from "modules/list.mend"
+
+fn main() {
+    print(nth([1, 2, 3], 2))
+    print(nth([1, 2, 3], 3))
+}

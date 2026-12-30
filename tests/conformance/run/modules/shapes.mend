@@ -1,0 +1,18 @@
+// The same file is also used by rows.mend.
+pub struct Shape { wide: i64, high: i64 }
+struct Hidden { largest: i64 }
+
+pub fn square(side: i64) -> Shape { return Shape(wide: helper(side), high: side) }
+pub fn area(shape: Shape) -> i64 { return shape.wide * shape.high }
+
+pub fn longest(shapes: [Shape]) -> i64 {
+    let mut found = Hidden(largest: 0)
+    let mut i = 0
+    while i < shapes.len {
+        if shapes[i].wide > found.largest { found.largest = shapes[i].wide }
+        i = i + 1
+    }
+    return found.largest
+}
+
+fn helper(n: i64) -> i64 { return n }

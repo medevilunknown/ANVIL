@@ -1,0 +1,32 @@
+import Shape, area from "modules/shapes.mend"
+
+pub struct Row { items: [i64], used: i64, last: Shape }
+struct Hidden { items: [i64] }
+
+pub fn empty() -> Row {
+    return Row(items: helper(2), used: 0, last: Shape(wide: 1, high: 4))
+}
+
+pub fn add(mut row: Row, item: i64) {
+    if row.used == row.items.len {
+        let larger = Hidden(items: helper(2 * row.used))
+        row.items = new larger.items
+    }
+    row.items[row.used] = item
+    row.used = row.used + 1
+}
+
+@deny(io, alloc, free)
+pub fn total(row: Row) -> i64 {
+    let mut sum = area(row.last)
+    let mut i = 0
+    while i < row.used {
+        sum = sum + row.items[i]
+        i = i + 1
+    }
+    return sum
+}
+
+pub fn fn_count() -> i64 { return 4 }
+
+fn helper(n: i64) -> [i64] { return new [n of 0] }
