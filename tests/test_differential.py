@@ -400,8 +400,9 @@ class RustParity(unittest.TestCase):
         for seed in range(400):
             extra[f'valid{seed}'] = generate.program(seed).encode()
             extra[f'loops{seed}'] = test_ranges.loops(seed).encode()
+            extra[f'lengths{seed}'] = test_ranges.lengths(seed).encode()
         results = self.compare(extra, python_c, '--c')
-        self.assertEqual({r['schema'] for r in results[-829 - len(OWNED):]}, {'anvil-c/0'})
+        self.assertEqual({r['schema'] for r in results[-1229 - len(OWNED):]}, {'anvil-c/0'})
 
 
 if __name__ == '__main__':

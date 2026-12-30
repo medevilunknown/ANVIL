@@ -268,7 +268,7 @@ Run any of these as `python3 compiler/anvil.py COMMAND examples/primes.mend`.
 | `emit-ast` | Print the syntax tree as JSON |
 | `graph` | Print functions, calls, effects and contracts as JSON for tools that draw a program. Works even if a contract is broken |
 | `emit-ir` | Print the typed IR with source positions and effects. Add `--json` for tools |
-| `emit-c` | Print the C11 program |
+| `emit-c` | Print the C11 program. If you compile it yourself on Linux and it uses `sqrt`, add `-lm` |
 | `run` | Compile and run |
 | `build` | Write a native executable, here `build/primes` |
 
