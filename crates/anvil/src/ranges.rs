@@ -10,7 +10,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::ir::{BinaryOp, BlockId, Constant, End, Function, Instruction, Op, Register, SlotId};
-use crate::layout::Type;
+use crate::layout::{Type, MOST_READ};
 
 /// Wide enough for the exact result of any operation on two i64.
 type Range = (i128, i128);
@@ -663,6 +663,11 @@ impl<'a> Walk<'a> {
                 }
                 self.relate(equal.as_ref(), size.as_ref(), -1);
                 return self.narrow(*index, 0, most - 1);
+            }
+            Op::ReadFile(_, bytes, _) => {
+                let (_, (_, most)) = self.size(*bytes);
+                self.ranges.insert(register, (0, most.min(MOST_READ.into())));
+                return true;
             }
             Op::Length(array) => {
                 let (size, length) = self.size(*array);

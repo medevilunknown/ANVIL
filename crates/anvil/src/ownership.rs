@@ -5,7 +5,7 @@
 //! flow graph and knows nothing about scopes, branches or loops.
 //!
 //! A place is a slot, or the result of the function, together with the way to a field, because a structure can own
-//! several arrays.
+//! several arrays. A file counts as an array here: it is closed exactly once.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
@@ -230,6 +230,7 @@ impl Arrays<'_> {
                 let Origin { root, ref way, .. } = self.origins[place];
                 put(&Places::from([Place(root, [&way[..], &[*number]].concat())]), name, state)
             }
+            Op::Standard(place, _) => put(&self.inside(*place), name, state),
             Op::Drop(place) => self.empty(&self.inside(*place), name, state),
             Op::Move(to, from) => {
                 self.empty(&self.inside(*from), name, state)?;
@@ -237,7 +238,7 @@ impl Arrays<'_> {
             }
             Op::Call(callee, args) => self.call(self.functions[callee.as_str()], args, state),
             Op::Copy(_, from) | Op::Fill(_, from) => self.read(*from, name, state),
-            Op::Read(_) | Op::Index(..) | Op::New(..) | Op::Clone(_) | Op::Foreign(..) => {
+            Op::Read(_) | Op::Index(..) | Op::New(..) | Op::Clone(_) | Op::Foreign(..) | Op::ReadFile(..) | Op::WriteFile(..) => {
                 item.op.args().into_iter().try_for_each(|arg| self.read(arg, name, state))
             }
             _ => Ok(()),

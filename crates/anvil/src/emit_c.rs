@@ -422,6 +422,49 @@ const STOP: &str = r#"static _Noreturn void anvil_stop(uint8_t status) {
   exit(fflush(stdout) != 0 ? 1 : status);
 }"#;
 
+// If the program reads or writes files.
+const SYSTEM: &str = r#"#if !defined(__unix__) && !defined(__APPLE__)
+#error "files need a system with the functions of POSIX"
+#endif
+#include <errno.h>
+#include <string.h>
+#include <unistd.h>
+static _Noreturn void anvil_failed(const char *what, int line, int column) {
+  int error = errno;
+  fflush(stdout);
+  fprintf(stderr, "cannot %s: %s at %d:%d\n", what, strerror(error), line, column);
+  exit(1);
+}"#;
+
+const READ_FILE: &str = r#"/* Gives 0 only at the end of the file, because there is always room for a byte. */
+static int64_t anvil_read_file(const anvil_stream *file, anvil_any_uint8_t bytes, int64_t from, int line, int column) {
+  if (from < 0 || from >= bytes.size) anvil_trap("index out of range", line, column);
+  if (file->open != 1) anvil_trap("file is not open for reading", line, column);
+  int64_t room = bytes.size - from;
+  ssize_t count;
+  do count = read(file->number, bytes.item + from, (size_t)(room < 1073741824 ? room : 1073741824));
+  while (count < 0 && errno == EINTR);
+  if (count < 0) anvil_failed("read", line, column);
+  return count;
+}"#;
+
+const WRITE_FILE: &str = r#"/* What was printed before comes first. */
+static void anvil_write_file(const anvil_stream *file, anvil_any_uint8_t bytes, int64_t from, int64_t to, int line, int column) {
+  if (from < 0 || to < from || to > bytes.size) anvil_trap("index out of range", line, column);
+  if (file->open != 2) anvil_trap("file is not open for writing", line, column);
+  if (file->number == 1 && fflush(stdout) != 0) anvil_failed("write", line, column);
+  while (from < to) {
+    int64_t left = to - from;
+    ssize_t count = write(file->number, bytes.item + from, (size_t)(left < 1073741824 ? left : 1073741824));
+    if (count < 0 && errno == EINTR) continue;
+    if (count < 0) anvil_failed("write", line, column);
+    from += count;
+  }
+}"#;
+
+// What standard input, output and error are open for, by number: 1 to read, 2 to write.
+const OPEN: [u8; 3] = [1, 2, 2];
+
 // If main takes the arguments of the program.
 const ARGUMENTS: &str = r#"/* The size of a text, if it is UTF-8. */
 static bool anvil_text(const char *text, size_t *size) {
@@ -474,10 +517,12 @@ enum Helper {
     New,
     /// Of a value of this type.
     Print(&'static str),
+    ReadFile,
+    WriteFile,
     Stop,
 }
 
-const HELPERS: [Helper; 15] = [
+const HELPERS: [Helper; 17] = [
     Helper::Binary(BinaryOp::Add),
     Helper::Binary(BinaryOp::Sub),
     Helper::Binary(BinaryOp::Mul),
@@ -492,6 +537,8 @@ const HELPERS: [Helper; 15] = [
     Helper::Print("f64"),
     Helper::Print("bool"),
     Helper::Print("str"),
+    Helper::ReadFile,
+    Helper::WriteFile,
     Helper::Stop,
 ];
 
@@ -505,6 +552,8 @@ impl Helper {
             Op::Truncate(_) => Some(Helper::Truncate),
             Op::New(..) | Op::Clone(_) => Some(Helper::New),
             Op::Stop(_) => Some(Helper::Stop),
+            Op::ReadFile(..) => Some(Helper::ReadFile),
+            Op::WriteFile(..) => Some(Helper::WriteFile),
             Op::Print(value) => Some(Helper::Print(printed(&types.of[value]))),
             _ => None,
         }
@@ -534,6 +583,8 @@ impl Helper {
             Helper::Print("i64") => PRINT_I64.into(),
             Helper::Print("bool") => PRINT_BOOL.into(),
             Helper::Print(_) => PRINT_STR.into(),
+            Helper::ReadFile => READ_FILE.into(),
+            Helper::WriteFile => WRITE_FILE.into(),
             Helper::Stop => STOP.into(),
         }
     }
@@ -634,6 +685,9 @@ pub fn emit(module: &Module, source: &Source, test_claims: bool, keep_checks: bo
             parts.extend(files(source));
         }
         parts.push(named(TRAP, source));
+    }
+    if needed.contains(&Helper::ReadFile) || needed.contains(&Helper::WriteFile) {
+        parts.push(named(SYSTEM, source));
     }
     if checked {
         parts.push(CALL.into());
@@ -891,6 +945,7 @@ fn definitions(module: &Module, structs: &Structs) -> Vec<String> {
                 let fields: Vec<_> = fields.iter().map(|f| declare(&f.ty, &format!("mend_{}", f.name)) + ";").collect();
                 fields.join(" ")
             }
+            Type::File => "int number, open;".into(),
             _ => unreachable!("only these have parts"),
         };
         out.push(format!("typedef struct {{ {body} }} {};", c_type(ty)));
@@ -908,7 +963,7 @@ fn definitions(module: &Module, structs: &Structs) -> Vec<String> {
         }
     }
     let mut items = module.functions.iter().flat_map(|f| &f.blocks).flat_map(|block| &block.instructions);
-    if items.any(|item| matches!(item.op, Op::Bytes(_))) {
+    if items.any(|item| matches!(item.op, Op::Bytes(_) | Op::ReadFile(..) | Op::WriteFile(..))) {
         define(&Type::Any(Type::U8.into()), structs, &mut seen, &mut out);
     }
     out
@@ -936,7 +991,9 @@ fn sizes(module: &Module, structs: &Structs) -> Sizes {
     sizes
 }
 
-/// Free all that a value owns. It is an array of any length, or the address of a structure.
+/// Free all that a value owns. It is an array of any length, or the address of a structure or a file.
+///
+/// Every file is open from the start so far, and stays open when its owner ends.
 fn free(value: &str, ty: &Type, structs: &Structs, owned: &Owned) -> String {
     if ty.any_length().is_some() {
         return format!("free({value}.item)");
@@ -949,9 +1006,9 @@ fn free(value: &str, ty: &Type, structs: &Structs, owned: &Owned) -> String {
             names.push(format!("mend_{}", field.name));
             inner = &field.ty;
         }
-        format!("free({value}->{}.item)", names.join("."))
+        (*inner != Type::File).then(|| format!("free({value}->{}.item)", names.join(".")))
     };
-    owned_parts(ty, owned).iter().map(call).collect::<Vec<_>>().join(";\n  ")
+    owned_parts(ty, owned).iter().filter_map(call).collect::<Vec<_>>().join(";\n  ")
 }
 
 fn array_bytes(f: &Function, sizes: &Sizes) -> u64 {
@@ -969,6 +1026,7 @@ fn c_type(ty: &Type) -> String {
         Type::Str => "anvil_str".into(),
         Type::Unit => "void".into(),
         Type::Struct(name) => format!("mend_{}", in_c(name)),
+        Type::File => "anvil_stream".into(),
         Type::Ref(ty) if ty.any_length().is_some() => c_type(ty),
         Type::Ref(ty) => c_type(ty) + " *",
         Type::Any(element) => {
@@ -1024,7 +1082,7 @@ fn function(f: &Function, types: &Types, source: &Source, frames: &Frames) -> St
         let zero = match slot.ty {
             Type::Bool => " = false",
             Type::Str | Type::Any(_) => " = {0, 0}",
-            Type::Array(_) | Type::Struct(_) => "",
+            Type::Array(_) | Type::Struct(_) | Type::File => "",
             _ => " = 0",
         };
         line(format!("  {}{zero};", declare(&slot.ty, &format!("s{n}"))));
@@ -1049,7 +1107,10 @@ fn function(f: &Function, types: &Types, source: &Source, frames: &Frames) -> St
                 }
                 _ => {}
             }
-            line(format!("  {};", instruction(item, f, types, source, &frames.structs, &frames.owned)));
+            let code = instruction(item, f, types, source, &frames.structs, &frames.owned);
+            if !code.is_empty() {
+                line(format!("  {code};"));
+            }
         }
         line(match block.terminator.end {
             End::Jump(target) => format!("  goto b{target};"),
@@ -1088,6 +1149,7 @@ fn instruction(item: &Instruction, f: &Function, types: &Types, source: &Source,
             let Type::Struct(name) = target(place) else { unreachable!("only a structure has a field") };
             return format!("r{place}->mend_{} = r{value}", structs[&**name][*number].name);
         }
+        Op::Standard(place, number) => return format!("*r{place} = (anvil_stream){{{number}, {}}}", OPEN[*number]),
         Op::New(..) | Op::Clone(_) => {
             let (made, ty) = item.result.as_ref().expect("both have a result");
             let (size, value) = match &item.op {
@@ -1163,6 +1225,11 @@ fn instruction(item: &Instruction, f: &Function, types: &Types, source: &Source,
             format!("anvil_narrow(r{value}, {line}, {column})")
         }
         Op::Stop(status) => format!("anvil_stop(r{status})"),
+        Op::ReadFile(..) | Op::WriteFile(..) => {
+            let (line, column) = source.flat(item.span.start);
+            let args: Vec<_> = item.op.args().iter().map(|arg| format!("r{arg}")).collect();
+            format!("anvil_{}({}, {line}, {column})", item.op.name(), args.join(", "))
+        }
         Op::Print(value) => format!("anvil_print_{}(r{value})", printed(&types.of[value])),
         Op::Neg(value) if !types.needs_check(item) => format!("-r{value}"),
         Op::Neg(value) => {

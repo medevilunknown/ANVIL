@@ -103,8 +103,9 @@ class Ownership(unittest.TestCase):
 
     def test_a_missing_or_second_free_is_found(self):
         frees = 0
-        for seed in range(250):
-            module = anvil.to_module(program(generate.program(seed)))
+        files = (CORPUS / 'run/streams.mend').read_text()
+        for text in [files, *map(generate.program, range(250))]:
+            module = anvil.to_module(program(text))
             functions = {f.name: f for f in module.functions}
             owning = owned_by({s.name: [field.ty for field in s.fields] for s in module.structs})
 

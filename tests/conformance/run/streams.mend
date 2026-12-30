@@ -1,0 +1,44 @@
+// A File has one owner, like an array made with new. What write sends and what print shows keep their order.
+import File, errors, input, output, read, write from system
+
+struct Log { to: File, lines: i64 }
+
+fn say(mut log: Log, text: str) {
+    write(mut log.to, text.bytes, 0, text.bytes.len)
+    log.lines = log.lines + 1
+}
+
+fn choose(loud: bool) -> File {
+    if loud { return output() }
+    let quiet = errors()
+    return quiet
+}
+
+fn count(move file: File) -> i64 {
+    let mut from = move file
+    let mut bytes = [64 of u8(0)]
+    let mut sum = 0
+    let mut size = read(mut from, mut bytes, 0)
+    while size > 0 {
+        sum = sum + size
+        size = read(mut from, mut bytes, 0)
+    }
+    return sum
+}
+
+fn main(arguments: [str]) {
+    let mut log = Log(to: choose(true), lines: 0)
+    print("one")
+    say(mut log, "two\n")
+    print("three")
+    log.to = output()
+    let mut other = move log
+    say(mut other, "fo")
+    say(mut other, "ur\n")
+    print(other.lines)
+    let mut file = output()
+    write(mut file, "never seen".bytes, 3, 3)
+    write(mut file, "[five\n]".bytes, 1, 6)
+    if arguments.len > 0 { print(count(input())) }
+    write(mut file, "short".bytes, 0, 6)
+}
