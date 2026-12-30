@@ -1,4 +1,4 @@
-@assume(no io, no alloc, no io, no copy)
+@assume(no io, no memory, no io, no copy)
 extern "a.h" fn quiet() -> i64
 
 extern "a.h" fn silent()

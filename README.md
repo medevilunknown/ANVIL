@@ -47,7 +47,7 @@ fn is_prime(n: i64) -> bool {
 }
 ```
 
-Mend has functions, recursion, `let` and `let mut`, `if`, `while`, `return`, the types `i64`, `f64`, `u8`, `bool` and `str`, arrays and structures. Integer overflow, division by zero, a number that does not fit in its new type, an index outside an array and recursion that is too deep stop the program with a message. The [specification](https://github.com/medevilunknown/Mend/blob/main/docs/SPEC.md) has the rules. There are no modules or heap allocation yet.
+Mend has functions, recursion, `let` and `let mut`, `if`, `while`, `return`, the types `i64`, `f64`, `u8`, `bool` and `str`, arrays and structures. Integer overflow, division by zero, a number that does not fit in its new type, an index outside an array and recursion that is too deep stop the program with a message. The [specification](https://github.com/medevilunknown/Mend/blob/main/docs/SPEC.md) has the rules. There are no modules yet.
 
 ## Arrays
 
@@ -138,7 +138,7 @@ fn update(n: i64) {
 }
 ```
 
-`@deny` says what a function must never do, itself or through anything it calls: `io` (print), `arithmetic` (operators that can stop the program), `recursion` or `copy` (of an array or structure that exists already). The program is rejected if it could happen, and the error shows the way there:
+`@deny` says what a function must never do, itself or through anything it calls: `io` (print), `arithmetic` (operators that can stop the program), `recursion`, `copy` (of an array or structure that exists already), `alloc` (make an array with `new`) or `free` (free one). The program is rejected if it could happen, and the error shows the way there:
 
 ```text
 update.mend:1:7: error[E0400]: update denies io but can reach it
@@ -171,7 +171,39 @@ board.mend:3:16: note: first_row copies 32768 bytes
     |                ^^^^^
 ```
 
-Making a value, passing it to a function and reading a part of it are not copies. `anvil effects` shows the same information for every function, without a contract.
+Making a value, passing it to a function and reading a part of it are not copies.
+
+`@deny(alloc)` keeps memory out of code that has to be fast every time, such as the update of a frame. Here a helper makes an array that nobody sees from outside:
+
+```rust
+fn smooth(mut x: [i64]) {
+    let old = new x
+    let mut i = 1
+    while i < x.len {
+        x[i] = (old[i - 1] + old[i]) / 2
+        i = i + 1
+    }
+}
+
+@deny(alloc)
+fn update(mut x: [i64]) {
+    smooth(mut x)
+}
+```
+
+```text
+frame.mend:10:7: error[E0400]: update denies alloc but can reach it
+ 10 | @deny(alloc)
+    |       ^^^^^
+frame.mend:12:5: note: update calls smooth
+ 12 |     smooth(mut x)
+    |     ^^^^^^^^^^^^^
+frame.mend:2:15: note: smooth makes a new array
+  2 |     let old = new x
+    |               ^^^^^
+```
+
+The answer is to let the caller bring the memory: `fn smooth(mut x: [i64], mut old: [i64])`. `print` allocates nothing, so such a function can still print. `anvil effects` shows the same information for every function, without a contract.
 
 ## Calling C
 
@@ -200,7 +232,7 @@ distance.mend:5:12: note: distance calls labs, a C function
     |            ^^^^^^^^^^^
 ```
 
-If you know the answer, say so with `@assume(no io)` in front of the `extern`. The program is then accepted, and `anvil effects` shows what it relies on. Run it with `--test-claims` to check: the program stops if such a function writes to standard output or standard error, and a report says how many calls were tested.
+If you know the answer, say so with `@assume(no io)` in front of the `extern`. The program is then accepted, and `anvil effects` shows what it relies on. Run it with `--test-claims` to check: the program stops if such a function writes to standard output or standard error, and a report says how many calls were tested. `@assume(no alloc)` is tested in the same way.
 
 ## Look inside
 
@@ -212,7 +244,7 @@ Run any of these as `python3 compiler/anvil.py COMMAND examples/primes.mend`.
 | --- | --- |
 | `check` | Report errors. Does not run anything or need a C compiler |
 | `interpret` | Run with the reference interpreter |
-| `effects` | Show whether each function can print, use checked arithmetic, recurse, copy or reach C, and through which calls |
+| `effects` | Show whether each function can print, use checked arithmetic, recurse, copy, make or free arrays, or reach C, and through which calls |
 | `emit-ast` | Print the syntax tree as JSON |
 | `graph` | Print functions, calls, effects and contracts as JSON for tools that draw a program. Works even if a contract is broken |
 | `emit-ir` | Print the typed IR with source positions and effects. Add `--json` for tools |

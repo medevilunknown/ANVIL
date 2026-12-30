@@ -23,16 +23,28 @@ pub enum Effect {
     /// Copies an array or a structure that exists already, also with new. Making a value, passing
     /// it to a function, giving it away and reading a part of it are not copies.
     Copy,
+    /// Makes an array with new, also if it has no elements.
+    Alloc,
+    /// Frees an array, because the variable that owns it ends or gets another one.
+    Free,
     /// Calls C, which can do anything, and the program does not claim that it has none of the others.
     Unknown,
 }
 
 impl Effect {
-    pub const ALL: [Effect; 5] =
-        [Effect::Io, Effect::Arithmetic, Effect::Recursion, Effect::Copy, Effect::Unknown];
+    pub const ALL: [Effect; 7] = [
+        Effect::Io,
+        Effect::Arithmetic,
+        Effect::Recursion,
+        Effect::Copy,
+        Effect::Alloc,
+        Effect::Free,
+        Effect::Unknown,
+    ];
 
     /// Those that a contract can rule out.
-    const PROMISES: [Effect; 4] = [Effect::Io, Effect::Arithmetic, Effect::Recursion, Effect::Copy];
+    const PROMISES: [Effect; 6] =
+        [Effect::Io, Effect::Arithmetic, Effect::Recursion, Effect::Copy, Effect::Alloc, Effect::Free];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -40,6 +52,8 @@ impl Effect {
             Effect::Arithmetic => "arithmetic",
             Effect::Recursion => "recursion",
             Effect::Copy => "copy",
+            Effect::Alloc => "alloc",
+            Effect::Free => "free",
             Effect::Unknown => "unknown",
         }
     }
@@ -56,6 +70,8 @@ pub struct Step<'a> {
     pub function: &'a str,
     pub item: &'a Instruction,
     pub copied: Option<Copied>,
+    /// The variable that owned what is freed, or `ir::UNNAMED`.
+    pub ends: Option<&'a str>,
 }
 
 /// What a copying instruction copies.
@@ -105,7 +121,9 @@ impl<'a> Summary<'a> {
         let (mut path, mut next) = (Vec::new(), Some(function));
         while let Some((at, (item, callee))) = next.and_then(|at| links[at].map(|link| (at, link))) {
             let copied = self.copies[at].get(&(item as *const _)).filter(|_| copies).copied();
-            path.push(Step { function: &self.module.functions[at].name, item, copied });
+            let function = &self.module.functions[at];
+            let ends = if let Op::Free(slot) = item.op { Some(&*function.slots[slot].name) } else { None };
+            path.push(Step { function: &function.name, item, copied, ends });
             next = callee;
         }
         path
@@ -144,6 +162,8 @@ pub fn summarize(module: &Module) -> Summary<'_> {
         },
         Effect::Recursion => callee(item).is_some_and(|to| circle[to] == circle[n]),
         Effect::Copy => copies[n].contains_key(&(item as *const _)),
+        Effect::Alloc => matches!(item.op, Op::New(..) | Op::Clone(_)),
+        Effect::Free => matches!(item.op, Op::Free(_)),
         Effect::Unknown => {
             calls_one(item, &|e| Effect::PROMISES.iter().any(|effect| !e.assumes.contains(effect)))
         }
@@ -297,12 +317,16 @@ pub fn reason(step: &Step<'_>, last: bool) -> String {
         let why = if rebuilt { ", because the new value uses the old one" } else { "" };
         return format!("{name} copies {bytes} bytes{why}");
     }
+    if let Some(ends) = step.ends {
+        return format!("{name} frees {}", if ends == ir::UNNAMED { "an array without a name" } else { ends });
+    }
     match &step.item.op {
         Op::Call(callee, _) if last => format!("{name} calls {callee}, which leads back to {name}"),
         Op::Call(callee, _) => format!("{name} calls {callee}"),
         Op::Foreign(callee, _) => format!("{name} calls {callee}, a C function"),
         Op::Binary(op, ..) => format!("{name} uses {}, which may trap", op.symbol()),
         Op::Neg(_) => format!("{name} uses -, which may trap"),
+        Op::New(..) | Op::Clone(_) => format!("{name} makes a new array"),
         _ => format!("{name} prints"),
     }
 }
@@ -324,6 +348,11 @@ pub fn to_text(module: &Module, text: &str) -> String {
                         (Op::Call(name, _) | Op::Foreign(name, _), _) => name.clone(),
                         (Op::Binary(op, ..), _) => op.symbol().into(),
                         (Op::Neg(_), _) => "-".into(),
+                        (Op::New(..) | Op::Clone(_), _) => "new".into(),
+                        (Op::Free(_), _) => match step.ends {
+                            Some(name) if name != ir::UNNAMED => format!("free of {name}"),
+                            _ => "free".into(),
+                        },
                         (op, _) => op.name().into(),
                     };
                     let (line, column) = lines.position(step.item.span.start);

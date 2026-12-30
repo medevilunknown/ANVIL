@@ -1,0 +1,24 @@
+// The hidden allocation of Mend RFC 0006: nothing at update shows that a call below makes an array.
+fn smooth(mut x: [i64]) {
+    let old = new x
+    let mut i = 1
+    while i < x.len {
+        x[i] = (old[i - 1] + old[i]) / 2
+        i = i + 1
+    }
+}
+
+@deny(alloc)
+fn update(mut x: [i64]) {
+    smooth(mut x)
+}
+
+// Also if it has no elements, and if nothing reaches it.
+@deny(io, alloc)
+fn nothing() {
+    if false {
+        let a = new [0 of 1]
+    }
+}
+
+fn main() {}

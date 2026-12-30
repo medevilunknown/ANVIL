@@ -6,16 +6,17 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from compiler import anvil, effects, interpreter, lowering, syntax as ast
+from compiler import anvil, effects, emit_c, interpreter, lowering, syntax as ast
 from compiler.source import Diagnostic, Source
 from tests import generate, test_differential
-from tests.test_conformance import frontend, load
+from tests.test_conformance import CC, CORPUS, frontend, load
 from tests.test_differential import corpus, python_ir
 from tests.test_rust_driver import ANVIL
 
-ALL = {'io', 'arithmetic', 'recursion', 'copy'}
+ALL = {'io', 'arithmetic', 'recursion', 'copy', 'alloc', 'free'}
 
 
 def summary(text):
@@ -51,13 +52,18 @@ def call_graph(seed):
     rng = random.Random(seed)
     count = rng.randint(2, 9)
     calls = {n: [rng.randrange(count) for _ in range(rng.choice((0, 1, 1, 2)))] for n in range(count)}
-    own = {n: {e for e in ('io', 'arithmetic', 'copy') if rng.random() < 0.2} for n in range(count)}
+    own = {n: {e for e in ('io', 'arithmetic', 'copy', 'alloc') if rng.random() < 0.2} for n in range(count)}
+    for effects_here in own.values():
+        # The array has an owner in the same function, which ends there.
+        if 'alloc' in effects_here:
+            effects_here.add('free')
     text = ''
     for n in range(count):
         body = ''.join(f'if a {{ f{g}(b, c, d, false) }} ' for g in calls[n])
         body += 'print("x") ' if 'io' in own[n] else ''
         body += 'let x = 1 + 2 ' if 'arithmetic' in own[n] else ''
         body += 'let p = [1] let q = p ' if 'copy' in own[n] else ''
+        body += 'let v = new [2 of 0] ' if 'alloc' in own[n] else ''
         text += f'fn f{n}(a: bool, b: bool, c: bool, d: bool) {{ {body}}}\n'
     return text + 'fn main() { f0(true, true, true, true) }', calls, own
 
@@ -88,6 +94,16 @@ class Observer(interpreter.Interpreter):
         value = super().own(value)
         self.name(value)
         return value
+
+    def owned(self, node, env):
+        array = super().owned(node, env)
+        if isinstance(node, ast.New):
+            self.note('alloc')
+        return array
+
+    def free(self, array):
+        self.note('free')
+        super().free(array)
 
     def hold(self, array):
         self.name(array)
@@ -123,6 +139,62 @@ class Observer(interpreter.Interpreter):
         if reason not in ('index out of range', 'negative array length', 'number does not fit in u8', 'number does not fit in i64'):
             self.note('arithmetic')
         super().trap(reason, node)
+
+
+# It inlines, but does not move or remove calls of the allocator. Clang moved the free of a caller into an inlined function.
+OPTIMIZED = ['-O2', '-fno-builtin-malloc', '-fno-builtin-free']
+# The C compiler calls the first two at the start and end of every function. An allocation counts for all that are running.
+WITNESS = '''
+#define APART __attribute__((no_instrument_function))
+static const struct { void *start; const char *name; } table[] = {%s};
+static unsigned char did[sizeof table / sizeof *table];
+static void *running[1 << 20];
+static long depth;
+APART void __cyg_profile_func_enter(void *f, void *from) { (void)from; running[depth++] = f; }
+APART void __cyg_profile_func_exit(void *f, void *from) { (void)from, (void)f; depth--; }
+APART static void mark(unsigned char what) {
+  for (long i = 0; i < depth; i++)
+    for (size_t n = 0; n < sizeof did; n++) if (table[n].start == running[i]) did[n] |= what;
+}
+#ifdef __APPLE__
+extern void (*malloc_logger)(uint32_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uint32_t);
+APART static void seen(uint32_t type, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t result, uint32_t skip) {
+  (void)a, (void)b, (void)c, (void)result, (void)skip;
+  mark((type & 2 ? 1 : 0) | (type & 4 ? 2 : 0));
+}
+#else
+void *__libc_malloc(size_t);
+void *__libc_calloc(size_t, size_t);
+void *__libc_realloc(void *, size_t);
+void __libc_free(void *);
+APART void *malloc(size_t size) { mark(1); return __libc_malloc(size); }
+APART void *calloc(size_t n, size_t size) { mark(1); return __libc_calloc(n, size); }
+APART void *realloc(void *old, size_t size) { mark(3); return __libc_realloc(old, size); }
+APART void free(void *item) { if (item) mark(2); __libc_free(item); }
+#endif
+APART static void tell(void) {
+  depth = 0;
+  for (size_t n = 0; n < sizeof did; n++) fprintf(stderr, "\\n%%s %%d", table[n].name, did[n]);
+}
+APART int main(void) {
+#ifdef __APPLE__
+  malloc_logger = seen;
+#endif
+  atexit(tell);
+  return program();
+}
+'''
+
+
+def witness(program, folder, name, flags):
+    """What each function of a native program did with the memory of the system, as the allocator saw it."""
+    code = emit_c.emit(anvil.to_module(program)).replace('int main(void)', 'static int program(void)')
+    code += WITNESS % ', '.join(f'{{(void *)mend_{f.name}, "{f.name}"}}' for f in program.functions)
+    exe = Path(folder) / name
+    subprocess.run([CC, *flags, '-finstrument-functions', '-x', 'c', '-', '-o', str(exe)], input=code.encode(), check=True)
+    done = subprocess.run([str(exe)], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=60)
+    lines = [line.split() for line in done.stderr.decode().splitlines()[-len(program.functions):]]
+    return {name: {effect for bit, effect in ((1, 'alloc'), (2, 'free')) if int(did) & bit} for name, did in lines}
 
 
 def observe(program):
@@ -181,6 +253,50 @@ class Effects(unittest.TestCase):
     def test_a_result_with_a_name_is_copied(self):
         self.assertEqual(claims(summary('fn f(a: [2 of i64]) -> [2 of i64] { return a } fn main() { let b = f([1, 2]) }')),
                          {'f': {'copy'}, 'main': {'copy'}})
+
+    def test_what_allocates_and_what_frees(self):
+        start = 'fn keep(move a: [i64]) { } fn give(move a: [i64]) -> [i64] { return move a } fn look(a: [i64]) { } '
+        for body, wanted in (
+                ('', {'free'}), ('look(a)', {'free'}), ('look([1, 2])', {'free'}), ('keep(move a)', {'free'}),
+                ('let b = [9 of 1] look(b)', {'free'}), ('keep(new a)', {'alloc', 'free', 'copy'}),
+                ('let b = give(move a)', {'free'}), ('look(new [0 of 1])', {'alloc', 'free'}),
+                ('if false { let b = new [1] }', {'alloc', 'free'})):
+            found = claims(summary(start + 'fn f(move a: [i64]) { ' + body + ' } fn main() { }'))
+            with self.subTest(body):
+                self.assertEqual(found['f'], wanted)
+        self.assertEqual((found['keep'], found['give'], found['look']), ({'free'}, set(), set()))
+        # What it makes goes to the caller. In a loop without end, no owner ends.
+        found = claims(summary('fn made() -> [i64] { return new [1] } fn f() -> [i64] { let a = made() return move a } '
+                               'fn main() { let a = f() }'))
+        self.assertEqual(found, {'made': {'alloc'}, 'f': {'alloc'}, 'main': {'alloc', 'free'}})
+
+    def test_the_notes_name_the_array_that_ends(self):
+        text = '''fn smooth(mut x: [i64]) {
+    let old = new x
+    if x.len > 1 { return }
+    x[0] = old[0]
+}
+@deny(alloc, free) fn update(mut x: [i64]) { smooth(mut x) }
+@deny(free) fn again(move a: [i64], move b: [i64]) -> [i64] {
+    let mut c = move a
+    c = move b
+    return move c
+}
+@deny(free) fn short() -> i64 {
+    return new [1, 2].len
+}
+fn main() {}
+'''
+        text = text.replace('return new [1, 2].len', 'return size(new [1, 2])') + 'fn size(a: [i64]) -> i64 { return a.len }'
+        with self.assertRaises(Diagnostic) as caught:
+            check(text)
+        errors = [(e.message, [(note, Source('t', text.encode()).position(span[0] if isinstance(span, tuple) else span.start)[0])
+                               for span, note in e.notes]) for e in caught.exception.errors]
+        self.assertEqual(errors, [
+            ('update denies alloc but can reach it', [('update calls smooth', 6), ('smooth makes a new array', 2)]),
+            ('update denies free but can reach it', [('update calls smooth', 6), ('smooth frees old', 3)]),
+            ('again denies free but can reach it', [('again frees c', 9)]),
+            ('short denies free but can reach it', [('short frees an array without a name', 13)])])
 
     def test_a_denied_copy_says_how_large_it_is(self):
         text = '''fn turned(b: [4 of [4 of i64]]) -> [4 of [4 of i64]] { return [b[3], b[2], b[1], b[0]] }
@@ -277,6 +393,31 @@ fn main() {}
                 total |= seen
                 self.assertLessEqual(seen, claimed[name], f'{name} in {program.source.text}')
         self.assertEqual(total, ALL, 'the programs do not show every effect')
+
+
+    def test_no_native_run_allocates_more_than_claimed(self):
+        texts = [path.read_text() for path in sorted((CORPUS / 'run').glob('*.mend')) if 'new' in path.read_text()]
+        texts += [text for text in map(generate.program, range(60)) if 'new ' in text][:20]
+        texts += [call_graph(seed)[0] for seed in range(20)]
+        programs, found = [frontend(Source('test.mend', text.encode())) for text in texts], []
+        with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(4) as pool:
+            jobs = [pool.submit(witness, program, tmp, f'p{n}', (OPTIMIZED if n % 2 else ['-O0'])) for n, program in enumerate(programs)]
+            for text, program, job in zip(texts, programs, jobs):
+                claimed = claims(effects.summarize(lowering.lower(program)))
+                self.assertEqual(set(job.result()), set(claimed))
+                for name, did in job.result().items():
+                    found += did
+                    self.assertLessEqual(did, claimed[name], f'{name} in {text}')
+        self.assertGreater(min(found.count('alloc'), found.count('free')), 50, 'too little was seen')
+
+    def test_the_memory_of_the_caller_is_enough(self):
+        """The example of Mend RFC 0006: the first version allocates in every frame, the second one never."""
+        hidden = (CORPUS / 'reject/contract_alloc.mend').read_text().replace('@deny(alloc)\n', '')
+        hidden = hidden.replace('@deny(io, alloc)\n', '').replace('fn main() {}', 'fn main() { let mut x = [8 of 3] update(mut x) }')
+        fixed = (CORPUS / 'run/contract_alloc.mend').read_text()
+        with tempfile.TemporaryDirectory() as tmp:
+            did = [witness(frontend(Source('t', text.encode())), tmp, 'update', ['-O0'])['update'] for text in (hidden, fixed)]
+        self.assertEqual(did, [{'alloc', 'free'}, set()])
 
 
 class Graph(unittest.TestCase):
@@ -387,6 +528,7 @@ fn main() {
     show(1 + 2)
     let a = [1, 2]
     let b = a
+    let c = new a
 }
 '''
         with tempfile.TemporaryDirectory() as tmp:
@@ -404,6 +546,8 @@ main
   io          show at 6:5, print at 2:5
   arithmetic  + at 6:10
   copy        copy of 16 bytes at 8:13
+  alloc       new at 9:13
+  free        free of c at 10:1
 ''')
                     done = subprocess.run([*command, 'effects', '--json', str(path)], stdout=subprocess.PIPE, check=True)
                     call, shown = text.index('show(1'), text.index('print')
