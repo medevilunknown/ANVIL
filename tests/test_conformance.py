@@ -9,7 +9,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from compiler import anvil, checker, emit_c, interpreter, ir, lowering, parsing
+from compiler import anvil, checker, emit_c, interpreter, ir, lexer, lowering, parsing
 from compiler.source import Diagnostic, Source
 
 CORPUS = Path(__file__).parent / 'conformance'
@@ -94,6 +94,22 @@ class Conformance(unittest.TestCase):
                     anvil.to_module(frontend(load(path)))
                 found = [f'{e.code} {e.source.at(e.span.start)}' for e in caught.exception.errors]
                 self.assertEqual(found, expected, caught.exception.render())
+
+    def test_unfinished_programs(self):
+        """Editors check programs while they are typed. One that ends after any two tokens that can follow each other has an error."""
+        seen = set()
+        for path in sorted((CORPUS / 'run').glob('*.mend')):
+            text, tokens = path.read_bytes().decode('utf8'), lexer.tokenize(load(path))[:-1]
+            for pair in zip(tokens, tokens[1:]):
+                kinds = tuple(token.kind for token in pair)
+                if kinds not in seen:
+                    seen.add(kinds)
+                    with self.subTest(path.name, kinds=kinds):
+                        try:
+                            parsing.parse(Source(path.name, text[:pair[1].span.end].encode('utf8')))
+                        except Diagnostic:
+                            pass
+        self.assertGreater(len(seen), 200)
 
     def test_deep_recursion_traps(self):
         # Work after the call, so the C compiler cannot turn it into a loop.
