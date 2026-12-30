@@ -71,8 +71,8 @@ class RustDriver(unittest.TestCase):
                 module = lowering.lower(checker.check(program))
                 self.assertEqual(json.loads(anvil('emit-ir', path, '--json').stdout), ir.to_json(module))
                 self.assertEqual(anvil('emit-ir', path).stdout.decode(), ir.to_text(module) + '\n')
-                self.assertEqual(anvil('emit-c', path).stdout.decode(), emit_c.emit(module))
-                self.assertEqual(anvil('emit-c', path, '--keep-checks').stdout.decode(), emit_c.emit(module, keep_checks=True))
+                self.assertEqual(anvil('emit-c', path).stdout.decode(), emit_c.emit(ir.used(module)))
+                self.assertEqual(anvil('emit-c', path, '--keep-checks').stdout.decode(), emit_c.emit(ir.used(module), keep_checks=True))
                 self.assertEqual(anvil('check', path, '--cc', 'missing-compiler').stdout, b'')
 
     def test_programs_run(self):

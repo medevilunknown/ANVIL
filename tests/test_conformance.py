@@ -9,7 +9,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from compiler import anvil, checker, emit_c, interpreter, lowering, parsing
+from compiler import anvil, checker, emit_c, interpreter, ir, lowering, parsing
 from compiler.source import Diagnostic, Source
 
 CORPUS = Path(__file__).parent / 'conformance'
@@ -36,9 +36,13 @@ def interpret(program):
     return bytes(out), 0, ''
 
 
-def native(program, flags=(), stack=None, keep_checks=False):
-    """stack is a limit in KiB. Without one, the size depends on the system."""
+def native(program, flags=(), stack=None, keep_checks=False, everything=True):
+    """stack is a limit in KiB. Without one, the size depends on the system.
+
+    With everything, functions that nobody calls are compiled too, so the C compiler sees more of what Anvil writes.
+    """
     module = anvil.to_module(program)
+    module = module if everything else ir.used(module)
     with tempfile.TemporaryDirectory() as tmp:
         exe = Path(tmp) / 'program'
         subprocess.run([CC, *STRICT, *flags, '-x', 'c', '-', '-o', str(exe), '-lm'],
@@ -70,7 +74,7 @@ class Conformance(unittest.TestCase):
         self.accepts(lambda p: native(p, ['-O0'], keep_checks=True), 4)
 
     def test_accepted_programs_optimized(self):
-        self.accepts(lambda p: native(p, ['-O2']), 4)
+        self.accepts(lambda p: native(p, ['-O2'], everything=False), 4)
 
     def test_accepted_programs_with_portable_arithmetic(self):
         self.accepts(lambda p: native(p, ['-O2', '-DANVIL_PORTABLE_ARITH']), 4)

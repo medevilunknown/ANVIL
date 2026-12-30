@@ -376,6 +376,23 @@ pub struct Module {
     pub functions: Vec<Function>,
 }
 
+/// Keep only the functions that main can reach, for the C. Others are checked before that.
+pub fn keep_used(module: &mut Module) {
+    let functions: HashMap<_, _> = module.functions.iter().map(|f| (&*f.name, f)).collect();
+    let mut reached = HashSet::from(["main".to_string()]);
+    let mut waiting = vec!["main"];
+    while let Some(name) = waiting.pop() {
+        for item in functions[name].blocks.iter().flat_map(|block| &block.instructions) {
+            if let Op::Call(callee, _) = &item.op {
+                if reached.insert(callee.clone()) {
+                    waiting.push(callee);
+                }
+            }
+        }
+    }
+    module.functions.retain(|f| reached.contains(&f.name));
+}
+
 /// The ways to the arrays that each structure owns.
 pub fn owned(structs: &[Struct]) -> Owned {
     let types = structs.iter().map(|s| (s.name.as_str().into(), s.fields.iter().map(|field| &field.ty).collect()));

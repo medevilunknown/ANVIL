@@ -198,7 +198,10 @@ fn execute(args: &Args) -> Result<u8, Failure> {
         let module = anvil::unchecked(&source, &mut program).map_err(|errors| reject(&errors))?;
         return print(&(json::graph(&source, &program, &module) + "\n")).map(|()| 0);
     }
-    let module = anvil::module(&source, &mut program).map_err(|errors| reject(&errors))?;
+    let mut module = anvil::module(&source, &mut program).map_err(|errors| reject(&errors))?;
+    if matches!(args.action, Action::Run | Action::Build | Action::EmitC) {
+        ir::keep_used(&mut module);
+    }
     match args.action {
         Action::Check => Ok(0),
         Action::Effects if args.json => print(&(json::effects(&module, &source) + "\n")).map(|()| 0),

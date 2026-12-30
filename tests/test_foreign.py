@@ -192,7 +192,7 @@ class Foreign(unittest.TestCase):
         ir.validate(checked)
         wanted = {('emit-ast',): syntax.to_json(tree), ('emit-ir', '--json'): ir.to_json(checked),
                   ('effects', '--json'): effects.to_json(checked), ('graph',): effects.to_graph(tree, checked)}
-        text = {('emit-ir',): ir.to_text(checked) + '\n', ('emit-c',): emit_c.emit(checked),
+        text = {('emit-ir',): ir.to_text(checked) + '\n', ('emit-c',): emit_c.emit(ir.used(checked)),
                 ('effects',): effects.to_text(checked) + '\n'}
         for driver in self.drivers:
             for (action, *flags), expected in wanted.items():
