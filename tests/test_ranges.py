@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 from compiler import anvil, checker, emit_c, interpreter, parsing, ranges
-from compiler.layout import split_array, target
+from compiler.layout import any_length, split_array, target
 from compiler.source import Source
 from tests import generate
 
@@ -47,9 +47,11 @@ class Machine:
         self.module = module(text)
         self.functions = {f.name: (f, ranges.unneeded(f)) for f in self.module.functions}
         self.fields = {s.name: [f.ty for f in s.fields] for s in self.module.structs}
-        self.steps = self.left_out = 0
+        self.steps = self.left_out = self.arrays = 0
 
     def new(self, ty):
+        if any_length(ty):
+            return None
         if split_array(ty):
             length, element = split_array(ty)
             return [self.new(element) for _ in range(length)]
@@ -91,7 +93,23 @@ class Machine:
         if op == 'store':
             slots[item.imm][0] = a[0]
         elif op == 'address':
-            return slots[item.imm][0] if item.imm < f.params else (slots[item.imm], 0)
+            return slots[item.imm][0] if item.imm < f.params and not f.takes[item.imm] else (slots[item.imm], 0)
+        elif op == 'take':
+            slots[item.imm], (value,) = [None], slots[item.imm]
+            return value
+        elif op == 'free':
+            assert slots[item.imm][0] is not None, 'freed twice'
+            slots[item.imm][0] = None
+            self.arrays -= 1
+        elif op == 'new':
+            value = a[1][0][a[1][1]] if isinstance(a[1], tuple) else a[1]
+            if a[0] < 0:
+                raise Stop
+            self.arrays += 1
+            return [self.copied(value) for _ in range(a[0])]
+        elif op == 'clone':
+            self.arrays += 1
+            return self.copied(a[0][0][a[0][1]])
         elif op == 'result':
             return args[-1]
         elif op == 'part':
@@ -279,6 +297,7 @@ class Ranges(unittest.TestCase):
             machine = Machine(text)
             try:
                 machine.call('main', [])
+                self.assertEqual(machine.arrays, 0, text)
             except Stop:
                 stopped += 1
             except AssertionError as error:

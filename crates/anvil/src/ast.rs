@@ -51,6 +51,10 @@ pub enum ExprKind {
     Field { base: Box<Expr>, name: Name },
     /// An argument that the called function can change. The place is a Name, or an Index or Field that starts at one.
     Lend(Box<Expr>),
+    /// An array that its owner gives away for good. The place is as in Lend, and only a Name is allowed.
+    Move(Box<Expr>),
+    /// An array of any length: length copies of a value, or without a length a copy of the array that is the value.
+    New { length: Option<Box<Expr>>, value: Box<Expr> },
 }
 
 impl Expr {
@@ -61,7 +65,10 @@ impl Expr {
             ExprKind::Unary { operand: part, .. }
             | ExprKind::Fill { value: part, .. }
             | ExprKind::Field { base: part, .. }
-            | ExprKind::Lend(part) => vec![part],
+            | ExprKind::New { length: None, value: part }
+            | ExprKind::Lend(part)
+            | ExprKind::Move(part) => vec![part],
+            ExprKind::New { length: Some(length), value } => vec![length, value],
             ExprKind::Binary { left, right, .. } => vec![left, right],
             ExprKind::Index { base, index } => vec![base, index],
             ExprKind::Call { args: parts, .. } | ExprKind::Array(parts) => parts.iter().collect(),
@@ -71,7 +78,7 @@ impl Expr {
 
     /// The Name that a place starts at, or None if the expression is not a place.
     pub fn root(&self) -> Option<&Expr> {
-        let mut node = if let ExprKind::Lend(place) = &self.kind { place } else { self };
+        let mut node = if let ExprKind::Lend(place) | ExprKind::Move(place) = &self.kind { place } else { self };
         while let ExprKind::Index { base, .. } | ExprKind::Field { base, .. } = &node.kind {
             node = base;
         }
@@ -120,6 +127,8 @@ pub struct Param {
     pub name: String,
     /// The caller lends a variable. Never for a field.
     pub mutable: bool,
+    /// The caller gives an array away. Never for a field.
+    pub taken: bool,
     pub ty: TypeNode,
 }
 

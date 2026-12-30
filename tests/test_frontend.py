@@ -120,7 +120,7 @@ t.mend:2:12: error[E0001]: Mend has no semicolons, remove it
             'let a: [3 of i64] = [1, 2]': 'expected [3 of i64], found [2 of i64]',
             'print([1])': 'print takes a number, bool or str, found [1 of i64]',
             'print(1[0])': 'expected an array, found i64',
-            'let n = 3 let a = [n of 0]': 'the length of an array must be an integer literal',
+            'let n = 3 let a = [n of 0]': 'the length of an array must be an integer literal, or write new before the array',
             'let a: [n of i64] = 1': 'the length of an array must be an integer literal',
             'let a = [0 of 0]': 'an array has 1 to 16777216 elements',
             'let a = []': 'an array needs at least one element',

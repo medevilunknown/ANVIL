@@ -10,6 +10,7 @@ use std::fmt;
 
 use crate::effects::Effect;
 use crate::layout::{hexadecimal, Type};
+use crate::ownership;
 use crate::source::{Lines, Span};
 
 /// Indexes into a function's registers, slots and blocks.
@@ -164,6 +165,14 @@ pub enum Op {
     View(Register),
     /// What a view added.
     Length(Register),
+    /// Make an array of so many elements with one value. An array or structure is given by reference.
+    New(Register, Register),
+    /// Copy the array of any length that a register refers to.
+    Clone(Register),
+    /// Move the array of a slot to a register. Store does the opposite.
+    Take(SlotId),
+    /// Free the array of a slot.
+    Free(SlotId),
 }
 
 impl Op {
@@ -197,20 +206,25 @@ impl Op {
             Op::Copy(..) => "copy",
             Op::View(_) => "view",
             Op::Length(_) => "length",
+            Op::New(..) => "new",
+            Op::Clone(_) => "clone",
+            Op::Take(_) => "take",
+            Op::Free(_) => "free",
         }
     }
 
     /// Registers read, in evaluation order.
     pub fn args(&self) -> Vec<Register> {
         match self {
-            Op::Const(_) | Op::Load(_) | Op::Address(_) | Op::Result => Vec::new(),
+            Op::Const(_) | Op::Load(_) | Op::Address(_) | Op::Result | Op::Take(_) | Op::Free(_) => Vec::new(),
             Op::Store(_, arg) | Op::Neg(arg) | Op::Not(arg) | Op::Print(arg) => vec![*arg],
             Op::View(arg) | Op::Length(arg) | Op::NegFraction(arg) | Op::Round(arg) | Op::Truncate(arg) => vec![*arg],
-            Op::Part(arg, _) | Op::Read(arg) | Op::Narrow(arg) | Op::Widen(arg) => vec![*arg],
+            Op::Part(arg, _) | Op::Clone(arg) | Op::Read(arg) | Op::Narrow(arg) | Op::Widen(arg) => vec![*arg],
             Op::Binary(_, left, right) | Op::Fraction(_, left, right) => vec![*left, *right],
             Op::Index(first, second) | Op::Write(first, second) | Op::Fill(first, second) | Op::Copy(first, second) => {
                 vec![*first, *second]
             }
+            Op::New(length, value) => vec![*length, *value],
             Op::Call(_, args) | Op::Foreign(_, args) => args.clone(),
         }
     }
@@ -221,7 +235,9 @@ impl Op {
         match self {
             Op::Print(_) => &["io"],
             Op::Foreign(..) => &["unknown"],
-            Op::Neg(_) | Op::Call(..) | Op::Index(..) | Op::Narrow(_) | Op::Truncate(_) => &["trap"],
+            Op::Neg(_) | Op::Call(..) | Op::Index(..) | Op::Narrow(_) | Op::Truncate(_) | Op::New(..) | Op::Clone(_) => {
+                &["trap"]
+            }
             Op::Binary(op, ..) if op.is_arithmetic() => &["trap"],
             _ => &[],
         }
@@ -292,6 +308,8 @@ pub struct Function {
     pub name: String,
     /// The first slots hold the arguments.
     pub params: usize,
+    /// For each parameter, whether the function owns the array it is given.
+    pub takes: Vec<bool>,
     /// Unit if the function returns nothing.
     pub result: Type,
     pub slots: Vec<Slot>,
@@ -303,6 +321,13 @@ pub struct Function {
 pub struct Struct {
     pub name: String,
     pub fields: Vec<Slot>,
+}
+
+impl Function {
+    /// Whether a slot is for an array that it owns.
+    pub fn owns(&self, slot: SlotId) -> bool {
+        self.slots[slot].ty.any_length().is_some() && (slot >= self.params || self.takes[slot])
+    }
 }
 
 /// A C function.
@@ -354,6 +379,8 @@ pub fn to_text(module: &Module, text: &str) -> String {
         let slots: Vec<_> =
             f.slots.iter().enumerate().map(|(n, slot)| format!("${n} {}: {}", slot.name, slot.ty)).collect();
         let (params, locals) = slots.split_at(f.params);
+        let taken = |(slot, taken): (&String, &bool)| format!("{}{slot}", if *taken { "move " } else { "" });
+        let params: Vec<_> = params.iter().zip(&f.takes).map(taken).collect();
         out.push(format!("fn {}({}) -> {} {{", f.name, params.join(", "), f.result));
         out.extend(locals.iter().map(|slot| format!("  slot {slot}")));
         for (n, block) in f.blocks.iter().enumerate() {
@@ -361,7 +388,7 @@ pub fn to_text(module: &Module, text: &str) -> String {
             out.extend(block.instructions.iter().map(|item| {
                 let imm = match &item.op {
                     Op::Const(value) => value.to_string(),
-                    Op::Load(slot) | Op::Store(slot, _) | Op::Address(slot) => format!("${slot}"),
+                    Op::Load(slot) | Op::Store(slot, _) | Op::Address(slot) | Op::Take(slot) | Op::Free(slot) => format!("${slot}"),
                     Op::Call(name, _) | Op::Foreign(name, _) => name.clone(),
                     Op::Part(_, number) => number.to_string(),
                     _ => String::new(),
@@ -405,6 +432,10 @@ pub fn validate(module: &Module) -> Result<(), String> {
         if function.params > function.slots.len() {
             return Err(format!("{} has {} parameters but fewer slots", function.name, function.params));
         }
+        let wrong = |(slot, taken): (&Slot, &bool)| *taken && slot.ty.any_length().is_none();
+        if function.takes.len() != function.params || function.slots.iter().zip(&function.takes).any(wrong) {
+            return Err(format!("{} takes something other than an array of any length", function.name));
+        }
     }
     let mut externs = HashMap::new();
     for item in &module.externs {
@@ -416,6 +447,7 @@ pub fn validate(module: &Module) -> Result<(), String> {
     module.functions.iter().try_for_each(|function| {
         Validator { function, externs: &externs, functions: &functions, structs: &structs, defined: HashMap::new() }
             .run()
+            .and_then(|()| ownership::check(function))
             .map_err(|error| format!("{}: {error}", function.name))
     })
 }
@@ -444,10 +476,6 @@ impl Validator<'_> {
             if let Some(target) = block.terminator.targets().iter().find(|&&target| target >= blocks.len()) {
                 return Err(format!("b{n}: unknown block b{target}"));
             }
-        }
-        let own = self.function.slots.iter().skip(self.function.params);
-        if let Some(slot) = own.into_iter().find(|slot| slot.ty.any_length().is_some()) {
-            return Err(format!("only a parameter can have the type {}", slot.ty));
         }
         self.uses()?;
         for (n, block) in blocks.iter().enumerate() {
@@ -524,12 +552,31 @@ impl Validator<'_> {
         }
     }
 
+    fn owner(&self, op: &Op, index: SlotId) -> Result<Type, String> {
+        let ty = self.slot(index)?;
+        if self.function.owns(index) { Ok(ty) } else { Err(format!("{} of ${index}, which owns nothing", op.name())) }
+    }
+
     fn instruction(&self, item: &Instruction) -> Result<(), String> {
         let name = item.op.name();
         let args = self.types(&item.op.args());
         let (wanted, result) = match &item.op {
             Op::Const(value) => (vec![], value.ty()),
             Op::Load(slot) => (vec![], self.scalar_slot(&item.op, *slot)?),
+            Op::Store(slot, _) if self.slot(*slot)?.any_length().is_some() => {
+                (vec![self.owner(&item.op, *slot)?], Type::Unit)
+            }
+            Op::Take(slot) => (vec![], self.owner(&item.op, *slot)?),
+            Op::Free(slot) => self.owner(&item.op, *slot).map(|_| (vec![], Type::Unit))?,
+            Op::New(..) => {
+                let made = item.result.as_ref().map(|(_, ty)| ty.clone()).unwrap_or(Type::Unit);
+                let Some(element) = made.any_length() else { return Err(format!("new of {made}")) };
+                (vec![Type::I64, element.passed()], made)
+            }
+            Op::Clone(_) => match args[0].target() {
+                Some(ty) if ty.any_length().is_some() => (args.clone(), ty.clone()),
+                _ => return Err(format!("clone of {}", args[0])),
+            },
             Op::Store(slot, _) => (vec![self.scalar_slot(&item.op, *slot)?], Type::Unit),
             Op::Binary(op, ..) if op.is_arithmetic() => (vec![Type::I64; 2], Type::I64),
             Op::Fraction(..) => (vec![Type::F64; 2], Type::F64),
@@ -545,14 +592,14 @@ impl Validator<'_> {
             Op::Not(_) => (vec![Type::Bool], Type::Bool),
             Op::Narrow(_) => (vec![Type::I64], Type::U8),
             Op::Widen(_) => (vec![Type::U8], Type::I64),
-            Op::Print(_) if matches!(args[0], Type::Ref(_)) => return Err(format!("print of {}", args[0])),
+            Op::Print(_) if matches!(args[0], Type::Ref(_) | Type::Any(_)) => return Err(format!("print of {}", args[0])),
             Op::Print(_) => (args.clone(), Type::Unit),
             Op::Address(slot) => match self.slot(*slot)? {
                 ty if ty.is_composite() => (vec![], ty.reference()),
                 ty => return Err(format!("address of a slot that holds {ty}")),
             },
             Op::Result => match &self.function.result {
-                ty if ty.is_composite() => (vec![], ty.clone().reference()),
+                ty if ty.in_place() => (vec![], ty.clone().reference()),
                 ty => return Err(format!("result place in a function that returns {ty}")),
             },
             Op::Index(..) | Op::Part(..) | Op::Read(_) | Op::Write(..) | Op::Fill(..) | Op::Copy(..) | Op::View(_)
@@ -584,8 +631,9 @@ impl Validator<'_> {
             }
             Op::Call(callee, _) => {
                 let callee = self.functions.get(callee.as_str()).ok_or_else(|| format!("unknown function {callee}"))?;
-                let mut wanted: Vec<_> = callee.slots[..callee.params].iter().map(|slot| slot.ty.passed()).collect();
-                if callee.result.is_composite() {
+                let passed = |(slot, taken): (&Slot, &bool)| if *taken { slot.ty.clone() } else { slot.ty.passed() };
+                let mut wanted: Vec<_> = callee.slots.iter().zip(&callee.takes).map(passed).collect();
+                if callee.result.in_place() {
                     wanted.push(callee.result.passed());
                     (wanted, Type::Unit)
                 } else {
@@ -615,7 +663,7 @@ impl Validator<'_> {
     fn terminator(&self, item: &Terminator) -> Result<(), String> {
         let result = &self.function.result;
         let wanted = match item.end {
-            End::Return(_) if *result != Type::Unit && !result.is_composite() => vec![result.clone()],
+            End::Return(_) if *result != Type::Unit && !result.in_place() => vec![result.clone()],
             End::Branch { .. } => vec![Type::Bool],
             End::Jump(_) | End::Return(_) => vec![],
         };

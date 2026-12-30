@@ -187,10 +187,11 @@ impl Parser {
         let mut found = Vec::new();
         while !self.at(end) {
             let mutable = end == ")" && self.accept("mut");
+            let taken = end == ")" && !mutable && self.accept("move");
             let name = self.name()?;
             self.expect(":")?;
             let ty = self.ty()?;
-            found.push(Param { span: name.span.to(ty.span()), name: name.text, mutable, ty });
+            found.push(Param { span: name.span.to(ty.span()), name: name.text, mutable, taken, ty });
             if !self.accept(",") {
                 break;
             }
@@ -281,7 +282,7 @@ impl Parser {
             let name = self.name()?;
             let ty = if self.accept(":") { Some(self.ty()?) } else { None };
             self.expect("=")?;
-            let value = self.expression()?;
+            let value = self.given()?;
             let span = start.to(value.span);
             return Ok(Stmt { span, kind: StmtKind::Let { name, mutable, ty, value } });
         }
@@ -304,7 +305,7 @@ impl Parser {
             if self.at("}") {
                 return Ok(Stmt { span: start, kind: StmtKind::Return(None) });
             }
-            let value = self.expression()?;
+            let value = self.given()?;
             return Ok(Stmt { span: start.to(value.span), kind: StmtKind::Return(Some(value)) });
         }
         if let Some(name) = self.accept_name() {
@@ -319,13 +320,13 @@ impl Parser {
                 let root = Expr { span: name.span, kind: ExprKind::Name(name.text) };
                 let (place, _) = self.postfix(root, 1)?;
                 self.expect("=")?;
-                let value = self.expression()?;
+                let value = self.given()?;
                 return Ok(Stmt { span: start.to(value.span), kind: StmtKind::AssignPlace { place, value } });
             }
             if !self.accept("=") {
                 return self.fail("expected =, [, . or ( after identifier");
             }
-            let value = self.expression()?;
+            let value = self.given()?;
             return Ok(Stmt { span: start.to(value.span), kind: StmtKind::Assign { name, value } });
         }
         self.fail("expected a statement or }")
@@ -353,6 +354,11 @@ impl Parser {
     // deep trees without recursion, so nesting alone does not bound later passes.
     fn expression(&mut self) -> Parsed<Expr> {
         Ok(self.binary(0)?.0)
+    }
+
+    /// An expression, or a variable that is given away.
+    fn given(&mut self) -> Parsed<Expr> {
+        if self.at("move") { Ok(self.marked()?.0) } else { self.expression() }
     }
 
     fn operator(&mut self, level: usize) -> Option<&'static str> {
@@ -391,6 +397,7 @@ impl Parser {
         let start = self.span();
         let op = match self.tokens[self.at].kind {
             Kind::Fixed(op @ ("-" | "!")) => op,
+            Kind::Fixed("new") => return self.new_array(),
             _ => {
                 let (node, depth) = self.primary()?;
                 return self.postfix(node, depth);
@@ -416,6 +423,20 @@ impl Parser {
         }
         let span = start.to(operand.span);
         Ok((Expr { span, kind: ExprKind::Unary { op, operand: Box::new(operand) } }, depth + 1))
+    }
+
+    fn new_array(&mut self) -> Parsed<(Expr, usize)> {
+        let start = self.expect("new")?;
+        let (node, depth) = if self.at("[") { self.array(Some(start))? } else { self.primary()? };
+        if matches!(node.kind, ExprKind::New { .. }) {
+            return Ok((node, depth));
+        }
+        let (node, depth) = self.postfix(node, depth)?;
+        if depth >= MAX_DEPTH {
+            return self.too_deep(start);
+        }
+        let span = start.to(node.span);
+        Ok((Expr { span, kind: ExprKind::New { length: None, value: Box::new(node) } }, depth + 1))
     }
 
     fn postfix(&mut self, mut node: Expr, mut depth: usize) -> Parsed<(Expr, usize)> {
@@ -476,21 +497,22 @@ impl Parser {
                 self.expect(")")?;
                 return Ok(result);
             }
-            Kind::Fixed("[") => return self.array(),
+            Kind::Fixed("[") => return self.array(None),
             _ => return self.fail("expected an expression"),
         };
         self.at += 1;
         Ok((Expr { span, kind }, 1))
     }
 
-    fn array(&mut self) -> Parsed<(Expr, usize)> {
+    /// An array. After the word new, its length can be any expression.
+    fn array(&mut self, new: Option<Span>) -> Parsed<(Expr, usize)> {
         self.enter()?;
         let start = self.expect("[")?;
         if self.at("]") {
             return self.fail("an array needs at least one element");
         }
         let (kind, depth) = match self.tokens[self.at].kind {
-            Kind::Int(length) if self.is_of(self.at + 1) => {
+            Kind::Int(length) if new.is_none() && self.is_of(self.at + 1) => {
                 let length = self.length(length)?;
                 let (value, depth) = self.binary(0)?;
                 (ExprKind::Fill { length, value: Box::new(value) }, depth)
@@ -499,11 +521,24 @@ impl Parser {
                 let (mut items, mut depth) = (Vec::new(), 0);
                 while !self.at("]") {
                     let (item, item_depth) = self.binary(0)?;
+                    depth = depth.max(item_depth);
                     if self.is_of(self.at) {
-                        return Err(Diagnostic::new("E0100", item.span, LITERAL_LENGTH));
+                        let Some(new) = new.filter(|_| items.is_empty()) else {
+                            let message = format!("{LITERAL_LENGTH}, or write new before the array");
+                            return Err(Diagnostic::new("E0100", item.span, message));
+                        };
+                        self.at += 1;
+                        let (value, value_depth) = self.binary(0)?;
+                        let end = self.expect("]")?;
+                        self.leave();
+                        depth = depth.max(value_depth);
+                        if depth >= MAX_DEPTH {
+                            return self.too_deep(start);
+                        }
+                        let kind = ExprKind::New { length: Some(Box::new(item)), value: Box::new(value) };
+                        return Ok((Expr { span: new.to(end), kind }, depth + 1));
                     }
                     items.push(item);
-                    depth = depth.max(item_depth);
                     if !self.accept(",") {
                         break;
                     }
@@ -519,15 +554,28 @@ impl Parser {
         Ok((Expr { span: start.to(end), kind }, depth + 1))
     }
 
-    fn lend(&mut self) -> Parsed<(Expr, usize)> {
-        let start = self.expect("mut")?;
+    /// A variable or a part of one after mut or move.
+    fn marked(&mut self) -> Parsed<(Expr, usize)> {
+        let start = self.span();
+        let lent = self.accept("mut");
+        if !lent {
+            self.expect("move")?;
+        }
         let span = self.span();
-        let Some(name) = self.accept_name() else { return self.fail("expected the variable to change after mut") };
+        let Some(name) = self.accept_name() else {
+            return self.fail(if lent {
+                "expected the variable to change after mut"
+            } else {
+                "expected the variable to give away after move"
+            });
+        };
         let (place, depth) = self.postfix(Expr { span, kind: ExprKind::Name(name.text) }, 1)?;
         if depth >= MAX_DEPTH {
             return self.too_deep(start);
         }
-        Ok((Expr { span: start.to(place.span), kind: ExprKind::Lend(Box::new(place)) }, depth + 1))
+        let span = start.to(place.span);
+        let kind = if lent { ExprKind::Lend(Box::new(place)) } else { ExprKind::Move(Box::new(place)) };
+        Ok((Expr { span, kind }, depth + 1))
     }
 
     fn call(&mut self, name: Name) -> Parsed<(Expr, usize)> {
@@ -541,7 +589,7 @@ impl Parser {
             if named {
                 self.expect(":")?;
             }
-            let (value, value_depth) = if !named && self.at("mut") { self.lend()? } else { self.binary(0)? };
+            let (value, value_depth) = if !named && (self.at("mut") || self.at("move")) { self.marked()? } else { self.binary(0)? };
             match field {
                 Some(name) => fields.push(Init { span: name.span.to(value.span), name, value }),
                 None => args.push(value),

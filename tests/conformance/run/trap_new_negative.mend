@@ -1,0 +1,6 @@
+fn main() {
+    let n = 2
+    print("before")
+    let a = new [n - 3 of 1]
+    print(a.len)
+}

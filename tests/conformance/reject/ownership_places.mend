@@ -1,0 +1,5 @@
+struct Text { bytes: [u8] }
+extern "stdlib.h" fn take(move a: [i64])
+extern "stdlib.h" fn give() -> [i64]
+fn f(a: [[i64]], b: [3 of [i64]]) -> [[i64]] { return a }
+fn main() { }

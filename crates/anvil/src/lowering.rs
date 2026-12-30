@@ -2,7 +2,7 @@
 //! evaluated left to right. Blocks, slots and registers are numbered in the
 //! same order as in the bootstrap.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::ast::{self, Expr, ExprKind, Program, Stmt, StmtKind};
 use crate::checker::Facts;
@@ -36,11 +36,11 @@ pub fn lower(program: &Program, facts: &Facts) -> Module {
     Module { externs: externs.collect(), structs, functions }
 }
 
-/// The types of the parameters of each function.
-type Params<'a> = HashMap<&'a str, Vec<Type>>;
+/// The types of the parameters of each function, and whether it takes the array for good.
+type Params<'a> = HashMap<&'a str, Vec<(Type, bool)>>;
 
-fn types(params: &[ast::Param]) -> Vec<Type> {
-    params.iter().map(|p| Type::parse(&p.ty)).collect()
+fn types(params: &[ast::Param]) -> Vec<(Type, bool)> {
+    params.iter().map(|p| (Type::parse(&p.ty), p.taken)).collect()
 }
 
 /// The number and type of each field, by the names of the structure and the field.
@@ -59,14 +59,19 @@ fn function(
         blocks: Vec::new(),
         current: None,
         registers: 0,
+        full: BTreeSet::new(),
     };
     for param in &source.params {
-        lowerer.bind(&param.name, param.name_span(), Type::parse(&param.ty));
+        let slot = lowerer.bind(&param.name, param.name_span(), Type::parse(&param.ty));
+        if param.taken {
+            lowerer.full.insert(slot);
+        }
     }
     let entry = lowerer.new_block();
     lowerer.current = Some(entry);
     lowerer.statements(&source.body);
     if lowerer.current.is_some() {
+        lowerer.free(lowerer.full.clone(), closing(source.body.span));
         lowerer.end(End::Return(None), source.body.span);
     }
     let blocks = lowerer.blocks.into_iter().map(|block| Block {
@@ -76,6 +81,7 @@ fn function(
     Function {
         name: source.name.text.clone(),
         params: source.params.len(),
+        takes: source.params.iter().map(|p| p.taken).collect(),
         result: source.result.as_ref().map_or(Type::Unit, Type::parse),
         slots: lowerer.slots,
         blocks: blocks.collect(),
@@ -102,6 +108,15 @@ struct Lowerer<'a> {
     /// The block being filled. None after a return.
     current: Option<BlockId>,
     registers: usize,
+    /// The slots that hold an array which has to be freed.
+    full: Slots,
+}
+
+type Slots = BTreeSet<SlotId>;
+
+/// The closing brace of a block or a statement.
+fn closing(span: Span) -> Span {
+    Span::new(span.end - 1, span.end)
 }
 
 impl Lowerer<'_> {
@@ -153,14 +168,72 @@ impl Lowerer<'_> {
         register
     }
 
-    fn statements(&mut self, block: &ast::Block) {
-        for statement in &block.statements {
-            self.statement(statement);
+    /// Free the arrays in these slots, the last one first.
+    fn free(&mut self, slots: Slots, span: Span) {
+        for slot in slots.into_iter().rev() {
+            self.push(Op::Free(slot), None, span);
+            self.full.remove(&slot);
         }
+    }
+
+    /// Free the arrays without a name in the slots from the first one on.
+    fn free_unnamed(&mut self, first: SlotId, span: Span) {
+        let unnamed = self.full.range(first..).copied().filter(|n| self.slots[*n].name == UNNAMED).collect();
+        self.free(unnamed, span);
+    }
+
+    fn statements(&mut self, block: &ast::Block) {
+        let first = self.slots.len();
+        for statement in &block.statements {
+            let before = self.slots.len();
+            self.statement(statement);
+            if self.current.is_some() {
+                self.free_unnamed(before, statement.span);
+            }
+        }
+        if self.current.is_some() {
+            self.free(self.full.range(first..).copied().collect(), closing(block.span));
+        }
+    }
+
+    /// A bool, after freeing what was made only for it.
+    fn condition(&mut self, node: &Expr) -> Register {
+        let first = self.slots.len();
+        let value = self.value(node);
+        self.free_unnamed(first, node.span);
+        value
+    }
+
+    /// Return, after freeing every array that is left.
+    fn finish(&mut self, value: Option<Register>, span: Span) {
+        self.free(self.full.clone(), span);
+        self.end(End::Return(value), span);
+    }
+
+    fn is_unsized(&self, node: &Expr) -> bool {
+        self.facts.types[&node.span].any_length().is_some()
+    }
+
+    /// Give an array to a slot, after freeing the one it has.
+    fn give(&mut self, slot: SlotId, value: Register, span: Span) {
+        if self.full.contains(&slot) {
+            self.free(Slots::from([slot]), span);
+        }
+        self.push(Op::Store(slot, value), None, span);
+        self.full.insert(slot);
     }
 
     fn statement(&mut self, node: &Stmt) {
         match &node.kind {
+            StmtKind::Let { name, value, .. } if self.is_unsized(value) => {
+                let register = self.owned(value);
+                let slot = self.bind(&name.text, name.span, self.facts.types[&value.span].clone());
+                self.give(slot, register, node.span);
+            }
+            StmtKind::Assign { name, value } if self.is_unsized(value) => {
+                let register = self.owned(value);
+                self.give(self.slot(name.span), register, node.span);
+            }
             StmtKind::Let { name, value, .. } if self.is_composite(value) => {
                 let slot = self.bind(&name.text, name.span, self.facts.types[&value.span].clone());
                 let place = self.address(slot, name.span);
@@ -199,47 +272,73 @@ impl Lowerer<'_> {
             }
             StmtKind::While { condition, body } => {
                 let head = self.new_block();
+                let before = self.full.clone();
                 self.end(End::Jump(head), node.span);
                 self.current = Some(head);
-                let register = self.value(condition);
+                let register = self.condition(condition);
                 let (inside, after) = (self.new_block(), self.new_block());
                 self.end(End::Branch { condition: register, then: inside, otherwise: after }, condition.span);
                 self.current = Some(inside);
+                let leaving = self.full.clone();
                 self.statements(body);
                 if self.current.is_some() {
+                    // A variable that was empty before the loop is empty before every round.
+                    self.free(&self.full - &before, closing(body.span));
                     self.end(End::Jump(head), node.span);
                 }
+                self.full = leaving;
                 self.current = Some(after);
+            }
+            StmtKind::Return(Some(value)) if self.is_unsized(value) => {
+                let register = self.owned(value);
+                self.finish(Some(register), node.span);
             }
             StmtKind::Return(Some(value)) if self.is_composite(value) => {
                 // The caller gives the place for the result.
                 let place = self.compute(Op::Result, self.facts.types[&value.span].clone().reference(), node.span);
                 self.construct(value, place);
-                self.end(End::Return(None), node.span);
+                self.finish(None, node.span);
             }
             StmtKind::Return(value) => {
                 let register = value.as_ref().map(|value| self.value(value));
-                self.end(End::Return(register), node.span);
+                self.finish(register, node.span);
             }
         }
     }
 
     fn conditional(&mut self, span: Span, condition: &Expr, then: &ast::Block, otherwise: Option<&ast::Block>) {
-        let register = self.value(condition);
+        let register = self.condition(condition);
         let origin = self.here();
-        // Blocks that continue after the statement.
+        let before = self.full.clone();
+        // Blocks that continue after the statement, with the slots that are full there and where they end.
         let mut exits = Vec::new();
         let then_block = self.new_block();
         self.current = Some(then_block);
         self.statements(then);
-        exits.extend(self.current);
-        let other_block = otherwise.map(|otherwise| {
+        exits.extend(self.current.map(|block| (block, self.full.clone(), closing(then.span))));
+        // Without an else, what the first branch gives away still needs a block where it is freed.
+        let given_away = !exits.is_empty() && !before.is_subset(&self.full);
+        let mut both = before.clone();
+        self.full = before;
+        let other_block = (otherwise.is_some() || given_away).then(|| {
             let block = self.new_block();
             self.current = Some(block);
-            self.statements(otherwise);
-            exits.extend(self.current);
+            if let Some(otherwise) = otherwise {
+                self.statements(otherwise);
+            }
+            exits.extend(self.current.map(|block| (block, self.full.clone(), closing(span))));
             block
         });
+        if other_block.is_some() {
+            both = exits.first().map_or(Slots::new(), |(_, full, _)| full.clone());
+        }
+        both = exits.iter().fold(both, |both, (_, full, _)| &both & full);
+        for (block, full, span) in &exits {
+            self.current = Some(*block);
+            self.full = full.clone();
+            self.free(full - &both, *span);
+        }
+        self.full = both;
         // The join block exists only when some path reaches it.
         self.current = (other_block.is_none() || !exits.is_empty()).then(|| self.new_block());
         let end = End::Branch {
@@ -249,7 +348,7 @@ impl Lowerer<'_> {
         };
         self.end_block(origin, end, condition.span);
         if let Some(after) = self.current {
-            for block in exits {
+            for (block, ..) in exits {
                 self.end_block(block, End::Jump(after), span);
             }
         }
@@ -296,7 +395,10 @@ impl Lowerer<'_> {
     fn arguments(&mut self, name: &str, args: &[Expr]) -> Vec<Register> {
         let params = self.params;
         let pairs = args.iter().zip(&params[name]);
-        let pairs = pairs.map(|(arg, ty)| {
+        let pairs = pairs.map(|(arg, (ty, taken))| {
+            if *taken {
+                return self.owned(arg);
+            }
             let register = self.operand(arg);
             if ty.any_length().is_some() && self.facts.types[&arg.span].array().is_some() {
                 self.compute(Op::View(register), ty.clone().reference(), arg.span)
@@ -305,6 +407,32 @@ impl Lowerer<'_> {
             }
         });
         pairs.collect()
+    }
+
+    /// A register that owns an array of any length: a new one, the result of a call or that of a variable.
+    fn owned(&mut self, node: &Expr) -> Register {
+        let ty = self.facts.types[&node.span].clone();
+        let op = match &node.kind {
+            ExprKind::Move(_) | ExprKind::Name(_) => {
+                let slot = self.root(node);
+                self.full.remove(&slot);
+                Op::Take(slot)
+            }
+            ExprKind::Call { name, args } => Op::Call(name.text.clone(), self.arguments(&name.text, args)),
+            ExprKind::New { length: Some(length), value } => {
+                let length = self.value(length);
+                Op::New(length, self.operand(value))
+            }
+            ExprKind::New { length: None, value } => {
+                let mut old = self.reference(value);
+                if self.facts.types[&value.span].array().is_some() {
+                    old = self.compute(Op::View(old), ty.clone().reference(), value.span);
+                }
+                Op::Clone(old)
+            }
+            _ => unreachable!("the checker finds an owner for every array"),
+        };
+        self.compute(op, ty, node.span)
     }
 
     /// Where an array, a structure or a part of one is. A new value gets a slot.
@@ -325,6 +453,12 @@ impl Lowerer<'_> {
                 return self.field(place, owner, &name.text, node.span);
             }
             _ => {}
+        }
+        if self.is_unsized(node) {
+            let value = self.owned(node);
+            let slot = self.new_slot(UNNAMED, self.facts.types[&node.span].clone());
+            self.give(slot, value, node.span);
+            return self.address(slot, node.span);
         }
         let slot = self.new_slot(UNNAMED, self.facts.types[&node.span].clone());
         let place = self.address(slot, node.span);
@@ -412,7 +546,8 @@ impl Lowerer<'_> {
                 Op::Const(Constant::I64(array.length.into()))
             }
             ExprKind::Index { .. } | ExprKind::Field { .. } => Op::Read(self.reference(node)),
-            ExprKind::Array(_) | ExprKind::Make { .. } | ExprKind::Fill { .. } | ExprKind::Lend(_) => {
+            ExprKind::Array(_) | ExprKind::Make { .. } | ExprKind::Fill { .. } | ExprKind::Lend(_)
+            | ExprKind::Move(_) | ExprKind::New { .. } => {
                 unreachable!("a value with parts is made in a place")
             }
             ExprKind::Unary { op, operand } => {
@@ -461,7 +596,7 @@ impl Lowerer<'_> {
         let origin = self.here();
         let more = self.new_block();
         self.current = Some(more);
-        let value = self.value(right);
+        let value = self.condition(right);
         self.push(Op::Store(result, value), None, span);
         let after = self.new_block();
         self.end(End::Jump(after), span);

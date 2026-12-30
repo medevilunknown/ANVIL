@@ -17,7 +17,7 @@ COMPOSITES = ['[1 of i64]', '[2 of i64]', '[3 of i64]', '[2 of bool]', '[200 of 
               '[2 of [3 of i64]]', '[3 of Pair]', '[2 of Item]', 'Pair', 'Item', 'Board']
 # Those that parameters and results have.
 PASSED = ['[3 of u8]', '[3 of f64]', 'Point', 'Dot', '[2 of i64]', '[3 of i64]', '[200 of bool]', '[2 of [3 of i64]]', '[2 of Item]', 'Pair', 'Item', 'Board']
-# Only parameters can have any length.
+# For arrays made with new, and for parameters that take every length.
 VIEWS = ['[i64]', '[i64]', '[f64]', '[Point]', '[u8]', '[bool]', '[str]', '[Dot]', '[[3 of i64]]', '[Item]']
 
 
@@ -48,6 +48,8 @@ class Generator:
         self.random = random.Random(seed)
         self.names = 0
         self.functions = []
+        # The variables that own an array, those declared outside the innermost loop, and those that were given away.
+        self.owners, self.outside, self.gone = set(), set(), set()
 
     def fresh(self):
         self.names += 1
@@ -57,8 +59,9 @@ class Generator:
         pick = self.random
         known = [n for n, (t, _) in scope.items() if t == ty]
         if view(ty):
-            fixed = pick.choice([c for c in COMPOSITES if c[0] == '[' and split(c)[1] == split(ty)[1]])
-            return pick.choice(known) if known and pick.random() < .5 else self.expression(fixed, scope, depth)
+            if known and pick.random() < .5:
+                return pick.choice(known)
+            return self.owned(ty, scope, depth) if pick.random() < .3 else self.expression(self.fixed(ty), scope, depth)
         if depth == 0 or pick.random() < .15:
             if known and pick.random() < .7:
                 return pick.choice(known)
@@ -130,26 +133,66 @@ class Generator:
             return f'({sub(number)} {pick.choice(["<", "<=", ">", ">=", "==", "!="])} {sub(number)})'
         return sub(ty)
 
-    def arguments(self, params, scope, depth):
+    def fixed(self, ty):
+        """An array type with a length and the same elements."""
+        return self.random.choice([c for c in COMPOSITES if c[0] == '[' and split(c)[1] == split(ty)[1]])
+
+    def owned(self, ty, scope, depth, give=False):
+        """An array that nothing owns yet. Only a statement of its own gives a variable away."""
+        pick = self.random
+        free = [n for n in self.owners if n in scope and scope[n][0] == ty and n not in self.outside]
+        if give and free and pick.random() < .5:
+            name = pick.choice(sorted(free))
+            self.gone.add(name)
+            return f'move {name}'
+        calls = [f for f in self.functions if f[2] == ty]
+        if calls and pick.random() < .4:
+            name, params, _ = pick.choice(calls)
+            args = self.arguments(params, scope, max(depth - 1, 0), give)
+            if args is not None:
+                return f'{name}({", ".join(args)})'
+        kind, depth = pick.random(), max(depth - 1, 0)
+        if kind < .6:
+            length = pick.choice(['3', '3', '2 + 2', '1', '0', '[4 of 3][1]']) if pick.random() < .95 else self.expression('i64', scope, 0) + ' % 9'
+            return f'new [{length} of {self.expression(split(ty)[1], scope, depth)}]'
+        looks = [n for n, (t, _) in scope.items() if t == ty]
+        return 'new ' + (pick.choice(looks) if looks and kind < .8 else self.array(self.fixed(ty), scope, depth))
+
+    def array(self, ty, scope, depth):
+        length, element = split(ty)
+        return f'[{", ".join(self.expression(element, scope, depth if length < 9 else 0) for _ in range(min(length, 9)))}]'
+
+    def arguments(self, params, scope, depth, give=False):
         """Arguments for a call, or None if it needs a variable that does not exist.
 
         Each variable belongs to one argument. Only that one can lend it or refer to it, others can read parts.
         """
         pick, args, owner = self.random, [], {}
-        variables = [name for name, (t, m) in scope.items() if m and composite(t)]
+        variables = [name for name, (t, m) in scope.items() if composite(t) and (m or name in self.owners)]
         for at, (ty, lent) in enumerate(params):
-            if lent:
-                fit = [name for name in variables if name not in owner and self.ways(scope[name][0], ty)]
+            if lent == 'move':
+                # What is given away belongs to this argument alone.
+                free = [n for n in variables if give and n in self.owners - self.outside and n not in owner and scope[n][0] == ty]
+                if free and pick.random() < .6:
+                    owner[pick.choice(free)] = at
+            elif lent:
+                fit = [name for name in variables if scope[name][1] and name not in owner and self.ways(scope[name][0], ty)]
                 if not fit:
                     return None
                 owner[pick.choice(fit)] = at
         lender = {at: name for name, at in owner.items()}
+        given = {name for name, at in owner.items() if params[at][1] == 'move'}
         for name in variables if params else ():
             owner.setdefault(name, pick.randrange(len(params)))
         for at, (ty, lent) in enumerate(params):
             mine = {name: (t, m and owner.get(name, at) == at) for name, (t, m) in scope.items()
-                    if owner.get(name, at) == at or not composite(ty)}
-            if lent:
+                    if owner.get(name, at) == at or not composite(ty) and not (name in given and at > owner[name])}
+            if lent == 'move' and at in lender:
+                self.gone.add(lender[at])
+                args.append(f'move {lender[at]}')
+            elif lent == 'move':
+                args.append(self.owned(ty, mine, depth))
+            elif lent:
                 name = lender[at]
                 steps = pick.choice(self.ways(scope[name][0], ty))
                 args.append(f'mut {name}' + ''.join(self.step(t, field, mine, 1) for t, field in steps))
@@ -186,17 +229,33 @@ class Generator:
     def statements(self, scope, depth, count):
         pick, lines, scope = self.random, [], dict(scope)
         for _ in range(count):
-            kind, ty = pick.randrange(8), pick.choice(SCALARS)
+            for name in self.gone & set(scope):
+                del scope[name]
+            kind, ty = pick.randrange(9), pick.choice(SCALARS)
             if kind <= 1 and pick.random() < .4:
                 ty = pick.choice(COMPOSITES)
-            mutable = [n for n, (t, m) in scope.items() if m and not (kind == 2 and view(t))]
-            if kind <= 1:
+            mutable = [n for n, (t, m) in scope.items() if m and not (kind == 2 and view(t) and n not in self.owners)]
+            if kind == 8:
+                name, mut, ty = self.fresh(), pick.random() < .7, pick.choice(VIEWS)
+                lines.append(f'let {"mut " if mut else ""}{name}{pick.choice(["", f": {ty}"])} = {self.owned(ty, scope, 2, True)}')
+                scope[name] = (ty, mut)
+                self.owners.add(name)
+                again = [n for n in self.owners if n in scope and n not in self.gone and scope[n][1]]
+                if again and pick.random() < .4:
+                    # Given away and filled again, which a loop allows too.
+                    name = pick.choice(sorted(again))
+                    ty, new = scope[name][0], self.fresh()
+                    lines += [f'let {new} = move {name}', f'{name} = new {new}']
+                    scope[new] = (ty, False)
+                    self.owners.add(new)
+            elif kind <= 1:
                 name, mut = self.fresh(), pick.random() < .6
                 lines.append(f'let {"mut " if mut else ""}{name}: {ty} = {self.expression(ty, scope, 3)}')
                 scope[name] = (ty, mut)
             elif kind == 2 and mutable:
                 name = pick.choice(mutable)
-                lines.append(f'{name} = {self.expression(scope[name][0], scope, 3)}')
+                make = self.owned if name in self.owners else self.expression
+                lines.append(f'{name} = {make(scope[name][0], scope, 3)}')
             elif kind == 7 and any(composite(scope[n][0]) for n in mutable):
                 name = pick.choice([n for n in mutable if composite(scope[n][0])])
                 place, ty = name, scope[name][0]
@@ -214,18 +273,23 @@ class Generator:
                 counter = self.fresh()
                 lines += [f'let mut {counter} = 0', f'while {counter} < {pick.randint(0, 4)} {{']
                 # The counter is readable but never offered for assignment.
+                outside, self.outside = self.outside, set(scope)
                 lines += self.statements({**scope, counter: ('i64', False)}, depth - 1, 2)
                 lines += [f'{counter} = {counter} + 1', '}']
+                self.outside = outside
             elif kind == 6 and any(lent for _, params, _ in self.functions for _, lent in params):
                 name, params, _ = pick.choice([f for f in self.functions if any(lent for _, lent in f[1])])
-                for ty in [ty for ty, lent in params if lent]:
+                for ty, lent in [param for param in params if param[1]]:
                     if pick.random() < .7:
-                        variable = self.fresh()
-                        if view(ty):
-                            ty = pick.choice([c for c in COMPOSITES if c[0] == '[' and split(c)[1] == split(ty)[1]])
-                        lines.append(f'let mut {variable}: {ty} = {self.expression(ty, scope, 2)}')
+                        variable, make = self.fresh(), self.expression
+                        if view(ty) and (lent == 'move' or pick.random() < .5):
+                            self.owners.add(variable)
+                            make = self.owned
+                        elif view(ty):
+                            ty = self.fixed(ty)
+                        lines.append(f'let mut {variable}: {ty} = {make(ty, scope, 2)}')
                         scope[variable] = (ty, True)
-                args = self.arguments(params, scope, 2)
+                args = self.arguments(params, scope, 2, True)
                 lines += [f'{name}({", ".join(args)})'] if args else []
             else:
                 lines.append(f'print({self.expression(ty, scope, 3)})')
@@ -237,13 +301,20 @@ class Generator:
         self.random.shuffle(text)
         for n in range(3):
             params = [self.random.choice(['i64', 'f64', 'u8', 'bool', *PASSED, *VIEWS]) for _ in range(self.random.randrange(4))]
-            params = [(t, composite(t) and self.random.random() < .5) for t in params]
-            result = self.random.choice(['i64', 'f64', 'u8', 'bool', 'str', *PASSED])
+            params = [(t, composite(t) and self.random.choice([True, 'move' if view(t) else True, False])) for t in params]
+            result = self.random.choice(['i64', 'f64', 'u8', 'bool', 'str', *PASSED, *VIEWS])
             scope = {self.fresh(): param for param in params}
-            signature = ', '.join(f'{"mut " if m else ""}{name}: {t}' for name, (t, m) in scope.items())
+            signature = ', '.join(f'{"move " if m == "move" else "mut " if m else ""}{name}: {t}' for name, (t, m) in scope.items())
+            self.owners |= {name for name, (_, m) in scope.items() if m == 'move'}
+            scope = {name: (t, m is True) for name, (t, m) in scope.items()}
             text.append(f'fn f{n}({signature}) -> {result} {{')
             text += self.statements(scope, 1, 2)
-            text += [f'return {self.expression(result, scope, 2)}', '}']
+            scope = {name: known for name, known in scope.items() if name not in self.gone}
+            own = [name for name in self.owners if name in scope and scope[name][0] == result]
+            if own and self.random.random() < .5:
+                text += [f'return {self.random.choice(sorted(own))}', '}']
+            else:
+                text += [f'return {(self.owned if view(result) else self.expression)(result, scope, 2)}', '}']
             self.functions.append((f'f{n}', params, result))
         text += ['fn main() {', *self.statements({}, 2, 8), '}']
         return '\n'.join(text) + '\n'
@@ -259,14 +330,14 @@ def mutate(text, seed):
     junk = ['(', ')', '{', '}', '"', '\\', '-', '<', '&', '9' * 19, '08', 'let', 'if', 'else', 'return',
             'é', '\t', '\n', '//', ',', '\\ud800', '->', 'fn', '=', '!', '\0', '\u00a0', '@', '@deny(io)', '@deny(',
             '[', ']', '.', '.len', ' of ', '[0]', '[2 of ', '[]', '[0 of 1]',
-            'struct', 'struct S {', 'mut ', 'a:', ': ', 'Pair(', '.a', ' = ', 'u8(', 'i64(', 'f64(', '.5', '1.5', '2.', 'e9', '1.0e-', '1.5e999', '0.1e-9']
+            'struct', 'struct S {', 'mut ', 'move ', 'new ', 'new [', 'a:', ': ', 'Pair(', '.a', ' = ', 'u8(', 'i64(', 'f64(', '.5', '1.5', '2.', 'e9', '1.0e-', '1.5e999', '0.1e-9']
     for _ in range(pick.randint(1, 3)):
         at, size = pick.randrange(len(text) + 1), pick.choice([0, 0, 1, 5])
         text = text[:at] + pick.choice(junk) + text[at + size:]
     return text
 
 
-SWAPS = [('i64', 'f64', 'u8', 'bool', 'str', 'unit'), ('u8(', 'i64(', 'f64(', 'f0(', '(', 'u8(300 + ', 'u8(256), u8('), ('true', '1', '1.5', '"a"'), ('mut ', ''), ('return ', 'print'),
+SWAPS = [('i64', 'f64', 'u8', 'bool', 'str', 'unit'), ('u8(', 'i64(', 'f64(', 'f0(', '(', 'u8(300 + ', 'u8(256), u8('), ('true', '1', '1.5', '"a"'), ('mut ', '', 'move ', 'new '), ('move ', '', 'mut '), ('new ', '', 'move '), ('return ', 'print'),
          ('[2 of i64]', '[i64]', '[3 of i64]', '[2 of bool]', '[2 of [1 of i64]]', 'i64'), ('.len', '.size', '[0]', '[7]', '[-1]'),
          ('+', '-', '*', '/', '%', '<', '>=', '==', '!=', '&&', '||'), ('main', 'f0', 'f1', 'f2', 'f9'),
          ('Pair', 'Item', 'Board', 'i64', 'f0', 'Pear'), ('a:', 'b:', 'on:', 'name:'), ('.a', '.b', '.pair', '.rows', '[0]', '.len')]

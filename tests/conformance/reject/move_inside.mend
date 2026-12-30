@@ -1,0 +1,1 @@
+fn main() { let a = new [2 of 1] print((move a)[0]) }

@@ -63,7 +63,7 @@ pub fn graph(file: &str, text: &str, program: &Program, module: &Module) -> Stri
                 let fields = vec![
                     ("function", quote(step.function)),
                     ("reason", quote(&effects::reason(step, at + 1 == path.len()))),
-                    ("bytes", step.copied.map_or("null".into(), |copied| copied.bytes.to_string())),
+                    ("bytes", optional(step.copied.and_then(|copied| copied.bytes).as_ref(), u64::to_string)),
                 ];
                 object(&[fields, place(&lines, step.item.span)].concat())
             });
@@ -123,6 +123,7 @@ pub fn module(module: &Module) -> String {
         object(&[
             ("name", quote(&f.name)),
             ("params", f.params.to_string()),
+            ("takes", list(&f.takes, bool::to_string)),
             ("result", result_type(&f.result)),
             ("span", span(f.span)),
             ("slots", named(&f.slots)),
@@ -154,7 +155,7 @@ pub fn effects(module: &Module) -> String {
                     ("function", quote(step.function)),
                     ("op", quote(step.item.op.name())),
                     ("callee", callee),
-                    ("bytes", step.copied.map_or("null".into(), |copied| copied.bytes.to_string())),
+                    ("bytes", optional(step.copied.and_then(|copied| copied.bytes).as_ref(), u64::to_string)),
                     ("span", span(step.item.span)),
                 ])
             });
@@ -180,7 +181,7 @@ fn ir_block(block: &ir::Block) -> String {
             Op::Const(Constant::F64(bits)) => quote(&hexadecimal(*bits)),
             Op::Const(Constant::Bool(value)) => value.to_string(),
             Op::Const(Constant::Str(value)) => quote(value),
-            Op::Load(slot) | Op::Store(slot, _) | Op::Address(slot) => slot.to_string(),
+            Op::Load(slot) | Op::Store(slot, _) | Op::Address(slot) | Op::Take(slot) | Op::Free(slot) => slot.to_string(),
             Op::Part(_, number) => number.to_string(),
             Op::Call(name, _) | Op::Foreign(name, _) => quote(name),
             _ => "null".into(),
@@ -257,7 +258,7 @@ fn named(name: &Name) -> [(&'static str, String); 2] {
 }
 
 fn param(p: &Param) -> String {
-    node("Param", p.span, &[("name", quote(&p.name)), ("mutable", p.mutable.to_string()), ("type", ty(&p.ty))])
+    node("Param", p.span, &[("name", quote(&p.name)), ("mutable", p.mutable.to_string()), ("taken", p.taken.to_string()), ("type", ty(&p.ty))])
 }
 
 fn structure(s: &Struct) -> String {
@@ -353,6 +354,10 @@ fn expr(e: &Expr) -> String {
         }
         ExprKind::Array(items) => ("Array", vec![("items", list(items, expr))]),
         ExprKind::Lend(place) => ("Lend", vec![("place", expr(place))]),
+        ExprKind::Move(place) => ("Move", vec![("place", expr(place))]),
+        ExprKind::New { length, value } => {
+            ("New", vec![("length", optional(length.as_deref(), expr)), ("value", expr(value))])
+        }
         ExprKind::Fill { length, value } => ("Fill", vec![("length", length.to_string()), ("value", expr(value))]),
         ExprKind::Index { base, index } => ("Index", vec![("base", expr(base)), ("index", expr(index))]),
         ExprKind::Field { base, name } => {

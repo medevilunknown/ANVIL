@@ -79,6 +79,39 @@ trap: index out of range at 5:12
 
 `let b = a` gives `b` its own elements. Passing an array to a function copies nothing, and no program can tell, because a function cannot change what it is given. A parameter can also leave the length open: `fn largest(a: [i64])` accepts an array of `i64` of any length.
 
+## Memory
+
+```rust
+fn squares(n: i64) -> [i64] {
+    let mut a = new [n of 0]
+    let mut i = 0
+    while i < n {
+        a[i] = i * i
+        i = i + 1
+    }
+    return a
+}
+
+fn main() {
+    let a = squares(1000)
+    let b = move a
+    print(b[999])
+}
+```
+
+This prints `998001`. `new` makes an array whose length is only known while the program runs. It has one owner, and it is freed when the owner's block ends. There is no garbage collector and nothing to free by hand. `move a` gives the array to someone else. Using `a` after that is an error before the program runs:
+
+```text
+squares.mend:14:11: error[E0313]: a was given away
+ 14 |     print(a[999])
+    |           ^
+squares.mend:13:13: note: given away here
+ 13 |     let b = move a
+    |             ^^^^^^
+```
+
+`new a` makes a copy instead. This part is new and still a draft: such an array cannot be inside a structure yet.
+
 ## Structures
 
 ```rust

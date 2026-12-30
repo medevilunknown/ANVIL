@@ -336,6 +336,14 @@ const FLOAT_BOOLS: &str = r#"#ifdef __clang__
 #pragma GCC diagnostic error "-Wtraditional-conversion"
 #endif"#;
 
+const NEW: &str = r#"/* Room for so many elements, and for one byte if there are none. */
+static void *anvil_new(int64_t size, size_t each, int line, int column) {
+  if (size < 0) anvil_trap("negative array length", line, column);
+  void *item = (uint64_t)size > (uint64_t)PTRDIFF_MAX / each ? NULL : malloc(size ? (size_t)size * each : 1);
+  if (!item) anvil_trap("not enough memory", line, column);
+  return item;
+}"#;
+
 const PRINT_STR: &str = r"static void anvil_print_str(anvil_str value) {
   if (fwrite(value.data, 1, value.size, stdout) != value.size || putchar('\n') < 0) exit(1);
 }";
@@ -349,11 +357,12 @@ enum Helper {
     Index,
     Narrow,
     Truncate,
+    New,
     /// Of a value of this type.
     Print(&'static str),
 }
 
-const HELPERS: [Helper; 13] = [
+const HELPERS: [Helper; 14] = [
     Helper::Binary(BinaryOp::Add),
     Helper::Binary(BinaryOp::Sub),
     Helper::Binary(BinaryOp::Mul),
@@ -363,6 +372,7 @@ const HELPERS: [Helper; 13] = [
     Helper::Index,
     Helper::Narrow,
     Helper::Truncate,
+    Helper::New,
     Helper::Print("i64"),
     Helper::Print("f64"),
     Helper::Print("bool"),
@@ -377,6 +387,7 @@ impl Helper {
             Op::Index(..) => Some(Helper::Index),
             Op::Narrow(_) => Some(Helper::Narrow),
             Op::Truncate(_) => Some(Helper::Truncate),
+            Op::New(..) | Op::Clone(_) => Some(Helper::New),
             Op::Print(value) => Some(Helper::Print(printed(&types.of[value]))),
             _ => None,
         }
@@ -401,6 +412,7 @@ impl Helper {
             Helper::Index => INDEX.into(),
             Helper::Narrow => NARROW.into(),
             Helper::Truncate => TRUNCATE.into(),
+            Helper::New => NEW.into(),
             Helper::Print("f64") => PRINT_F64.into(),
             Helper::Print("i64") => PRINT_I64.into(),
             Helper::Print("bool") => PRINT_BOOL.into(),
@@ -678,8 +690,7 @@ fn definitions(module: &Module, structs: &Structs) -> Vec<String> {
             }
             _ => unreachable!("only these have parts"),
         };
-        let name = if ty.any_length().is_some() { c_type(&ty.clone().reference()) } else { c_type(ty) };
-        out.push(format!("typedef struct {{ {body} }} {name};"));
+        out.push(format!("typedef struct {{ {body} }} {};", c_type(ty)));
         seen.insert(ty.clone());
     }
     let (mut seen, mut out) = (HashSet::new(), Vec::new());
@@ -719,7 +730,7 @@ fn sizes(module: &Module, structs: &Structs) -> Sizes {
 }
 
 fn array_bytes(f: &Function, sizes: &Sizes) -> u64 {
-    let values = f.slots[f.params..].iter().filter(|slot| slot.ty.is_composite());
+    let values = f.slots[f.params..].iter().filter(|slot| slot.ty.in_place());
     values.map(|slot| measure(&slot.ty, sizes).size.next_multiple_of(16)).sum()
 }
 
@@ -769,7 +780,7 @@ fn signature(f: &Function, frames: &Frames) -> String {
         .map(|(n, slot)| declare(&slot.ty.passed(), &format!("s{n}")))
         .collect();
     let mut result = &f.result;
-    if result.is_composite() {
+    if result.in_place() {
         params.push(declare(&result.passed(), "result"));
         result = &Type::Unit;
     }
@@ -787,8 +798,8 @@ fn function(f: &Function, types: &Types, lines: &Lines, frames: &Frames) -> Stri
     for (n, slot) in f.slots.iter().enumerate().skip(f.params) {
         let zero = match slot.ty {
             Type::Bool => " = false",
-            Type::Str => " = {0, 0}",
-            Type::Array(_) | Type::Any(_) | Type::Struct(_) => "",
+            Type::Str | Type::Any(_) => " = {0, 0}",
+            Type::Array(_) | Type::Struct(_) => "",
             _ => " = 0",
         };
         line(format!("  {}{zero};", declare(&slot.ty, &format!("s{n}"))));
@@ -842,6 +853,23 @@ fn instruction(item: &Instruction, f: &Function, types: &Types, lines: &Lines, s
             return format!("for (size_t i = 0; i < {length}; i++) r{place}->item[i] = {star}r{value}");
         }
         Op::Copy(place, source) => return format!("*r{place} = *r{source}"),
+        Op::Free(slot) => return format!("free(s{slot}.item)"),
+        Op::New(..) | Op::Clone(_) => {
+            let (made, ty) = item.result.as_ref().expect("both have a result");
+            let (size, value) = match &item.op {
+                Op::New(length, value) => {
+                    let is_place = ty.any_length().is_some_and(Type::is_composite);
+                    (format!("r{length}"), format!("{}r{value}", if is_place { "*" } else { "" }))
+                }
+                op => (format!("r{}.size", op.args()[0]), format!("r{}.item[i]", op.args()[0])),
+            };
+            let (line, column) = lines.position(item.span.start);
+            return format!(
+                "r{made} = ({}){{anvil_new({size}, sizeof *r{made}.item, {line}, {column}), {size}}}; \
+                 for (int64_t i = 0; i < r{made}.size; i++) r{made}.item[i] = {value}",
+                c_type(ty)
+            );
+        }
         Op::Index(place, index) if !types.needs_check(item) => {
             let dot = if target(place).any_length().is_some() { "." } else { "->" };
             format!("&r{place}{dot}item[r{index}]")
@@ -864,11 +892,11 @@ fn instruction(item: &Instruction, f: &Function, types: &Types, lines: &Lines, s
         }
         Op::Length(place) => format!("r{place}.size"),
         Op::Read(place) => format!("*r{place}"),
-        Op::Address(slot) if *slot < f.params => format!("s{slot}"),
+        Op::Address(slot) if *slot < f.params || f.slots[*slot].ty.any_length().is_some() => format!("s{slot}"),
         Op::Address(slot) => format!("&s{slot}"),
         Op::Result => "result".into(),
         Op::Const(value) => literal(value),
-        Op::Load(slot) => format!("s{slot}"),
+        Op::Load(slot) | Op::Take(slot) => format!("s{slot}"),
         Op::Call(name, args) => {
             let args: Vec<_> = args.iter().map(|arg| format!("r{arg}")).collect();
             format!("mend_{name}({})", args.join(", "))

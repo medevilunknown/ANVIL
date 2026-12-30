@@ -19,7 +19,8 @@ pub enum Type {
     /// The result of a function that returns nothing. It has no name in source.
     Unit,
     Array(Rc<Array>),
-    /// An array of any length with these elements, which only a parameter can have. A reference to it has the length.
+    /// An array of any length with these elements, for a variable, a parameter or a result. A reference to it has the
+    /// length. A register of this type owns the array: it was made with new and has to be freed once.
     Any(Rc<Type>),
     /// A structure, by name.
     Struct(Rc<str>),
@@ -69,6 +70,11 @@ impl Type {
     /// Whether values of the type have parts: an array or a structure.
     pub fn is_composite(&self) -> bool {
         matches!(self, Type::Array(_) | Type::Any(_) | Type::Struct(_))
+    }
+
+    /// Whether values are held where their variable is. The elements of an array of any length are not.
+    pub fn in_place(&self) -> bool {
+        matches!(self, Type::Array(_) | Type::Struct(_))
     }
 
     /// The type of a register that refers to such a value.

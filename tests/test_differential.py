@@ -83,6 +83,30 @@ def python_c(path):
     return python_ir(path, lambda module: {'schema': 'anvil-c/0', 'code': emit_c.emit(module)})
 
 
+# Where an array made with new is freed. Every path has another set of them.
+OWNED = (
+    'let c = new [n of a[0]] let d = new [c[0], a[1]] print(d[1]) print((new [n of "x"])[0]) print(made(n)[0] + sum(new a))',
+    'while sum(made(n)) > n && sum(new a) > 1 || t(made(n)) { let c = made(1) if t(made(2)) { return } } print(made(3).len)',
+    'let c = made(n) if n > 1 { keep(move c) } print(n)',
+    'let c = made(n) let d = made(n) if n > 1 { keep(move c) } else if n > 2 { keep(move d) return } else { keep(move d) } print(n)',
+    'let c = made(n) if n > 1 { keep(move c) return } keep(move c)',
+    'let c = made(n) if n > 1 { return } else { keep(move c) return }',
+    'let mut c = made(n) let mut d = move c c = move d d = new c c = new d if n > 1 { c = move d } change(mut c)',
+    'let mut c = made(n) while n > 1 { let d = move c c = made(sum(d)) if n > 2 { c = new [1 of 2] } let e = 1 }',
+    'let c = made(n) while sum(c) > 1 { if n > 1 { keep(move c) return } }',
+    'let p = new [2 of P(a: 1, b: true)] let q = new [p[0], P(b: false, a: 2)] let r = new [2 of [2 of q[1]]] print(r[1][0].a)',
+    'let mut c = new [n of 1] c[keep(made(1))] = keep(made(2)) + sum([1, 2]) let i = c[sum(made(0))] print(c.len + (new [1, 2]).len)',
+    'keep(back(made(1))) let c = back(new a) made(2) keep(back(back(move c))) if t(new c2()) { print(1) } else { print(2) }',
+)
+
+
+def owned(body):
+    return ('struct P { a: i64, b: bool } fn made(n: i64) -> [i64] { return new [n of 1] } fn sum(a: [i64]) -> i64 { return a[0] } '
+            'fn t(a: [i64]) -> bool { return a[0] > 1 } fn keep(move a: [i64]) -> i64 { return a[0] } fn back(move a: [i64]) -> [i64] { return a } '
+            'fn change(mut a: [i64]) { a[0] = 2 } fn c2() -> [2 of i64] { return [1, 2] } '
+            f'fn f(a: [i64], n: i64) {{ {body} }} fn main() {{ f([1, 2], 1) }}').encode()
+
+
 def corpus():
     return sorted(CORPUS.rglob('*.mend')) + sorted(Path('examples').glob('*.mend'))
 
@@ -127,7 +151,7 @@ class RustParity(unittest.TestCase):
         deep = [('parens', '(', '1', ')'), ('nots', '!', 'true', ''), ('sum', '', '1', ' + 1'),
                 ('calls', 'f(', '1', ')'), ('lists', '[', '1', ']'), ('fills', '[2 of ', '1', ']'),
                 ('indexes', 'a[', '1', ']'), ('chain', '', 'a', '[0]'), ('fields', '', 'a', '.len'),
-                ('makes', 'S(x: ', '1', ')')]
+                ('makes', 'S(x: ', '1', ')'), ('news', 'new ', 'a', ''), ('new_fills', 'new [1 of ', '1', ']'), ('moves', 'f(move ', 'a', ')')]
         for name, before, middle, after in deep:
             for n in (126, 127, 128, 129, 5000):
                 extra[f'{name}{n}'] = f'fn main() {{ print({before * n}{middle}{after * n}) }}'.encode()
@@ -138,12 +162,24 @@ class RustParity(unittest.TestCase):
             extra[f'callchain{n}'] = f'fn main() {{ print(f({chain})) }}'.encode()
             extra[f'listchain{n}'] = f'fn main() {{ print([1, {chain}]) }}'.encode()
             extra[f'makechain{n}'] = f'fn main() {{ print(S(x: 1, y: {chain})) }}'.encode()
+            extra[f'newchain{n}'] = f'fn main() {{ print(new [{chain} of {chain}]) }}'.encode()
             extra[f'fillchain{n}'] = f'fn main() {{ print([2 of {chain}]) }}'.encode()
             extra[f'indexchain{n}'] = f'fn main() {{ print(a[{chain}]) a[{chain}] = {chain} }}'.encode()
         for n in (126, 127, 128, 5000):
             extra[f'types{n}'] = ('fn main() { let a: ' + '[1 of ' * n + 'i64' + ']' * n + ' = 1 }').encode()
             extra[f'blocks{n}'] = ('fn main() {' + 'if true {' * n + '}' * n + '}').encode()
             extra[f'elseif{n}'] = ('fn main() { if true {} ' + 'else if true {} ' * n + '}').encode()
+        for n, text in enumerate(('move', 'move 1', 'move move a', 'move a.b[1]', 'move a[move a]', 'move (a)', 'move f()', 'move a + 1', 'mut move a',
+                                  'move mut a', 'new', 'new 1 + 2', 'new new a', 'new move a', 'new [a of 1] + 1', 'new [1, 2][0]', 'new (a)', 'new [of 1]',
+                                  'new [n + 1 of 2 of 3]', 'new [mut a of 1]', 'new -a', 'new [move a of 1]', 'new [1 of move a]', 'new a.b[1]')):
+            # Each where only some places allow it.
+            extra[f'owned{n}'] = (f'fn f(move a: [i64], move b: i64) -> [i64] {{ let c = {text} c = {text} a[{text}] = {text} f({text}) '
+                                  f'print({text}) if {text} {{ return {text} }} }}').encode()
+            extra[f'owned_let{n}'] = f'fn main() {{ let c = {text} }}'.encode()
+            extra[f'owned_argument{n}'] = f'fn main() {{ f({text}, 1) }}'.encode()
+            extra[f'owned_return{n}'] = f'fn main() {{ return {text} }}'.encode()
+        for n, text in enumerate(('move', 'move move a: i64', 'mut move a: i64', 'move mut a: i64', 'move: i64', 'new: i64', 'move a')):
+            extra[f'owned_param{n}'] = f'fn f({text}) {{}} fn move() {{}}'.encode()
         pick = random.Random(1)
         # Halfway between two fractions, the smallest and largest ones, and wrong spellings.
         fractions = ['1.00000000000000011102230246251565', '1.00000000000000011102230246251566', '2.4703282292062327e-324',
@@ -210,6 +246,38 @@ class RustParity(unittest.TestCase):
             'huge': ('fn main() { let a: ' + '[16777216 of ' * 100 + 'str' + ']' * 100 + ' = 1 }').encode(),
             'branches': b'fn f() -> i64 { if true { return 1 } else if false { return 2 } } fn main() {}',
         }
+        owned = ('fn sum(a: [i64]) -> i64 { return a[0] } fn keep(move a: [i64]) -> i64 { return a[0] } '
+                 'fn two(a: [i64], move b: [i64]) -> [i64] { return b } fn change(mut a: [i64]) { } '
+                 'fn f(move p: [i64], q: [i64], mut r: [i64], n: i64) -> [i64] { let mut a = new [n of 1] let mut b = new a %s }')
+        bodies = (
+            # What a branch, a loop and a part that may not run give away.
+            'if n > 1 { keep(move a) } else { keep(move b) } keep(a) sum(b) sum(b) return a',
+            'if n > 1 { keep(move a) return b } sum(a) if n > 2 { return a } else { keep(move a) } return a',
+            'while n > 1 { let c = new a keep(move c) keep(move c) if n > 2 { keep(move a) return b } keep(move b) } return b',
+            'while keep(move a) > 1 { while sum(b) > 1 { keep(move b) } keep(move a) } return a',
+            'if keep(move a) > 1 && keep(move b) > 1 || keep(move p) > 1 { sum(a) sum(b) sum(p) } return p',
+            'while n > 1 { a = move b b = new a } return two(b, move b)',
+            'if n > 1 { a = move b } b = new [1 of 2] a = a a = move a return a',
+            'let a = move a return a', 'let a = a sum(a) return b', 'let c = move c return c',
+            # Who owns what is given away or kept.
+            'keep(move p) keep(move q) keep(move r) keep(move n) return q', 'p = q q = p r = p r = new r p[0] = 1 r[0] = 1 return r',
+            'let c: [i64] = p let d: [i64] = q let e: [i64] = [1] let g: [bool] = a let h: [2 of i64] = a return p',
+            'a = [1, 2] a = [true] a = new [true] a = 1 a = new 1 a = new [n of a] a = new [a] a = new [a of 1] return [1]',
+            # Two uses in one call, statement or index.
+            'two(a, move a) two(move a, move a) two(new a, move b) two(b, two(a, move a)) two(two(p, move p), move p) return a',
+            'two(a, new [keep(move a) of 1]) two(new [sum(b) of 1], move b) a[keep(move a)] = keep(move a) return a',
+            'a[0] = keep(move a) b[keep(move b)] = b[0] return new [keep(move p) of p[0]]',
+            # A mode that the function does not have, and names that do not exist.
+            'keep(a) keep(mut a) keep(q) keep([1]) keep(new q) change(a) change(move a) change(move q) change(new a) sum(move a) sum(mut a) return a',
+            'g(move a) keep(move z) keep(move a, move b) keep() sum(a) sum(b) S(move a) print(move a) keep(move keep) return',
+            'let c = [a] let d = [2 of b] let e = new [2 of q] let g = [[a]] let h = new [a, b] print(a) print(a == b) print(new a) return a',
+            'let s = [1, 2] let c = move s let d = move s[0] let e = new s let g = move e[0] let h = move e.len return e',
+            'let a = 1 let a = new [1 of 2] keep(move a) keep(move a) let b = move b return b')
+        for n, body in enumerate(bodies):
+            extra[f'owned{n}'] = (owned % body).encode()
+        extra['owned_types'] = (b'fn move_it(move a: [2 of i64], move b: [x], move b: [i64], mut c: [[i64]]) -> [[i64]] {} struct S { move_it: [S], a: [2 of [i64]] } '
+                                b'extern "x.h" fn g(move a: [i64], mut b: [i64], move c: i64) -> [i64] fn main() { g(move a, mut b, 1) let c: [16777217 of i64] = g() '
+                                b'let d: [[16777216 of [2 of i64]]] = d let e = new [1 of [16777216 of [2 of 1]]] let f = new [1 of [16777216 of "a"]] g(new f, new f, move f) }')
         for seed in range(1500):
             text = generate.program(seed)
             extra[f'mistyped{seed}'] = generate.mistype(text, seed, 2 + seed % 12).encode()
@@ -221,7 +289,8 @@ class RustParity(unittest.TestCase):
             return {error['code'] for r in rejected for error in r.get('errors', ())}
 
         semantic = {'E0200', 'E0201', 'E0202', 'E0203', 'E0204', 'E0205',
-                    'E0207', 'E0208', 'E0300', 'E0301', 'E0302', 'E0303', 'E0304', 'E0305', 'E0306', 'E0307', 'E0308'}
+                    'E0207', 'E0208', 'E0300', 'E0301', 'E0302', 'E0303', 'E0304', 'E0305', 'E0306', 'E0307', 'E0308',
+                    'E0311', 'E0312', 'E0313', 'E0314'}
         self.assertLessEqual(semantic, codes(results))
         generated = results[-1700:-200]
         self.assertGreater(len(semantic & codes(generated)), 7, 'mistype reaches too few errors')
@@ -256,10 +325,12 @@ class RustParity(unittest.TestCase):
             'array_logic': main('let mut a = [t() && t(), !t()] a[n(t() || t(), 1)] = t() && a[0] print(a[0] || a[1])'),
             'constants': main('print(-9223372036854775808) print("\\"\\\\\\n\\u0001é") print(false)'),
         }
+        for n, body in enumerate(OWNED):
+            extra[f'owned{n}'] = owned(body)
         for seed in range(400):
             extra[f'valid{seed}'] = generate.program(seed).encode()
         results = self.compare(extra, python_ir, '--ir')
-        self.assertEqual({r['schema'] for r in results[-411:]}, {'anvil-ir/0'})
+        self.assertEqual({r['schema'] for r in results[-411 - len(OWNED):]}, {'anvil-ir/0'})
 
     def test_same_c(self):
         extra = {
@@ -292,11 +363,13 @@ class RustParity(unittest.TestCase):
             # Registers are declared in block order, which is not their numeric order here.
             'block_order': b'fn main() { let mut a = 0 while a < 3 { if a == 1 { print(a) } a = a + 1 } print(a) }',
         }
+        for n, body in enumerate(OWNED):
+            extra[f'owned{n}'] = owned(body)
         for seed in range(400):
             extra[f'valid{seed}'] = generate.program(seed).encode()
             extra[f'loops{seed}'] = test_ranges.loops(seed).encode()
         results = self.compare(extra, python_c, '--c')
-        self.assertEqual({r['schema'] for r in results[-829:]}, {'anvil-c/0'})
+        self.assertEqual({r['schema'] for r in results[-829 - len(OWNED):]}, {'anvil-c/0'})
 
 
 if __name__ == '__main__':
