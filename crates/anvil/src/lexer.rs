@@ -21,8 +21,10 @@ pub struct Token {
     pub span: Span,
 }
 
-pub const KEYWORDS: [&str; 13] =
-    ["fn", "let", "mut", "print", "if", "else", "while", "return", "true", "false", "struct", "new", "move"];
+pub const KEYWORDS: [&str; 15] = [
+    "fn", "let", "mut", "print", "if", "else", "while", "return", "true", "false", "struct", "new", "move", "import",
+    "pub",
+];
 /// Two-character symbols first, so the longest spelling wins.
 const SYMBOLS: [&str; 26] = [
     "->", "==", "!=", "<=", ">=", "&&", "||", "-", "+", "*", "/", "%", "<", ">", "!", "=", "(", ")",

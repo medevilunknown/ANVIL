@@ -4,11 +4,12 @@
 use std::collections::HashMap;
 use std::fmt::Write;
 
-use crate::ast::{Block, Expr, ExprKind, Extern, Function, Name, Param, Program, Stmt, StmtKind, Struct, TypeNode};
+use crate::ast::{Block, Expr, ExprKind, Extern, Function, Import, Name, Param, Program, Stmt, StmtKind, Struct, TypeNode};
 use crate::checker::Facts;
 use crate::effects::{self, Effect};
 use crate::ir::{self, Constant, Module, Op, Slot, Terminator};
 use crate::layout::{hexadecimal, Type};
+use crate::modules::Reader;
 use crate::source::{Diagnostic, Source, Span};
 
 pub fn program(program: &Program, source: &Source) -> String {
@@ -18,7 +19,7 @@ pub fn program(program: &Program, source: &Source) -> String {
     let schema = quote("anvil-ast/0");
     let mut fields = vec![("schema", schema)];
     fields.extend(parts(source));
-    fields.extend([("externs", externs), ("structs", structs), ("functions", functions)]);
+    fields.extend([("imports", list(&program.imports, import)), ("externs", externs), ("structs", structs), ("functions", functions)]);
     node("Program", program.span, &fields)
 }
 
@@ -31,7 +32,7 @@ fn parts(source: &Source) -> Option<(&'static str, String)> {
 
 pub fn diagnostics(source: &Source, found: &[Diagnostic]) -> String {
     let errors = errors(source, found);
-    object(&[("schema", quote("anvil-diagnostic/1")), ("file", quote(source.name())), ("errors", errors)])
+    object(&[("schema", quote("anvil-diagnostic/1")), ("file", quote(source.path())), ("errors", errors)])
 }
 
 fn errors(source: &Source, errors: &[Diagnostic]) -> String {
@@ -48,7 +49,7 @@ fn errors(source: &Source, errors: &[Diagnostic]) -> String {
 fn place(source: &Source, at: Span) -> Vec<(&'static str, String)> {
     let (line, column) = source.position(at.start);
     let mut fields = vec![("line", line.to_string()), ("column", column.to_string()), ("span", span(within(source, at)))];
-    fields.extend(source.other_file(at.start).map(|name| ("file", quote(name))));
+    fields.extend(source.other_path(at.start).map(|name| ("file", quote(name))));
     fields
 }
 
@@ -59,7 +60,7 @@ fn within(source: &Source, at: Span) -> Span {
 
 /// The functions of a program for tools that draw it: calls, effects and contracts, broken ones included.
 pub fn graph(source: &Source, program: &Program, module: &Module) -> String {
-    let summary = effects::summarize(module);
+    let (summary, reader) = (effects::summarize(module), Reader::of_program(source, program));
     let numbered: Vec<_> = program.functions.iter().zip(&module.functions).enumerate().collect();
     let functions = list(&numbered, |(n, (tree, function))| {
         let found = summary.of(*n);
@@ -79,7 +80,7 @@ pub fn graph(source: &Source, program: &Program, module: &Module) -> String {
             let path = list(&steps, |(at, step)| {
                 let fields = vec![
                     ("function", quote(step.function)),
-                    ("reason", quote(&effects::reason(step, at + 1 == path.len()))),
+                    ("reason", quote(&reader.text(&effects::reason(step, at + 1 == path.len())))),
                     ("bytes", optional(step.copied.and_then(|copied| copied.bytes).as_ref(), u64::to_string)),
                 ];
                 object(&[fields, place(source, step.item.span)].concat())
@@ -112,9 +113,9 @@ pub fn graph(source: &Source, program: &Program, module: &Module) -> String {
     });
     object(&[
         ("schema", quote("anvil-graph/0")),
-        ("file", quote(source.name())),
+        ("file", quote(source.path())),
         ("functions", functions),
-        ("errors", errors(source, &effects::broken(program, &summary))),
+        ("errors", errors(source, &reader.errors(effects::broken(program, &summary)))),
     ])
 }
 
@@ -285,9 +286,19 @@ fn param(p: &Param) -> String {
     node("Param", p.span, &[("name", quote(&p.name)), ("mutable", p.mutable.to_string()), ("taken", p.taken.to_string()), ("type", ty(&p.ty))])
 }
 
+fn import(i: &Import) -> String {
+    let names = list(&i.names, |imported| {
+        let [name, name_span] = named(&imported.name);
+        let alias = imported.alias.as_ref();
+        let (text, at) = (optional(alias, |alias| quote(&alias.text)), optional(alias, |alias| span(alias.span)));
+        node("Imported", imported.span, &[name, name_span, ("alias", text), ("alias_span", at)])
+    });
+    node("Import", i.span, &[("names", names), ("path", quote(&i.path)), ("path_span", span(i.path_span))])
+}
+
 fn structure(s: &Struct) -> String {
     let [name, name_span] = named(&s.name);
-    node("Struct", s.span, &[name, name_span, ("fields", list(&s.fields, param))])
+    node("Struct", s.span, &[("public", s.public.to_string()), name, name_span, ("fields", list(&s.fields, param))])
 }
 
 fn effect(effect: &Name) -> String {
@@ -314,7 +325,7 @@ fn function(f: &Function) -> String {
     let result = optional(f.result.as_ref(), ty);
     let body = block(&f.body);
     let deny = list(&f.deny, effect);
-    node("Function", f.span, &[("deny", deny), name, name_span, ("params", params), ("result", result), ("body", body)])
+    node("Function", f.span, &[("deny", deny), ("public", f.public.to_string()), name, name_span, ("params", params), ("result", result), ("body", body)])
 }
 
 fn block(b: &Block) -> String {

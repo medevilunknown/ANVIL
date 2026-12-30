@@ -404,7 +404,7 @@ fn main() {}
         self.assertEqual(len(shape(found['main']['io'])), n + 2)
 
     def test_no_run_does_more_than_claimed(self):
-        programs = [frontend(load(path)) for path in corpus() if 'reject' not in path.parts]
+        programs = [frontend(load(path)) for path in corpus() if not {'reject', 'modules'} & set(path.parts)]
         texts = [generate.program(seed) for seed in range(200)] + [call_graph(seed)[0] for seed in range(200)]
         programs += [frontend(Source('test.mend', text.encode())) for text in texts]
         total = set()
@@ -417,18 +417,18 @@ fn main() {}
 
 
     def test_no_native_run_allocates_more_than_claimed(self):
-        texts = [path.read_text() for path in sorted((CORPUS / 'run').glob('*.mend')) if 'new' in path.read_text()]
-        texts += [text for text in map(generate.program, range(60)) if 'new ' in text][:20]
+        paths = [path for path in sorted((CORPUS / 'run').glob('*.mend')) if 'new' in path.read_text()]
+        texts = [text for text in map(generate.program, range(60)) if 'new ' in text][:20]
         texts += [call_graph(seed)[0] for seed in range(20)]
-        programs, found = [frontend(Source('test.mend', text.encode())) for text in texts], []
+        programs, found = [*map(frontend, map(load, paths)), *(frontend(Source('test.mend', text.encode())) for text in texts)], []
         with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(4) as pool:
             jobs = [pool.submit(witness, program, tmp, f'p{n}', (OPTIMIZED if n % 2 else ['-O0'])) for n, program in enumerate(programs)]
-            for text, program, job in zip(texts, programs, jobs):
+            for program, job in zip(programs, jobs):
                 claimed = claims(effects.summarize(lowering.lower(program)))
                 self.assertEqual(set(job.result()), set(claimed))
                 for name, did in job.result().items():
                     found += did
-                    self.assertLessEqual(did, claimed[name], f'{name} in {text}')
+                    self.assertLessEqual(did, claimed[name], f'{name} in {program.source.text}')
         self.assertGreater(min(found.count('alloc'), found.count('free')), 50, 'too little was seen')
 
     def test_the_memory_of_the_caller_is_enough(self):
@@ -519,7 +519,7 @@ class RustEffects(test_differential.RustParity):
 
         def python(path):
             try:
-                return effects.to_graph(*anvil.unchecked(frontend(Source(str(path), path.read_bytes()))))
+                return effects.to_graph(*anvil.unchecked(frontend(load(path))))
             except Diagnostic as error:
                 return error.to_json()
 

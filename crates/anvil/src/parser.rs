@@ -1,6 +1,6 @@
 //! Recursive descent parser, mirroring compiler/parsing.py.
 
-use crate::ast::{Block, Expr, ExprKind, Extern, Function, Init, Name, Param, Program, Stmt, StmtKind, Struct, TypeNode};
+use crate::ast::{Block, Expr, ExprKind, Extern, Function, Import, Imported, Init, Name, Param, Program, Stmt, StmtKind, Struct, TypeNode};
 use crate::lexer::{tokenize, Kind, Token};
 use crate::source::{Diagnostic, Source, Span};
 
@@ -19,15 +19,25 @@ const COMPARISON: usize = 2;
 /// Two arrays of this size already exceed the usual stack.
 const MAX_LENGTH: u32 = 1 << 24;
 const LITERAL_LENGTH: &str = "the length of an array must be an integer literal";
+const NOT_PUBLIC: &str = "a C function is private to its file, write a pub fn that calls it";
 
 type Parsed<T> = Result<T, Box<Diagnostic>>;
 
 /// The declarations of all files, as one program.
-pub fn parse(source: &Source) -> Parsed<Program> {
-    let mut programs = source.texts().map(|(text, start)| file(text, start));
-    let mut program = programs.next().expect("a program has a file")?;
-    for other in programs {
-        let Program { externs, structs, functions, .. } = other?;
+///
+/// Files that are imported are added to the source.
+pub fn parse(source: &mut Source) -> Parsed<Program> {
+    let mut programs = Vec::new();
+    while programs.len() < source.count() {
+        let (text, start) = source.text(programs.len());
+        let program = file(text, start)?;
+        program.imports.iter().try_for_each(|item| source.request(&item.path))?;
+        programs.push(program);
+    }
+    let mut programs = programs.into_iter();
+    let mut program = programs.next().expect("a program has a file");
+    for Program { imports, externs, structs, functions, .. } in programs {
+        program.imports.extend(imports);
         program.externs.extend(externs);
         program.structs.extend(structs);
         program.functions.extend(functions);
@@ -124,11 +134,16 @@ impl Parser {
     }
 
     fn program(&mut self) -> Parsed<Program> {
-        let (mut externs, mut structs, mut functions) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut imports, mut externs, mut structs, mut functions) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         while !self.at_end() {
-            if self.at("struct") {
+            if self.at("import") {
+                if !(externs.is_empty() && structs.is_empty() && functions.is_empty()) {
+                    return self.fail("imports stand at the top of a file");
+                }
+                imports.push(self.imported()?);
+            } else if self.at("struct") || self.at("pub") && self.tokens[self.at + 1].kind == Kind::Fixed("struct") {
                 structs.push(self.structure()?);
-            } else if self.at("fn") {
+            } else if self.at("fn") || self.at("pub") {
                 functions.push(self.function(self.span(), Vec::new())?);
             } else if self.at_word("extern") {
                 externs.push(self.foreign(self.span(), Vec::new())?);
@@ -146,6 +161,9 @@ impl Parser {
                     if self.at("fn") {
                         return self.fail("a Mend function is checked, so it takes @deny instead of @assume");
                     }
+                    if self.at("pub") {
+                        return self.fail(NOT_PUBLIC);
+                    }
                     if !self.at_word("extern") {
                         return self.fail("expected extern");
                     }
@@ -157,7 +175,32 @@ impl Parser {
                 return self.fail("expected fn, struct or extern");
             }
         }
-        Ok(Program { span: Span::new(self.start, self.span().end), externs, structs, functions })
+        let span = Span::new(self.start, self.span().end);
+        Ok(Program { span, imports, externs, structs, functions, problems: Vec::new(), unknown: Vec::new() })
+    }
+
+    fn imported(&mut self) -> Parsed<Import> {
+        let (start, mut names) = (self.expect("import")?, Vec::new());
+        while names.is_empty() || self.accept(",") {
+            let name = self.name()?;
+            let renamed = self.at_word("as");
+            self.at += usize::from(renamed);
+            let alias = if renamed { Some(self.name()?) } else { None };
+            names.push(Imported { span: name.span.to(alias.as_ref().map_or(name.span, |alias| alias.span)), name, alias });
+        }
+        if !self.at_word("from") {
+            return self.fail("expected from and the path of a file");
+        }
+        self.at += 1;
+        let Token { kind: Kind::Str(path), span: path_span } = self.tokens[self.at].clone() else {
+            return self.fail("expected the path of a file in quotes");
+        };
+        if !is_header(&path) || !path.ends_with(".mend") {
+            let message = "a file to import is a relative path such as rows.mend, without ..";
+            return Err(Diagnostic::new("E0500", path_span, message));
+        }
+        self.at += 1;
+        Ok(Import { span: start.to(path_span), names, path, path_span })
     }
 
     /// Whether a word follows that is special only here, and a name everywhere else.
@@ -192,7 +235,9 @@ impl Parser {
     }
 
     fn structure(&mut self) -> Parsed<Struct> {
-        let start = self.expect("struct")?;
+        let start = self.span();
+        let public = self.accept("pub");
+        self.expect("struct")?;
         let name = self.name()?;
         self.expect("{")?;
         if self.at("}") {
@@ -200,7 +245,7 @@ impl Parser {
         }
         let fields = self.declarations("}")?;
         let end = self.expect("}")?;
-        Ok(Struct { span: start.to(end), name, fields })
+        Ok(Struct { span: start.to(end), public, name, fields })
     }
 
     /// Names with their types, up to a closing token.
@@ -221,10 +266,17 @@ impl Parser {
     }
 
     fn function(&mut self, start: Span, deny: Vec<Name>) -> Parsed<Function> {
+        let public = self.accept("pub");
+        if public && self.at("@") {
+            return self.fail("write pub after the contract, right before fn");
+        }
+        if public && self.at_word("extern") {
+            return self.fail(NOT_PUBLIC);
+        }
         self.expect("fn")?;
         let (name, params, _, result) = self.signature()?;
         let body = self.block()?;
-        Ok(Function { span: start.to(body.span), deny, name, params, result, body })
+        Ok(Function { span: start.to(body.span), deny, public, name, params, result, body })
     }
 
     /// The effects after deny, or after assume, where each has a no in front.

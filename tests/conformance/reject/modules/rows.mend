@@ -1,0 +1,10 @@
+import size from "modules/other.mend"
+extern "stdlib.h" fn labs(n: i64) -> i64
+pub struct Row { n: i64, text: Text }
+struct Text { n: i64 }
+pub fn color(row: Row, texts: [Text], more: [2 of Text]) -> Hidden { return Hidden(n: size()) }
+struct Hidden { n: i64 }
+fn secret(n: i64) { print(n) twice() }
+fn main() {}
+pub fn main() {}
+pub fn get(row: Row) { secret(row) }

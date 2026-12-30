@@ -14,12 +14,14 @@ pub mod json;
 pub mod layout;
 pub mod lexer;
 pub mod lowering;
+pub mod modules;
 pub mod ownership;
 pub mod parser;
 pub mod ranges;
 pub mod source;
 
-use source::Source;
+use modules::Reader;
+use source::{Diagnostic, Source};
 
 /// What to describe when a program is accepted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,25 +40,20 @@ pub enum Stage {
     C,
 }
 
-/// Run the files of a program up to a stage and describe the result, or its errors,
-/// as JSON. The flag reports whether the program was accepted.
+/// Run a program up to a stage and describe the result, or its errors, as
+/// JSON. The flag reports whether the program was accepted.
 ///
-/// The first file has the main function. The files are its name and its bytes.
-pub fn describe(files: &[(&str, Vec<u8>)], stage: Stage) -> (bool, String) {
+/// The bytes are those of the first file. Others are read when it imports them.
+pub fn describe(file: &str, data: &[u8], stage: Stage) -> (bool, String) {
     let mut source = Source::default();
-    for (name, data) in files {
-        if let Err(error) = source.add(name, data) {
-            return (false, json::diagnostics(&source, &[*error]));
-        }
-    }
-    let file = source.name();
-    let result = parser::parse(&source).map_err(|error| vec![*error]).and_then(|program| match stage {
+    let read = source.open(file, data).and_then(|()| parser::parse(&mut source));
+    let result = read.map_err(|error| vec![*error]).and_then(|mut program| match stage {
         Stage::Parse => Ok(json::program(&program, &source)),
-        Stage::Check => checker::check(&program).map(|facts| json::facts(&facts)),
-        Stage::Ir => module(file, &program).map(|module| json::module(&module, &source)),
-        Stage::Effects => module(file, &program).map(|module| json::effects(&module, &source)),
-        Stage::Graph => unchecked(file, &program).map(|module| json::graph(&source, &program, &module)),
-        Stage::C => module(file, &program).map(|module| json::c(&emit_c::emit(&module, &source, false, false))),
+        Stage::Check => check(&source, &mut program).map(|facts| json::facts(&facts)),
+        Stage::Ir => module(&source, &mut program).map(|module| json::module(&module, &source)),
+        Stage::Effects => module(&source, &mut program).map(|module| json::effects(&module, &source)),
+        Stage::Graph => unchecked(&source, &mut program).map(|module| json::graph(&source, &program, &module)),
+        Stage::C => module(&source, &mut program).map(|module| json::c(&emit_c::emit(&module, &source, false, false))),
     });
     match result {
         Ok(line) => (true, line),
@@ -64,14 +61,20 @@ pub fn describe(files: &[(&str, Vec<u8>)], stage: Stage) -> (bool, String) {
     }
 }
 
+/// Find what the names of a program mean, and check it. This makes the names in the tree unique.
+pub fn check(source: &Source, program: &mut ast::Program) -> Result<checker::Facts, Vec<Diagnostic>> {
+    modules::resolve(program, source);
+    checker::check(program).map_err(|errors| Reader::of_program(source, program).errors(errors))
+}
+
 /// Check and lower a program, and check its contracts.
 ///
 /// # Panics
 ///
 /// If lowering produces invalid IR, which is a bug in this crate.
-pub fn module(file: &str, program: &ast::Program) -> Result<ir::Module, Vec<source::Diagnostic>> {
-    let module = unchecked(file, program)?;
-    effects::enforce(program, &module)?;
+pub fn module(source: &Source, program: &mut ast::Program) -> Result<ir::Module, Vec<Diagnostic>> {
+    let module = unchecked(source, program)?;
+    effects::enforce(program, &module).map_err(|errors| Reader::of_program(source, program).errors(errors))?;
     Ok(module)
 }
 
@@ -80,10 +83,11 @@ pub fn module(file: &str, program: &ast::Program) -> Result<ir::Module, Vec<sour
 /// # Panics
 ///
 /// If lowering produces invalid IR, which is a bug in this crate.
-pub fn unchecked(file: &str, program: &ast::Program) -> Result<ir::Module, Vec<source::Diagnostic>> {
-    let module = lowering::lower(program, &checker::check(program)?);
+pub fn unchecked(source: &Source, program: &mut ast::Program) -> Result<ir::Module, Vec<Diagnostic>> {
+    let facts = check(source, program)?;
+    let module = lowering::lower(program, &facts);
     if let Err(bug) = ir::validate(&module) {
-        panic!("invalid IR for {file}, please report this: {bug}");
+        panic!("invalid IR for {}, please report this: {bug}", source.path());
     }
     Ok(module)
 }

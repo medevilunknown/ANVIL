@@ -1,6 +1,6 @@
 //! Abstract syntax tree. Shapes and names match the anvil-ast/0 schema.
 
-use crate::source::Span;
+use crate::source::{Diagnostic, Span};
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Name {
@@ -140,8 +140,27 @@ impl Param {
 }
 
 #[derive(Debug, PartialEq, Eq)]
+pub struct Import {
+    pub span: Span,
+    pub names: Vec<Imported>,
+    /// From the folder of the first file.
+    pub path: String,
+    pub path_span: Span,
+}
+
+/// One name of an import. With an alias, this file has another name for it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Imported {
+    pub span: Span,
+    pub name: Name,
+    pub alias: Option<Name>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
 pub struct Struct {
     pub span: Span,
+    /// Other files can import it.
+    pub public: bool,
     pub name: Name,
     pub fields: Vec<Param>,
 }
@@ -151,6 +170,8 @@ pub struct Function {
     pub span: Span,
     /// The effects its contract rules out.
     pub deny: Vec<Name>,
+    /// Other files can import it.
+    pub public: bool,
     pub name: Name,
     pub params: Vec<Param>,
     pub result: Option<TypeNode>,
@@ -172,7 +193,12 @@ pub struct Extern {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Program {
     pub span: Span,
+    pub imports: Vec<Import>,
     pub externs: Vec<Extern>,
     pub structs: Vec<Struct>,
     pub functions: Vec<Function>,
+    /// What `modules::resolve` found wrong with the imports.
+    pub problems: Vec<Diagnostic>,
+    /// The names of which it reported something.
+    pub unknown: Vec<String>,
 }

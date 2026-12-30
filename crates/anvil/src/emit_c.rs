@@ -7,6 +7,7 @@ use crate::effects::Effect;
 use crate::ir::{self, BinaryOp, Constant, End, Extern, Function, Instruction, Module, Op, Register, Slot};
 use crate::layout::{hexadecimal, measure, measure_struct, owned_parts, Array, Owned, Sizes, Type, Way};
 use crate::ranges;
+use crate::modules::{in_c, plain};
 use crate::source::Source;
 
 const HEADER: &str = "\
@@ -702,6 +703,8 @@ fn foreign(externs: &[Extern], source: &Source, watched: &HashSet<&str>) -> Stri
     out.push(FOREIGN.into());
     let (mut probes, mut floats) = (Vec::new(), Vec::new());
     for Extern { name, params, lends, result, assumes, span, .. } in externs {
+        let is_watched = watched.contains(&**name);
+        let (own, name) = (in_c(name), plain(name));
         // Errors of the C compiler name the line of the declaration.
         let file = source.other_file(span.start).map_or("Mend source".into(), readable);
         let line = format!("#line {} \"{file}\"", source.position(span.start).0);
@@ -713,11 +716,11 @@ fn foreign(externs: &[Extern], source: &Source, watched: &HashSet<&str>) -> Stri
             let plain = |ty: &Type| if *ty == Type::Bool { "true".into() } else { address(ty) };
             let args = params.iter().map(plain).collect::<Vec<_>>().join(", ");
             probes.push(line.clone());
-            probes.push(format!("static inline void anvil_i64_{name}(void) {{ {values}(void)({name})({args}); }}"));
+            probes.push(format!("static inline void anvil_i64_{own}(void) {{ {values}(void)({name})({args}); }}"));
             if params.contains(&Type::F64) {
                 let args = params.iter().map(address).collect::<Vec<_>>().join(", ");
                 floats.push(line.clone());
-                floats.push(format!("static inline void anvil_f64_{name}(void) {{ {values}(void)({name})({args}); }}"));
+                floats.push(format!("static inline void anvil_f64_{own}(void) {{ {values}(void)({name})({args}); }}"));
             }
         }
         // An array of any length arrives as the address of its first element.
@@ -748,19 +751,19 @@ fn foreign(externs: &[Extern], source: &Source, watched: &HashSet<&str>) -> Stri
             );
         }
         let mut call = format!("{before}({name})({args});");
-        if watched.contains(&**name) {
+        if is_watched {
             let (kept, back) = match result {
                 Type::Unit => ("(void)".into(), ""),
                 _ => (format!("{kind} result = "), " return result;"),
             };
             let claims = TESTED.map(|effect| assumes.contains(&effect).to_string()).join(", ");
             call = format!(
-                "anvil_calls_{name}++; anvil_enter(\"{name}\", {claims}); {kept}({name})({args}); anvil_leave();{back}"
+                "anvil_calls_{own}++; anvil_enter(\"{name}\", {claims}); {kept}({name})({args}); anvil_leave();{back}"
             );
-            out.push(format!("static int64_t anvil_calls_{name};"));
+            out.push(format!("static int64_t anvil_calls_{own};"));
         }
         out.push(line);
-        out.push(format!("static inline {kind} anvil_c_{name}({params}) {{ {checks}{call} }}"));
+        out.push(format!("static inline {kind} anvil_c_{own}({params}) {{ {checks}{call} }}"));
     }
     if !probes.is_empty() {
         out.push(BOOLS.into());
@@ -779,7 +782,8 @@ fn foreign(externs: &[Extern], source: &Source, watched: &HashSet<&str>) -> Stri
 fn report(externs: &[Extern]) -> String {
     let mut out = String::from("static void anvil_report(void) {\n  if (anvil_callee) anvil_leave();\n  fflush(stdout);\n");
     for (Extern { name, .. }, effect) in externs.iter().flat_map(|e| e.assumes.iter().map(move |effect| (e, *effect))) {
-        let held = format!("anvil_held(\"{name}\", \"{}\", anvil_calls_{name});", effect.name());
+        let (own, name) = (in_c(name), plain(name));
+        let held = format!("anvil_held(\"{name}\", \"{}\", anvil_calls_{own});", effect.name());
         let untested = |why| format!("fputs(\"claims: {name}: no {} cannot be tested{why}\\n\", stderr);", effect.name());
         let line = match effect {
             Effect::Io => held,
@@ -912,7 +916,7 @@ fn c_type(ty: &Type) -> String {
         Type::Bool => "bool".into(),
         Type::Str => "anvil_str".into(),
         Type::Unit => "void".into(),
-        Type::Struct(name) => format!("mend_{name}"),
+        Type::Struct(name) => format!("mend_{}", in_c(name)),
         Type::Ref(ty) if ty.any_length().is_some() => c_type(ty),
         Type::Ref(ty) => c_type(ty) + " *",
         Type::Any(element) => {
@@ -929,7 +933,7 @@ fn c_type(ty: &Type) -> String {
                 inner = &array.element;
             }
             match inner {
-                Type::Struct(name) => out + "mend_" + name,
+                Type::Struct(name) => out + "mend_" + &in_c(name),
                 _ => out + &inner.to_string(),
             }
         }
@@ -955,7 +959,7 @@ fn signature(f: &Function, frames: &Frames) -> String {
     }
     let params = if params.is_empty() { "void".into() } else { params.join(", ") };
     let apart = if frames.arrays[&*f.name] >= LARGE { "ANVIL_APART " } else { "" };
-    format!("static {apart}{} mend_{}({params})", c_type(result), f.name)
+    format!("static {apart}{} mend_{}({params})", c_type(result), in_c(&f.name))
 }
 
 fn function(f: &Function, types: &Types, source: &Source, frames: &Frames) -> String {
@@ -1084,12 +1088,12 @@ fn instruction(item: &Instruction, f: &Function, types: &Types, source: &Source,
         Op::Load(slot) | Op::Take(slot) => format!("s{slot}"),
         Op::Call(name, args) => {
             let args: Vec<_> = args.iter().map(|arg| format!("r{arg}")).collect();
-            format!("mend_{name}({})", args.join(", "))
+            format!("mend_{}({})", in_c(name), args.join(", "))
         }
         Op::Foreign(name, args) => {
             let any = |arg| types.of[arg].target().and_then(Type::any_length).is_some();
             let args: Vec<_> = args.iter().map(|arg| format!("r{arg}{}", if any(arg) { ".item" } else { "" })).collect();
-            format!("anvil_c_{name}({})", args.join(", "))
+            format!("anvil_c_{}({})", in_c(name), args.join(", "))
         }
         Op::Not(value) => format!("!r{value}"),
         Op::Widen(value) => format!("r{value}"),
@@ -1161,9 +1165,9 @@ mod tests {
     #[test]
     fn a_broken_claim_names_the_file() {
         let mut source = Source::default();
-        source.add("a.mend", b"fn main() {}").unwrap();
+        source.add("a.mend", "a.mend", b"fn main() {}").unwrap();
         assert_eq!(named(WATCH, &source), WATCH);
-        source.add("b.mend", b"").unwrap();
+        source.add("b.mend", "b.mend", b"").unwrap();
         let code = named(WATCH, &source);
         assert!(code.contains(r#"assumes no %s at %s%d:%d\n", anvil_callee, did, effect, "#), "{code}");
         let place = "anvil_file(anvil_line)->name, anvil_line - anvil_file(anvil_line)->before, anvil_column);";
