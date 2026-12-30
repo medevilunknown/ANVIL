@@ -798,6 +798,10 @@ fn definitions(module: &Module, structs: &Structs) -> Vec<String> {
             define(ty, structs, &mut seen, &mut out);
         }
     }
+    let mut items = module.functions.iter().flat_map(|f| &f.blocks).flat_map(|block| &block.instructions);
+    if items.any(|item| matches!(item.op, Op::Bytes(_))) {
+        define(&Type::Any(Type::U8.into()), structs, &mut seen, &mut out);
+    }
     out
 }
 
@@ -1013,6 +1017,10 @@ fn instruction(item: &Instruction, f: &Function, types: &Types, lines: &Lines, s
             let array = array(place);
             let ty = Type::Any(array.element.clone().into());
             format!("({}){{r{place}->item, {}}}", c_type(&ty), array.length)
+        }
+        Op::Bytes(text) => {
+            let ty = Type::Any(Type::U8.into());
+            format!("({}){{(uint8_t *)r{text}.data, (int64_t)r{text}.size}}", c_type(&ty))
         }
         Op::Length(place) => format!("r{place}.size"),
         Op::Read(place) => format!("*r{place}"),

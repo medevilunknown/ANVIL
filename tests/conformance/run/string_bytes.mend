@@ -1,0 +1,55 @@
+struct Label { name: str, words: [2 of str], n: i64 }
+fn pick(first: bool) -> str {
+    print("picked")
+    if first { return "ab" }
+    return "हा"
+}
+fn sum(bytes: [u8]) -> i64 {
+    let mut total = 0
+    let mut i = 0
+    while i < bytes.len {
+        total = total + i64(bytes[i])
+        i = i + 1
+    }
+    return total
+}
+fn count(text: str, wanted: u8) -> i64 {
+    let mut found = 0
+    let mut i = 0
+    while i < text.bytes.len {
+        if text.bytes[i] == wanted { found = found + 1 }
+        i = i + 1
+    }
+    return found
+}
+fn change(mut bytes: [u8], from: [u8]) { bytes[0] = from[from.len - 1] }
+fn copied(text: str) -> [u8] { return new text.bytes }
+fn main() {
+    print("abc".bytes.len)
+    print("abc".bytes[2])
+    print("".bytes.len)
+    print("a\u0000\n\"".bytes[1])
+    print(sum("a\u0000b".bytes))
+    print(count("banana", u8(97)))
+    let mut text = "é"
+    print(text.bytes.len)
+    print(text.bytes[0])
+    text = "longer"
+    print(text.bytes.len)
+    print(pick(false).bytes.len)
+    print(pick(true).bytes[pick(true).bytes.len - 1])
+    let label = Label(name: "name", words: ["x", "yz"], n: 1)
+    print(label.name.bytes[0])
+    print(label.words[label.n].bytes[label.n])
+    let mut own = new text.bytes
+    own[0] = u8(76)
+    print(own[0])
+    print(text.bytes[0])
+    change(mut own, label.name.bytes)
+    print(own[0])
+    own = copied("new")
+    print(own.len)
+    own = new "".bytes
+    print(own.len)
+    print(sum(new "ab".bytes))
+}

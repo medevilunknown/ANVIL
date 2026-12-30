@@ -34,7 +34,7 @@ const STEPS: usize = 100;
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 enum Number {
     Slot(SlotId),
-    /// The length of the array in a slot, or in a field of the structure there.
+    /// The length of the array or str in a slot, or in a field of the structure there.
     Length(Vec<usize>),
 }
 
@@ -282,13 +282,13 @@ struct Walk<'a> {
     passes: &'a [bool],
     state: State,
     related: bool,
-    /// Of i64 registers, of u8 registers made from one, and of the lengths of new arrays.
+    /// Of i64 registers, of u8 registers made from one, and of the lengths in `sizes`.
     ranges: HashMap<Register, Range>,
     /// How often each number was changed.
     changes: HashMap<Number, usize>,
     /// Of i64 registers.
     equals: HashMap<Register, Option<Equal>>,
-    /// The same for the length of the new array in a register.
+    /// The same for the length of the new array, the str or its bytes in a register.
     sizes: HashMap<Register, Option<Equal>>,
     /// The slot and fields that a reference leads to.
     places: HashMap<Register, Vec<usize>>,
@@ -541,7 +541,7 @@ impl<'a> Walk<'a> {
                 Type::Bool => {
                     self.bools.insert(*slot, self.origin(*value));
                 }
-                ty if ty.any_length().is_some() => {
+                ty if ty.any_length().is_some() || *ty == Type::Str => {
                     // Before the slot changes, the number that the length of the new array equals.
                     let (size, length) = self.size(*value);
                     self.lengths_change(Some(*slot));
@@ -589,6 +589,24 @@ impl<'a> Walk<'a> {
             }
             Op::Const(Constant::Bool(value)) => {
                 self.known.insert(register, *value);
+                return true;
+            }
+            Op::Const(Constant::Str(text)) => {
+                let size = text.len() as i128;
+                self.sizes.insert(register, None);
+                self.ranges.insert(register, (size, size));
+                return true;
+            }
+            Op::Load(slot) if *ty == Type::Str => {
+                let number = Number::Length(vec![*slot]);
+                self.ranges.insert(register, self.state.range(&number));
+                self.sizes.insert(register, Some(self.same(number)));
+                return true;
+            }
+            Op::Bytes(text) => {
+                let (size, length) = self.size(*text);
+                self.sizes.insert(register, size);
+                self.ranges.insert(register, length);
                 return true;
             }
             Op::Load(slot) if *ty == Type::I64 => {

@@ -1,0 +1,5 @@
+fn at(text: str, i: i64) -> u8 { return text.bytes[i] }
+fn main() {
+    print(at("abc", 2))
+    print(at("abc", 3))
+}

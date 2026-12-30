@@ -563,6 +563,8 @@ impl<'a, 'f> Checker<'a, 'f> {
         }
         if found.array().is_some_and(|array| expected.any_length() == Some(&array.element)) {
             message += ", write new before it";
+        } else if *found == Type::Str && expected.any_length() == Some(&Type::U8) {
+            message += ", write .bytes after it";
         }
         self.report.fail("E0300", span, message);
     }
@@ -623,7 +625,10 @@ impl<'a, 'f> Checker<'a, 'f> {
         let ExprKind::Name(name) = &root.kind else { unreachable!("a root is a name") };
         let binding = self.lookup(name)?.clone();
         let whole = root.span == place.span;
-        if !self.report.owns(&ty) {
+        if self.in_text(place).is_some() {
+            let message = "the bytes of a str cannot be given away, write new instead of move to copy them";
+            self.report.fail("E0314", node.span, message);
+        } else if !self.report.owns(&ty) {
             let what = if whole { name.clone() } else { format!("a part of {name}") };
             let message = format!(
                 "move is only for an array without a length or a structure that owns one, but {what} has the type {ty}"
@@ -675,6 +680,17 @@ impl<'a, 'f> Checker<'a, 'f> {
             node = base;
         }
         false
+    }
+
+    /// Where the bytes of a str are named, if a place is that or a part of it.
+    fn in_text(&self, mut node: &Expr) -> Option<Span> {
+        while let ExprKind::Index { base, .. } | ExprKind::Field { base, .. } = &node.kind {
+            if let (ExprKind::Field { name, .. }, Some(Type::Str)) = (&node.kind, self.facts.types.get(&base.span)) {
+                return Some(name.span);
+            }
+            node = base;
+        }
+        None
     }
 
     /// Report what was given away since then, sorted later by place. It counts as not given away from here on.
@@ -839,6 +855,11 @@ impl<'a, 'f> Checker<'a, 'f> {
                 return None;
             }
         }
+        if let (true, Some(span)) = (ty.is_some(), self.in_text(node)) {
+            let message = "the bytes of a str cannot change, write new before it to make a copy that can";
+            self.report.fail("E0302", span, message);
+            return None;
+        }
         let root = node.root().expect("the parser starts a place with a name");
         let ExprKind::Name(name) = &root.kind else { unreachable!("a root is a name") };
         self.assign(name, root.span, what);
@@ -975,6 +996,13 @@ impl<'a, 'f> Checker<'a, 'f> {
                         unreachable!("a known type is declared once")
                     };
                     return self.field(*at, name);
+                }
+                if ty == Type::Str {
+                    if name.text == "bytes" {
+                        return Some(Type::Any(Type::U8.into()));
+                    }
+                    self.report.fail("E0207", name.span, format!("a str has no field {}, only bytes", name.text));
+                    return None;
                 }
                 if ty.element().is_none() {
                     self.report.fail("E0300", base.span, format!("expected an array or a structure, found {ty}"));

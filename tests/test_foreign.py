@@ -226,6 +226,7 @@ static inline int64_t natural(const uint64_t *list) { return list[0] != 0; }
 static inline int64_t flag(bool b) { return b; }
 static inline int64_t number(int64_t n) { return n; }
 static inline void letters(unsigned char *list, int64_t n) { for (int64_t i = 0; i < n; i++) list[i] = (unsigned char)(250 + i); }
+static inline int64_t added(const uint8_t *list, int64_t n) { int64_t s = 0; for (int64_t i = 0; i < n; i++) s += list[i]; return s; }
 static inline int64_t nested(const int64_t (*rows)[2]) { return rows[1][1]; }
 '''
 
@@ -261,6 +262,7 @@ fn main() {
 extern "arrays.h" fn twice(from: [i64], mut to: [i64], n: i64)
 extern "arrays.h" fn any(memory: [i64]) -> i64
 extern "arrays.h" fn letters(mut list: [u8], n: i64)
+extern "arrays.h" fn added(list: [u8], n: i64) -> i64
 struct Game { score: i64, rows: [2 of [3 of i64]] }
 fn total(list: [i64]) -> i64 { return sum(list, list.len) }
 fn double(from: [i64], mut to: [i64]) { if from.len <= to.len { twice(from, mut to, from.len) } }
@@ -270,13 +272,15 @@ fn main() {
     double([5, 6], mut game.rows[1]) print(total(game.rows[1])) print(total(game.rows[0])) print(game.score)
     let mut bytes = [3 of u8(0)]
     letters(mut bytes, bytes.len) print(bytes[2])
+    let text = "h\u00e9"
+    print(added(text.bytes, text.bytes.len)) print(added("".bytes, 0))
 }
 ''')
         for driver in self.drivers:
             for flags in ((), ('--test-claims',)):
                 with self.subTest(driver, flags=flags):
                     done = self.anvil(driver, 'run', name, *flags)
-                    self.assertEqual((done.returncode, done.stdout, done.stderr), (0, b'6\n200\n9\n1\n23\n3\n7\n252\n', b''))
+                    self.assertEqual((done.returncode, done.stdout, done.stderr), (0, b'6\n200\n9\n1\n23\n3\n7\n252\n468\n0\n', b''))
         self.assertEqual(*(self.anvil(driver, 'emit-c', name).stdout for driver in ('python', list(self.drivers)[-1])))
         for action in (('emit-ir', name, '--json'), ('emit-ast', name), ('effects', name, '--json')):
             self.assertEqual(*(json.loads(self.anvil(d, *action).stdout) for d in ('python', list(self.drivers)[-1])))
