@@ -270,7 +270,7 @@ Run any of these as `python3 compiler/anvil.py COMMAND examples/primes.mend`.
 | `emit-ir` | Print the typed IR with source positions and effects. Add `--json` for tools |
 | `emit-c` | Print the C11 program. If you compile it yourself on Linux and it uses `sqrt`, add `-lm` |
 | `run` | Compile and run. What comes after `--` goes to the program, as in `run hello.mend -- a b`. `interpret` does the same |
-| `test` | Run every function marked with `@test`, each in a process of its own, and say which failed. A program with tests is not larger or slower |
+| `test` | Run every function marked with `@test`, each in a process of its own, and say which failed. One with parameters runs 1,000 times with chosen values, and the smallest case that fails is shown. A program with tests is not larger or slower |
 | `build` | Write a native executable, here `build/primes` |
 
 Choose a C compiler with `--cc clang` or the `CC` environment variable.

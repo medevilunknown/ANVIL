@@ -85,7 +85,7 @@ pub fn check(program: &Program) -> Result<Facts, Vec<Diagnostic>> {
             report.lendable(param, ty);
         }
         report.effects(&function.deny, "denied");
-        if let Some(wrong) = wrong_test(function) {
+        if let Some(wrong) = wrong_test(function, signature, &report) {
             report.fail("E0209", function.name.span, wrong);
         }
     }
@@ -124,12 +124,16 @@ pub fn check(program: &Program) -> Result<Facts, Vec<Diagnostic>> {
 }
 
 /// Why a function cannot be a test.
-fn wrong_test(function: &Function) -> Option<&'static str> {
+fn wrong_test(function: &Function, signature: &Signature, report: &Report) -> Option<&'static str> {
+    let mut params = signature.params.iter();
     match function {
         Function { test: false, .. } => None,
         Function { name, .. } if name.text == "main" => Some("main cannot be a test"),
         Function { public: true, .. } => Some("a test is private to its file, remove pub"),
-        Function { params, .. } if !params.is_empty() => Some("a test has no parameters yet"),
+        _ if params.clone().any(|(_, mode)| *mode != Mode::Look) => Some("a test takes its parameters without mut or move"),
+        _ if params.any(|(ty, _)| ty.as_ref().is_some_and(|ty| report.with_file(ty))) => {
+            Some("no value can be chosen for a File")
+        }
         Function { result: Some(_), .. } => Some("a test returns nothing, use expect to check something"),
         _ => None,
     }
@@ -152,6 +156,8 @@ struct Report<'a> {
     owned: HashMap<Rc<str>, usize>,
     /// Those that own only files.
     only_files: HashSet<Rc<str>>,
+    /// Every structure with a file in it.
+    with_file: HashSet<Rc<str>>,
 }
 
 struct Structure<'a> {
@@ -211,6 +217,10 @@ impl<'a> Report<'a> {
             Type::Struct(name) => self.owned.contains_key(name),
             _ => false,
         }
+    }
+
+    fn with_file(&self, ty: &Type) -> bool {
+        matches!(ty, Type::File) || matches!(ty, Type::Struct(name) if self.with_file.contains(name))
     }
 
     fn only_files(&self, ty: &Type) -> bool {
@@ -347,6 +357,9 @@ impl<'a> Report<'a> {
             self.owned.insert(node.name.text.as_str().into(), owned);
             if found.written.iter().flatten().filter(|ty| self.owns(ty)).all(|ty| self.only_files(ty)) {
                 self.only_files.insert(node.name.text.as_str().into());
+            }
+            if found.written.iter().flatten().any(|ty| self.with_file(ty)) {
+                self.with_file.insert(node.name.text.as_str().into());
             }
         }
         let measure = measure_struct(found.written.iter().flatten(), &self.sizes);

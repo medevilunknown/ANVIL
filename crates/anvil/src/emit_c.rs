@@ -432,6 +432,58 @@ const STOP_TEST: &str = r#"static _Noreturn void anvil_stop(uint8_t status) {
 /// The exit status of a program for tests if the test passed. 0 can also come from a C function that calls exit.
 const PASSED: u8 = 100;
 
+/// Values for tests with parameters. The file has two numbers, how many cases were started and how many there are, and
+/// then the values of each case. The first number is changed before each run, so that it names the case that ended the
+/// program.
+const CASES: &str = r#"#include <string.h>
+static FILE *anvil_cases;
+static char *anvil_bytes;
+static const char *anvil_values;
+static uint64_t anvil_started, anvil_all;
+
+static void anvil_take(void *to, size_t size) {
+  memcpy(to, anvil_values, size);
+  anvil_values += size;
+}
+
+static bool anvil_open_cases(const char *path) {
+  long size = 0;
+  anvil_cases = fopen(path, "r+b");
+  if (!anvil_cases || fseek(anvil_cases, 0, SEEK_END) != 0 || (size = ftell(anvil_cases)) < 16) return false;
+  anvil_bytes = malloc((size_t)size);
+  if (!anvil_bytes || fseek(anvil_cases, 0, SEEK_SET) != 0 || fread(anvil_bytes, 1, (size_t)size, anvil_cases) != (size_t)size) return false;
+  anvil_values = anvil_bytes;
+  anvil_take(&anvil_started, sizeof anvil_started);
+  anvil_take(&anvil_all, sizeof anvil_all);
+  return true;
+}
+
+static bool anvil_another(void) {
+  if (anvil_started == anvil_all) {
+    free(anvil_bytes);
+    fclose(anvil_cases);
+    return false;
+  }
+  anvil_started++;
+  if (fseek(anvil_cases, 0, SEEK_SET) != 0 || fwrite(&anvil_started, sizeof anvil_started, 1, anvil_cases) != 1 || fflush(anvil_cases) != 0) exit(2);
+  return true;
+}"#;
+
+const TAKE_STR: &str = r#"static anvil_str anvil_take_str(void) {
+  int64_t size;
+  anvil_str text;
+  anvil_take(&size, sizeof size);
+  text = (anvil_str){anvil_values, (size_t)size};
+  anvil_values += size;
+  return text;
+}"#;
+
+const TAKE_ROOM: &str = r#"static void *anvil_take_room(int64_t size, size_t each) {
+  void *room = malloc(size > 0 ? (size_t)size * each : 1);
+  if (!room) exit(2);
+  return room;
+}"#;
+
 const EXPECT_I64: &str = r#"static _Noreturn void anvil_expect_i64(int64_t left, const char *sign, int64_t right, int line, int column) {
   char reason[64];
   snprintf(reason, sizeof reason, "expected %" PRId64 " %s %" PRId64, left, sign, right);
@@ -848,10 +900,16 @@ pub fn emit(module: &Module, source: &Source, test_claims: bool, keep_checks: bo
         _ => String::new(),
     };
     if !tests.is_empty() {
+        let find = |name: &String| module.functions.iter().find(|f| f.name == *name).expect("tests are kept");
+        let ordered: Vec<_> = tests.iter().map(find).collect();
+        let chosen: Vec<_> = ordered.iter().flat_map(|f| &f.slots[..f.params]).map(|slot| &slot.ty).collect();
+        if !chosen.is_empty() {
+            parts.extend(taken(&chosen, &frames.structs));
+        }
         let mut cases = String::new();
-        for (n, name) in tests.iter().enumerate() {
-            let f = module.functions.iter().find(|f| f.name == *name).expect("tests are kept");
-            write!(cases, "  case {n}:\n{}  mend_{}();\n  break;\n", room(f), in_c(name)).expect("writing to a string");
+        for (n, f) in ordered.into_iter().enumerate() {
+            let runs = if f.params > 0 { cases_of(f, &frames) } else { format!("  mend_{}();\n", in_c(&f.name)) };
+            write!(cases, "  case {n}:\n{}{runs}  break;\n", room(f)).expect("writing to a string");
         }
         parts.push(format!(
             "int main(int count, char **words) {{\n{start}  switch (count > 1 ? atoi(words[1]) : -1) {{\n{cases}  \
@@ -1165,6 +1223,86 @@ fn free(value: &str, ty: &Type, frames: &Frames) -> String {
         }
     };
     owned_parts(ty, &frames.owned).iter().filter_map(call).collect::<Vec<_>>().join(";\n  ")
+}
+
+/// Functions that read a value of each type with parts, those for its parts first.
+fn taken(params: &[&Type], structs: &Structs) -> Vec<String> {
+    #[derive(Default)]
+    struct Found {
+        seen: HashSet<Type>,
+        code: Vec<String>,
+        strings: bool,
+    }
+    fn take(ty: &Type, place: &str, structs: &Structs, found: &mut Found) -> String {
+        if *ty == Type::Str {
+            found.strings = true;
+            return format!("{place} = anvil_take_str();");
+        }
+        if !ty.is_composite() {
+            return format!("anvil_take(&{place}, sizeof {place});");
+        }
+        let kind = c_type(ty);
+        if !found.seen.contains(ty) {
+            let body = match ty {
+                Type::Array(array) => {
+                    let part = take(&array.element, "to->item[n]", structs, found);
+                    format!("  for (size_t n = 0; n < {}; n++) {part}\n", array.length)
+                }
+                Type::Any(element) => {
+                    let part = take(element, "item[n]", structs, found);
+                    let item = declare(&(**element).clone().reference(), "item");
+                    format!(
+                        "  {item};\n  anvil_take(&to->size, sizeof to->size);\n  item = anvil_take_room(to->size, sizeof *item);\n  \
+                         for (int64_t n = 0; n < to->size; n++) {part}\n  to->item = item;\n"
+                    )
+                }
+                Type::Struct(name) => {
+                    let mut part = |field: &Slot| take(&field.ty, &format!("to->mend_{}", field.name), structs, found);
+                    structs[&**name].iter().map(|field| format!("  {}\n", part(field))).collect()
+                }
+                _ => unreachable!("no value can be chosen for a file"),
+            };
+            found.code.push(format!("static void anvil_take_{kind}({kind} *to) {{\n{body}}}"));
+            found.seen.insert(ty.clone());
+        }
+        format!("anvil_take_{kind}(&{place});")
+    }
+    let mut found = Found::default();
+    for ty in params {
+        take(ty, "", structs, &mut found);
+    }
+    let mut parts = vec![CASES.to_string()];
+    if found.strings {
+        parts.push(TAKE_STR.into());
+    }
+    if found.seen.iter().any(|ty| ty.any_length().is_some()) {
+        parts.push(TAKE_ROOM.into());
+    }
+    parts.extend(found.code);
+    parts
+}
+
+/// Run a test with parameters once for each case in the file.
+fn cases_of(f: &Function, frames: &Frames) -> String {
+    let params = || f.slots[..f.params].iter().map(|slot| &slot.ty).enumerate();
+    let mut lines: Vec<String> = Vec::new();
+    // Large values would not fit on the stack.
+    lines.extend(params().map(|(n, ty)| format!("static {};", declare(ty, &format!("v{n}")))));
+    lines.extend(params().map(|(n, ty)| match ty {
+        Type::Str => format!("v{n} = anvil_take_str();"),
+        _ if ty.is_composite() => format!("anvil_take_{}(&v{n});", c_type(ty)),
+        _ => format!("anvil_take(&v{n}, sizeof v{n});"),
+    }));
+    let given: Vec<_> = params().map(|(n, ty)| format!("{}v{n}", if ty.in_place() { "&" } else { "" })).collect();
+    lines.push(format!("mend_{}({});", in_c(&f.name), given.join(", ")));
+    for (n, ty) in params() {
+        let end = free(&if ty.in_place() { format!("(&v{n})") } else { format!("v{n}") }, ty, frames);
+        if !end.is_empty() {
+            lines.push(end + ";");
+        }
+    }
+    let body: String = lines.iter().map(|line| format!("    {line}\n")).collect();
+    format!("  if (count < 3 || !anvil_open_cases(words[2])) return 2;\n  while (anvil_another()) {{\n{body}  }}\n")
 }
 
 fn array_bytes(f: &Function, sizes: &Sizes) -> u64 {
