@@ -43,7 +43,9 @@ class BadArgument(Exception):
     """An argument of the program that is not UTF-8."""
 
 
-class _Stop(Exception):
+class Stopped(Exception):
+    """The program ended itself with a status."""
+
     def __init__(self, status):
         self.status = status
 
@@ -67,7 +69,7 @@ def run(program, write, make=None, arguments=()):
             interpreter.call('main', [_texts(arguments)] if takes else [])
             if interpreter.arrays:
                 raise Mistake(f'{interpreter.arrays} arrays are never freed')
-        except _Stop as stop:
+        except Stopped as stop:
             status[0] = stop.status
         except RecursionError:
             failure.append(LimitReached('interpreter stack limit reached'))
@@ -275,7 +277,7 @@ class Interpreter:
         if isinstance(node, ast.Call) and node.name == SQUARE_ROOT:
             return _square_root(self.value(node.args[0], env))
         if isinstance(node, ast.Call) and node.name == STOP:
-            raise _Stop(self.value(node.args[0], env))
+            raise Stopped(self.value(node.args[0], env))
         if isinstance(node, ast.Call) and node.name in CONVERSIONS:
             value = self.value(node.args[0], env)
             if node.name == 'u8' and not 0 <= value <= 255:
