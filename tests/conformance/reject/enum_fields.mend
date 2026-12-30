@@ -1,0 +1,2 @@
+enum Found { at(place: i64), nothing }
+fn main() { }

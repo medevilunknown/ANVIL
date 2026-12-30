@@ -1319,6 +1319,7 @@ fn c_type(ty: &Type) -> String {
         Type::Bool => "bool".into(),
         Type::Str => "anvil_str".into(),
         Type::Unit => "void".into(),
+        Type::Enum(_) => unreachable!("the IR has bytes instead"),
         Type::Struct(name) => format!("mend_{}", in_c(name)),
         Type::File => "anvil_stream".into(),
         Type::Ref(ty) if ty.any_length().is_some() => c_type(ty),

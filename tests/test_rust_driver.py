@@ -29,7 +29,7 @@ def anvil(*args, **kwargs):
 # Names, numbers, strings and operators.
 WORDS = re.compile(r'([A-Za-z_]\w*)|([0-9][\w.]*)|("[^"\n]*")|(==|!=|<=|>=|&&|\|\||[-+*/%<>])')
 FIXED = {'fn', 'let', 'mut', 'print', 'if', 'else', 'while', 'return', 'struct', 'new', 'move', 'import', 'pub', 'from', 'as', 'deny',
-         'assume', 'test', 'extern'}
+         'assume', 'test', 'extern', 'enum', 'match'}
 
 
 def swapped(text, rng):

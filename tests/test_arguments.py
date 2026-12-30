@@ -124,7 +124,7 @@ class Arguments(Case):
             with self.subTest(head):
                 self.rejected(f'fn main({head}) {{ }}', wrong)
         self.rejected('fn main(a: [str]) -> i64 { return 1 }', wrong)
-        self.rejected('fn main(a: [text]) { }', ('E0205', 'unknown type text, expected i64, f64, u8, bool, str or a structure'))
+        self.rejected('fn main(a: [text]) { }', ('E0205', 'unknown type text, expected i64, f64, u8, bool, str, a structure or an enumeration'))
         self.rejected('fn main(a: [str]) { a[0] = "x" }', ('E0302', 'cannot assign to immutable binding a'))
 
     def test_only_for_running(self):
@@ -221,8 +221,8 @@ class Stop(Case):
 
     def test_wrong_imports(self):
         for line, expected in (
-                ('import stp from system', ('E0502', 'system has no function or structure stp, did you mean stop?')),
-                ('import fetch from system', ('E0502', 'system has no function or structure fetch')),
+                ('import stp from system', ('E0502', 'system has no function or type stp, did you mean stop?')),
+                ('import fetch from system', ('E0502', 'system has no function or type fetch')),
                 ('import stop as sqrt from system', ('E0203', 'sqrt is a built-in function')),
                 ('import stop, stop from system', ('E0203', 'stop is already used in this file, write as and another name after it'))):
             with self.subTest(line):

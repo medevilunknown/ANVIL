@@ -1,0 +1,7 @@
+enum State { start }
+fn main() {
+    match State.start {
+        else { }
+        start { }
+    }
+}

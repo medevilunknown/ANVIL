@@ -47,7 +47,7 @@ fn is_prime(n: i64) -> bool {
 }
 ```
 
-Mend has functions, recursion, `let` and `let mut`, `if`, `while`, `return`, the types `i64`, `f64`, `u8`, `bool` and `str`, arrays and structures. Integer overflow, division by zero, a number that does not fit in its new type, an index outside an array and recursion that is too deep stop the program with a message. The [specification](https://github.com/medevilunknown/Mend/blob/main/docs/SPEC.md) has the rules. A program can have [several files](https://github.com/medevilunknown/Mend/blob/main/docs/SPEC.md#modules).
+Mend has functions, recursion, `let` and `let mut`, `if`, `while`, `return`, the types `i64`, `f64`, `u8`, `bool` and `str`, arrays, structures and enumerations. Integer overflow, division by zero, a number that does not fit in its new type, an index outside an array and recursion that is too deep stop the program with a message. The [specification](https://github.com/medevilunknown/Mend/blob/main/docs/SPEC.md) has the rules. A program can have [several files](https://github.com/medevilunknown/Mend/blob/main/docs/SPEC.md#modules).
 
 ## Arrays
 
@@ -148,6 +148,26 @@ fn main() {
 ```
 
 This prints `11`. A new structure gives every field once, by name, in any order. Leaving one out is an error, and so is a name that does not exist. Arrays and structures can be inside each other, and like arrays they are values: changing `players[0]` changes nothing else. The [robot example](examples/robot.mend) is a longer program.
+
+## Enumerations
+
+```rust
+enum Light { red, green, yellow }
+
+fn next(light: Light) -> Light {
+    match light {
+        red { return Light.green }
+        green { return Light.yellow }
+        yellow { return Light.red }
+    }
+}
+
+fn main() {
+    print(next(Light.red) == Light.green)
+}
+```
+
+This prints `true`. A `match` has to handle every case, or say `else`. If a case is added to `Light` later, the compiler names each `match` that does not handle it yet. A `Light` is one byte, and no number can be used as one. Cases cannot carry other values yet.
 
 ## Promises the compiler checks
 

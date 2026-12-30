@@ -1,0 +1,24 @@
+pub enum Light { red, green, yellow }
+
+// Private, with a name that the first file has too.
+enum State { on, off }
+
+pub struct Pair { a: Light, b: Light }
+
+pub fn next(light: Light) -> Light {
+    let state = State.off
+    match state {
+        on { return light }
+        off { }
+    }
+    match light {
+        red { return Light.green }
+        green { return Light.yellow }
+        yellow { return Light.red }
+    }
+}
+
+pub fn other(pair: Pair) -> Light {
+    if pair.a == pair.b { return pair.b }
+    return pair.a
+}

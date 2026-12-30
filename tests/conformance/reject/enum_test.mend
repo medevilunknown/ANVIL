@@ -1,0 +1,9 @@
+enum State { start }
+
+@test
+fn a(state: State) { }
+
+@test
+fn b(states: [State]) { }
+
+fn main() { }

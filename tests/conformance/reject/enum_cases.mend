@@ -1,0 +1,17 @@
+enum State { start, inside, start }
+
+fn main() {
+    let state = State.insid
+    match State.start {
+        start { }
+        start { }
+        nowhere { }
+        else { }
+    }
+    match State.start {
+        start { }
+        inside { }
+        else { }
+    }
+    match 3 { three { } }
+}

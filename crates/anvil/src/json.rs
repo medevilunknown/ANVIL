@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::fmt::Write;
 
-use crate::ast::{Block, Expr, ExprKind, Extern, Function, Import, Name, Param, Program, Stmt, StmtKind, Struct, TypeNode};
+use crate::ast::{Block, Enum, Expr, ExprKind, Extern, Function, Import, Name, Param, Program, Stmt, StmtKind, Struct, TypeNode};
 use crate::checker::Facts;
 use crate::effects::{self, Effect};
 use crate::ir::{self, Constant, Module, Op, Slot, Terminator};
@@ -19,7 +19,7 @@ pub fn program(program: &Program, source: &Source) -> String {
     let schema = quote("anvil-ast/0");
     let mut fields = vec![("schema", schema)];
     fields.extend(parts(source));
-    fields.extend([("imports", list(&program.imports, import)), ("externs", externs), ("structs", structs), ("functions", functions)]);
+    fields.extend([("imports", list(&program.imports, import)), ("externs", externs), ("structs", structs), ("enums", list(&program.enums, enumeration)), ("functions", functions)]);
     node("Program", program.span, &fields)
 }
 
@@ -101,12 +101,12 @@ pub fn graph(source: &Source, program: &Program, module: &Module) -> String {
         let calls = list(&calls, |(callee, sites)| {
             object(&[("callee", quote(callee)), ("sites", list(sites, |at| object(&place(source, *at))))])
         });
-        let params = list(&function.slots[..function.params], |slot| {
-            object(&[("name", quote(&slot.name)), ("type", quote(&slot.ty.to_string()))])
+        let params = list(&tree.params, |param| {
+            object(&[("name", quote(&param.name)), ("type", quote(&Type::parse(&param.ty).to_string()))])
         });
         let mut fields = vec![("name", quote(&function.name))];
         fields.extend(place(source, tree.name.span));
-        fields.extend([("body", span(within(source, tree.span))), ("params", params), ("result", result_type(&function.result))]);
+        fields.extend([("body", span(within(source, tree.span))), ("params", params), ("result", optional(tree.result.as_ref(), |ty| quote(&Type::parse(ty).to_string())))]);
         fields.extend([("denies", denies), ("effects", effects), ("calls", calls)]);
         fields.push(("foreign", claims(&summary.foreign(*n))));
         object(&fields)
@@ -302,6 +302,12 @@ fn structure(s: &Struct) -> String {
     node("Struct", s.span, &[("public", s.public.to_string()), name, name_span, ("fields", list(&s.fields, param))])
 }
 
+fn enumeration(e: &Enum) -> String {
+    let [name, name_span] = named(&e.name);
+    let cases = list(&e.cases, |case| node("Case", case.span, &[("name", quote(&case.text))]));
+    node("Enum", e.span, &[("public", e.public.to_string()), name, name_span, ("cases", cases)])
+}
+
 fn effect(effect: &Name) -> String {
     node("Effect", effect.span, &[("name", quote(&effect.text))])
 }
@@ -358,6 +364,13 @@ fn statement(s: &Stmt) -> String {
         StmtKind::While { condition, body } => {
             ("While", vec![("condition", expr(condition)), ("body", block(body))])
         }
+        StmtKind::Match { value, arms, otherwise } => {
+            let arms = list(arms, |arm| {
+                let [name, at] = named(&arm.name);
+                node("Arm", arm.span, &[name, at, ("body", block(&arm.body))])
+            });
+            ("Match", vec![("value", expr(value)), ("arms", arms), ("otherwise", optional(otherwise.as_ref(), block))])
+        }
         StmtKind::Return(value) => ("Return", vec![("value", optional(value.as_ref(), expr))]),
     };
     node(kind, s.span, &fields)
@@ -396,7 +409,7 @@ fn expr(e: &Expr) -> String {
         }
         ExprKind::Fill { length, value } => ("Fill", vec![("length", length.to_string()), ("value", expr(value))]),
         ExprKind::Index { base, index } => ("Index", vec![("base", expr(base)), ("index", expr(index))]),
-        ExprKind::Field { base, name } => {
+        ExprKind::Field { base, name, .. } => {
             let [text, at] = named(name);
             ("Field", vec![("base", expr(base)), text, at])
         }

@@ -1,0 +1,11 @@
+enum State { start }
+
+fn f(mut state: State) { }
+fn g(move state: State) { }
+
+fn main() {
+    let a = State(start: 1)
+    let b = State(1)
+    f(mut State.start)
+    g(move State.start)
+}

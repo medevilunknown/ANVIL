@@ -1,6 +1,6 @@
 //! Recursive descent parser, mirroring compiler/parsing.py.
 
-use crate::ast::{Block, Expr, ExprKind, Extern, Function, Import, Imported, Init, Name, Param, Program, Stmt, StmtKind, Struct, TypeNode};
+use crate::ast::{Arm, Block, Enum, Expr, ExprKind, Extern, Function, Import, Imported, Init, Name, Param, Program, Stmt, StmtKind, Struct, TypeNode};
 use crate::lexer::{tokenize, Kind, Token};
 use crate::source::{in_library, package, Diagnostic, Source, Span};
 
@@ -18,6 +18,7 @@ const LEVELS: [&[&str]; 5] = [
 const COMPARISON: usize = 2;
 /// Two arrays of this size already exceed the usual stack.
 const MAX_LENGTH: u32 = 1 << 24;
+const NO_FIELDS: &str = "a case cannot have fields yet";
 const LITERAL_LENGTH: &str = "the length of an array must be an integer literal";
 const NOT_PUBLIC: &str = "a C function is private to its file, write a pub fn that calls it";
 
@@ -43,10 +44,11 @@ pub fn parse(source: &mut Source) -> Parsed<Program> {
     }
     let mut programs = programs.into_iter();
     let mut program = programs.next().expect("a program has a file");
-    for Program { imports, externs, structs, functions, .. } in programs {
+    for Program { imports, externs, structs, enums, functions, span: _, problems: _, unknown: _, library: _ } in programs {
         program.imports.extend(imports);
         program.externs.extend(externs);
         program.structs.extend(structs);
+        program.enums.extend(enums);
         program.functions.extend(functions);
     }
     Ok(program)
@@ -141,15 +143,18 @@ impl Parser {
     }
 
     fn program(&mut self) -> Parsed<Program> {
-        let (mut imports, mut externs, mut structs, mut functions) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let (mut imports, mut externs, mut structs) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut enums, mut functions) = (Vec::new(), Vec::new());
         while !self.at_end() {
             if self.at("import") {
-                if !(externs.is_empty() && structs.is_empty() && functions.is_empty()) {
+                if !(externs.is_empty() && structs.is_empty() && enums.is_empty() && functions.is_empty()) {
                     return self.fail("imports stand at the top of a file");
                 }
                 imports.push(self.imported()?);
             } else if self.at("struct") || self.at("pub") && self.tokens[self.at + 1].kind == Kind::Fixed("struct") {
                 structs.push(self.structure()?);
+            } else if self.at("enum") || self.at("pub") && self.tokens[self.at + 1].kind == Kind::Fixed("enum") {
+                enums.push(self.enumeration()?);
             } else if self.at("fn") || self.at("pub") {
                 functions.push(self.function(self.span(), Vec::new())?);
             } else if self.at_word("extern") {
@@ -178,11 +183,11 @@ impl Parser {
                     return self.fail("expected deny, assume or test after @");
                 }
             } else {
-                return self.fail("expected fn, struct or extern");
+                return self.fail("expected fn, struct, enum or extern");
             }
         }
         let span = Span::new(self.start, self.span().end);
-        Ok(Program { span, imports, externs, structs, functions, problems: Vec::new(), unknown: Vec::new(), library: false })
+        Ok(Program { span, imports, externs, structs, enums, functions, problems: Vec::new(), unknown: Vec::new(), library: false })
     }
 
     fn test(&mut self, start: Span) -> Parsed<Function> {
@@ -285,6 +290,29 @@ impl Parser {
         let fields = self.declarations("}")?;
         let end = self.expect("}")?;
         Ok(Struct { span: start.to(end), public, name, fields })
+    }
+
+    fn enumeration(&mut self) -> Parsed<Enum> {
+        let start = self.span();
+        let public = self.accept("pub");
+        self.expect("enum")?;
+        let name = self.name()?;
+        self.expect("{")?;
+        if self.at("}") {
+            return self.fail("an enumeration needs at least one case");
+        }
+        let mut cases = Vec::new();
+        while !self.at("}") {
+            cases.push(self.name()?);
+            if self.at("(") {
+                return self.fail(NO_FIELDS);
+            }
+            if !self.accept(",") {
+                break;
+            }
+        }
+        let end = self.expect("}")?;
+        Ok(Enum { span: start.to(end), public, name, cases })
     }
 
     /// Names with their types, up to a closing token.
@@ -407,6 +435,9 @@ impl Parser {
         if self.at("if") {
             return self.conditional();
         }
+        if self.at("match") {
+            return self.matched();
+        }
         if self.accept("while") {
             let condition = self.expression()?;
             let body = self.block()?;
@@ -460,6 +491,35 @@ impl Parser {
         };
         let span = start.to(otherwise.as_ref().map_or(then.span, |block| block.span));
         Ok(Stmt { span, kind: StmtKind::If { condition, then, otherwise } })
+    }
+
+    fn matched(&mut self) -> Parsed<Stmt> {
+        let start = self.expect("match")?;
+        let value = self.expression()?;
+        self.enter()?;
+        self.expect("{")?;
+        let (mut arms, mut otherwise) = (Vec::new(), None);
+        while !self.at("}") && !self.at_end() {
+            if self.accept("else") {
+                otherwise = Some(self.block()?);
+                if !self.at("}") {
+                    return self.fail("else is the last part of a match");
+                }
+                break;
+            }
+            let Some(name) = self.accept_name() else { return self.fail("expected the name of a case, else or }") };
+            if self.at(".") {
+                return self.fail("in a match, a case is written without its type");
+            }
+            if self.at("(") {
+                return self.fail(NO_FIELDS);
+            }
+            let body = self.block()?;
+            arms.push(Arm { span: name.span.to(body.span), name, body });
+        }
+        let end = self.expect("}")?;
+        self.leave();
+        Ok(Stmt { span: start.to(end), kind: StmtKind::Match { value, arms, otherwise } })
     }
 
     // Expression methods return the node and its tree depth. Operator chains build
@@ -561,7 +621,8 @@ impl Parser {
                 depth = depth.max(index_depth) + 1;
             } else if self.accept(".") {
                 let Some(name) = self.accept_name() else { return self.fail("expected the name of a field") };
-                node = Expr { span: base.to(name.span), kind: ExprKind::Field { base: Box::new(node), name } };
+                let owner = if let ExprKind::Name(name) = &node.kind { Some(name.clone()) } else { None };
+                node = Expr { span: base.to(name.span), kind: ExprKind::Field { base: Box::new(node), name, owner } };
                 depth += 1;
             } else {
                 return Ok((node, depth));

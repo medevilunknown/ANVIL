@@ -16,7 +16,10 @@ use crate::source::Span;
 
 /// The program must be the one the facts came from.
 pub fn lower(program: &Program, facts: &Facts) -> Module {
-    let slots = |s: &ast::Struct| s.fields.iter().map(|f| Slot { name: f.name.clone(), ty: Type::parse(&f.ty) }).collect();
+    let enums: HashSet<_> = program.enums.iter().map(|e| e.name.text.as_str()).collect();
+    let slots = |s: &ast::Struct| {
+        s.fields.iter().map(|f| Slot { name: f.name.clone(), ty: Type::parse(&f.ty).in_ir(&enums) }).collect()
+    };
     let structs: Vec<_> =
         program.structs.iter().map(|s| Struct { name: s.name.text.clone(), fields: slots(s) }).collect();
     let numbered = |s: &'_ Struct| s.fields.iter().enumerate().map(|(n, f)| (f.name.clone(), (n, f.ty.clone()))).collect();
@@ -39,7 +42,7 @@ pub fn lower(program: &Program, facts: &Facts) -> Module {
     params.extend(OPENING.map(|name| (name, vec![(Type::Any(Type::U8.into()), false)])));
     params.extend([IS_OPEN, PROBLEM].map(|name| (name, vec![(Type::File, false)])));
     let owning = owned(&structs);
-    let known = Known { facts, fields: &fields, foreign: &foreign, params: &params, owning: &owning };
+    let known = Known { facts, enums: &enums, fields: &fields, foreign: &foreign, params: &params, owning: &owning };
     let functions = program.functions.iter().map(|f| function(f, known)).collect();
     Module { externs: externs.collect(), structs, functions }
 }
@@ -58,6 +61,7 @@ type Fields = HashMap<String, HashMap<String, (usize, Type)>>;
 #[derive(Clone, Copy)]
 struct Known<'a> {
     facts: &'a Facts,
+    enums: &'a HashSet<&'a str>,
     fields: &'a Fields,
     /// The names of the C functions.
     foreign: &'a HashSet<&'a str>,
@@ -66,9 +70,10 @@ struct Known<'a> {
     owning: &'a Owned,
 }
 
-fn function(source: &ast::Function, Known { facts, fields, foreign, params, owning }: Known) -> Function {
+fn function(source: &ast::Function, Known { facts, enums, fields, foreign, params, owning }: Known) -> Function {
     let mut lowerer = Lowerer {
         facts,
+        enums,
         fields,
         foreign,
         params,
@@ -103,7 +108,7 @@ fn function(source: &ast::Function, Known { facts, fields, foreign, params, owni
         params: source.params.len(),
         takes: source.params.iter().map(|p| p.taken).collect(),
         lends: source.params.iter().map(|p| p.mutable).collect(),
-        result: source.result.as_ref().map_or(Type::Unit, Type::parse),
+        result: source.result.as_ref().map_or(Type::Unit, |ty| Type::parse(ty).in_ir(enums)),
         slots: lowerer.slots,
         blocks: blocks.collect(),
         span: source.span,
@@ -119,6 +124,8 @@ struct OpenBlock {
 
 struct Lowerer<'a> {
     facts: &'a Facts,
+    /// The names of the enumerations, which are bytes from here on.
+    enums: &'a HashSet<&'a str>,
     fields: &'a Fields,
     /// The names of the C functions.
     foreign: &'a HashSet<&'a str>,
@@ -145,8 +152,12 @@ fn closing(span: Span) -> Span {
 }
 
 impl Lowerer<'_> {
+    fn in_ir(&self, ty: Type) -> Type {
+        if self.enums.is_empty() { ty } else { ty.in_ir(self.enums) }
+    }
+
     fn new_slot(&mut self, name: &str, ty: Type) -> SlotId {
-        self.slots.push(Slot { name: name.into(), ty });
+        self.slots.push(Slot { name: name.into(), ty: self.in_ir(ty) });
         self.slots.len() - 1
     }
 
@@ -189,7 +200,7 @@ impl Lowerer<'_> {
     fn compute(&mut self, op: Op, ty: Type, span: Span) -> Register {
         let register = self.registers;
         self.registers += 1;
-        self.push(op, Some((register, ty)), span);
+        self.push(op, Some((register, self.in_ir(ty))), span);
         register
     }
 
@@ -221,7 +232,7 @@ impl Lowerer<'_> {
         }
     }
 
-    /// A bool, after freeing what was made only for it.
+    /// A value without parts, after freeing what was made only for it.
     fn condition(&mut self, node: &Expr) -> Register {
         let first = self.slots.len();
         let value = self.value(node);
@@ -311,6 +322,7 @@ impl Lowerer<'_> {
             StmtKind::If { condition, then, otherwise } => {
                 self.conditional(node.span, condition, then, otherwise.as_ref());
             }
+            StmtKind::Match { value, arms, otherwise } => self.matched(node.span, value, arms, otherwise.as_ref()),
             StmtKind::While { condition, body } => {
                 let head = self.new_block();
                 let before = self.full.clone();
@@ -395,6 +407,53 @@ impl Lowerer<'_> {
         }
     }
 
+    /// Compare with one case after the other. The last block needs no comparison, because the checker found every case.
+    fn matched(&mut self, span: Span, value: &Expr, arms: &[ast::Arm], otherwise: Option<&ast::Block>) {
+        let value = self.condition(value);
+        let (before, mut exits) = (self.full.clone(), Vec::new());
+        let last = arms.len() + usize::from(otherwise.is_some()) - 1;
+        let names = arms.iter().map(|arm| Some(arm.name.span)).chain([None]);
+        for (at, (body, name)) in arms.iter().map(|arm| &arm.body).chain(otherwise).zip(names).enumerate() {
+            let mut other = None;
+            if let Some(name) = name.filter(|_| at < last) {
+                let case = self.case(self.facts.cases[&name], name);
+                let condition = self.compute(Op::Binary(BinaryOp::Eq, value, case), Type::Bool, name);
+                let (then, otherwise) = (self.new_block(), self.new_block());
+                self.end(End::Branch { condition, then, otherwise }, name);
+                self.current = Some(then);
+                other = Some(otherwise);
+            }
+            self.full = before.clone();
+            self.statements(body);
+            exits.extend(self.current.map(|block| (block, self.full.clone(), closing(body.span))));
+            if other.is_some() {
+                self.current = other;
+            }
+        }
+        let both = exits.iter().map(|(_, full, _)| full.clone()).reduce(|both, full| &both & &full).unwrap_or_default();
+        for (block, full, end) in &exits {
+            self.current = Some(*block);
+            self.full = full.clone();
+            self.free(full - &both, *end);
+        }
+        self.full = both;
+        self.current = None;
+        // The join block exists only when some path reaches it.
+        if !exits.is_empty() {
+            let after = self.new_block();
+            for (block, ..) in exits {
+                self.end_block(block, End::Jump(after), span);
+            }
+            self.current = Some(after);
+        }
+    }
+
+    fn case(&mut self, number: usize, span: Span) -> Register {
+        let number = i64::try_from(number).expect("the checker limits the cases");
+        let number = self.compute(Op::Const(Constant::I64(number)), Type::I64, span);
+        self.compute(Op::Narrow(number), Type::U8, span)
+    }
+
     fn is_composite(&self, node: &Expr) -> bool {
         self.facts.types[&node.span].is_composite()
     }
@@ -408,6 +467,7 @@ impl Lowerer<'_> {
     fn uses(&self, node: &Expr, slot: SlotId) -> bool {
         match node.kind {
             ExprKind::Name(_) => self.slot(node.span) == slot,
+            ExprKind::Field { .. } if self.facts.cases.contains_key(&node.span) => false,
             _ => node.children().into_iter().any(|part| self.uses(part, slot)),
         }
     }
@@ -435,7 +495,7 @@ impl Lowerer<'_> {
         let value = self.owned(value);
         let old = self.reference(place);
         self.push(Op::Drop(old), None, span);
-        let ExprKind::Field { base, name } = &place.kind else { unreachable!("no element owns an array") };
+        let ExprKind::Field { base, name, .. } = &place.kind else { unreachable!("no element owns an array") };
         let Type::Struct(owner) = &self.facts.types[&base.span] else { unreachable!("only a structure has such a field") };
         let number = self.fields[&**owner][&name.text].0;
         let base = self.reference(base);
@@ -536,7 +596,7 @@ impl Lowerer<'_> {
                 let text = self.value(base);
                 return self.compute(Op::Bytes(text), self.facts.types[&node.span].clone().reference(), node.span);
             }
-            ExprKind::Field { base, name } => {
+            ExprKind::Field { base, name, .. } => {
                 let place = self.reference(base);
                 let Type::Struct(owner) = &self.facts.types[&base.span] else {
                     unreachable!("the length of an array has no place")
@@ -649,6 +709,9 @@ impl Lowerer<'_> {
                 let args = self.arguments(&name.text, args);
                 self.called(&name.text, args)
             }
+            ExprKind::Field { .. } if self.facts.cases.contains_key(&node.span) => {
+                return self.case(self.facts.cases[&node.span], node.span);
+            }
             ExprKind::Field { base, .. } if self.facts.types[&base.span].any_length().is_some() => {
                 Op::Length(self.reference(base))
             }
@@ -709,7 +772,11 @@ impl Lowerer<'_> {
 
     fn expect(&mut self, condition: &Expr, span: Span) {
         let (value, compared) = match &condition.kind {
-            ExprKind::Binary { op, left, right } if matches!(*op, "==" | "!=" | "<" | "<=" | ">" | ">=") => {
+            // The numbers of cases would say nothing in a message.
+            ExprKind::Binary { op, left, right }
+                if matches!(*op, "==" | "!=" | "<" | "<=" | ">" | ">=")
+                    && !matches!(self.facts.types[&left.span], Type::Enum(_)) =>
+            {
                 let left = self.value(left);
                 let right = self.value(right);
                 let op = binary(op);

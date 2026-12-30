@@ -1,0 +1,18 @@
+enum State { start, inside }
+enum Other { start }
+
+fn main() {
+    let mut state = State.start
+    state = 1
+    state = Other.start
+    print(state == Other.start)
+    print(state < State.inside)
+    print(state)
+    print(i64(state))
+    print(state == 1)
+    print(state.start)
+    let n: i64 = State.inside
+    State.start = State.inside
+    let m = State.start.inside
+    let q = State
+}
