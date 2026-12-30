@@ -18,7 +18,12 @@ pub const FILE: &str = "File@system";
 pub const STANDARD: [&str; 3] = ["input@system", "output@system", "errors@system"];
 pub const READ: &str = "read@system";
 pub const WRITE: &str = "write@system";
-const SYSTEM_NAMES: [&str; 7] = [STOP, FILE, STANDARD[0], STANDARD[1], STANDARD[2], READ, WRITE];
+/// The functions that open a file, by the number that the IR has for them.
+pub const OPENING: [&str; 2] = ["open@system", "create@system"];
+pub const IS_OPEN: &str = "is_open@system";
+pub const PROBLEM: &str = "problem@system";
+const SYSTEM_NAMES: [&str; 11] =
+    [STOP, FILE, STANDARD[0], STANDARD[1], STANDARD[2], READ, WRITE, OPENING[0], OPENING[1], IS_OPEN, PROBLEM];
 
 /// The unique name of something in the module system.
 fn in_system(name: &str) -> Option<&'static str> {

@@ -58,7 +58,7 @@ const BOOLS: &str = r#"#ifdef __clang__
 #endif"#;
 /// The claims that --test-claims can test, in the order of the parameters of anvil_enter.
 const TESTED: [Effect; 2] = [Effect::Io, Effect::Alloc];
-/// For --test-claims. glibc shows the functions of POSIX only if asked.
+/// For --test-claims, and for programs that open files. glibc shows the functions of POSIX only if asked.
 const POSIX: &str = "\
 #ifndef _DEFAULT_SOURCE
 #define _DEFAULT_SOURCE
@@ -436,10 +436,66 @@ static _Noreturn void anvil_failed(const char *what, int line, int column) {
   exit(1);
 }"#;
 
+const OPEN_FILE: &str = r#"#include <fcntl.h>
+#include <sys/stat.h>
+/* If it fails, the number says why. The first three numbers stay free, because they are the standard files. */
+static anvil_stream anvil_open_file(anvil_any_uint8_t path, bool create) {
+  char name[4096];
+  if (path.size >= 4096 || memchr(path.item, 0, (size_t)path.size)) return (anvil_stream){5, 0};
+  memcpy(name, path.item, (size_t)path.size);
+  name[path.size] = 0;
+  int number;
+  do number = open(name, (create ? O_WRONLY | O_CREAT | O_TRUNC : O_RDONLY) | O_CLOEXEC | O_NOCTTY, 0666);
+  while (number < 0 && errno == EINTR);
+  if (number >= 0 && number < 3) {
+    int low = number;
+    number = fcntl(low, F_DUPFD_CLOEXEC, 3);
+    int error = errno;
+    close(low);
+    errno = error;
+  }
+  if (number < 0) {
+    switch (errno) {
+      case ENOENT: return (anvil_stream){1, 0};
+      case ENOTDIR: return (anvil_stream){1, 0};
+      case EISDIR: return (anvil_stream){2, 0};
+      case EACCES: return (anvil_stream){3, 0};
+      case EPERM: return (anvil_stream){3, 0};
+      case EROFS: return (anvil_stream){3, 0};
+      case EMFILE: return (anvil_stream){4, 0};
+      case ENFILE: return (anvil_stream){4, 0};
+      case ENAMETOOLONG: return (anvil_stream){5, 0};
+      default: return (anvil_stream){6, 0};
+    }
+  }
+  struct stat about;
+  if (!create && fstat(number, &about) == 0 && S_ISDIR(about.st_mode)) {
+    close(number);
+    return (anvil_stream){2, 0};
+  }
+  return (anvil_stream){number, create ? 2 : 1};
+}"#;
+
+const CLOSE_FILE: &str = r#"/* Standard input, output and errors stay open. Some systems report only now that writing failed. */
+static void anvil_close_file(const anvil_stream *file) {
+  if (file->open == 0 || file->number < 3) return;
+  if (close(file->number) == 0 || file->open == 1 || errno == EINTR) return;
+  int error = errno;
+  fflush(stdout);
+  fprintf(stderr, "cannot write: %s\n", strerror(error));
+  exit(1);
+}"#;
+
+const PROBLEM: &str = r#"static anvil_str anvil_problem(const anvil_stream *file) {
+  static const char *const problems[] = {"", "does not exist", "is a folder", "not allowed", "too many open files", "is not a possible name", "cannot be opened"};
+  const char *text = problems[file->open ? 0 : file->number];
+  return (anvil_str){text, strlen(text)};
+}"#;
+
 const READ_FILE: &str = r#"/* Gives 0 only at the end of the file, because there is always room for a byte. */
 static int64_t anvil_read_file(const anvil_stream *file, anvil_any_uint8_t bytes, int64_t from, int line, int column) {
   if (from < 0 || from >= bytes.size) anvil_trap("index out of range", line, column);
-  if (file->open != 1) anvil_trap("file is not open for reading", line, column);
+  if (file->open != 1) anvil_trap(file->open ? "file is not open for reading" : "file is not open", line, column);
   int64_t room = bytes.size - from;
   ssize_t count;
   do count = read(file->number, bytes.item + from, (size_t)(room < 1073741824 ? room : 1073741824));
@@ -451,7 +507,7 @@ static int64_t anvil_read_file(const anvil_stream *file, anvil_any_uint8_t bytes
 const WRITE_FILE: &str = r#"/* What was printed before comes first. */
 static void anvil_write_file(const anvil_stream *file, anvil_any_uint8_t bytes, int64_t from, int64_t to, int line, int column) {
   if (from < 0 || to < from || to > bytes.size) anvil_trap("index out of range", line, column);
-  if (file->open != 2) anvil_trap("file is not open for writing", line, column);
+  if (file->open != 2) anvil_trap(file->open ? "file is not open for writing" : "file is not open", line, column);
   if (file->number == 1 && fflush(stdout) != 0) anvil_failed("write", line, column);
   while (from < to) {
     int64_t left = to - from;
@@ -517,12 +573,15 @@ enum Helper {
     New,
     /// Of a value of this type.
     Print(&'static str),
+    OpenFile,
+    CloseFile,
+    Problem,
     ReadFile,
     WriteFile,
     Stop,
 }
 
-const HELPERS: [Helper; 17] = [
+const HELPERS: [Helper; 20] = [
     Helper::Binary(BinaryOp::Add),
     Helper::Binary(BinaryOp::Sub),
     Helper::Binary(BinaryOp::Mul),
@@ -537,6 +596,9 @@ const HELPERS: [Helper; 17] = [
     Helper::Print("f64"),
     Helper::Print("bool"),
     Helper::Print("str"),
+    Helper::OpenFile,
+    Helper::CloseFile,
+    Helper::Problem,
     Helper::ReadFile,
     Helper::WriteFile,
     Helper::Stop,
@@ -552,6 +614,8 @@ impl Helper {
             Op::Truncate(_) => Some(Helper::Truncate),
             Op::New(..) | Op::Clone(_) => Some(Helper::New),
             Op::Stop(_) => Some(Helper::Stop),
+            Op::OpenFile(..) => Some(Helper::OpenFile),
+            Op::Problem(_) => Some(Helper::Problem),
             Op::ReadFile(..) => Some(Helper::ReadFile),
             Op::WriteFile(..) => Some(Helper::WriteFile),
             Op::Print(value) => Some(Helper::Print(printed(&types.of[value]))),
@@ -560,7 +624,7 @@ impl Helper {
     }
 
     fn can_trap(self) -> bool {
-        !matches!(self, Helper::Print(_) | Helper::Stop)
+        !matches!(self, Helper::Print(_) | Helper::Problem | Helper::Stop)
     }
 
     fn code(self) -> String {
@@ -583,6 +647,9 @@ impl Helper {
             Helper::Print("i64") => PRINT_I64.into(),
             Helper::Print("bool") => PRINT_BOOL.into(),
             Helper::Print(_) => PRINT_STR.into(),
+            Helper::OpenFile => OPEN_FILE.into(),
+            Helper::CloseFile => CLOSE_FILE.into(),
+            Helper::Problem => PROBLEM.into(),
             Helper::ReadFile => READ_FILE.into(),
             Helper::WriteFile => WRITE_FILE.into(),
             Helper::Stop => STOP.into(),
@@ -626,13 +693,17 @@ pub fn emit(module: &Module, source: &Source, test_claims: bool, keep_checks: bo
     let watched: HashSet<_> = watched.map(|e| &*e.name).collect();
     let counts = test_claims && module.externs.iter().any(|e| e.assumes.contains(&Effect::Alloc));
     let functions: Vec<_> = module.functions.iter().map(|f| (f, Types::new(f, keep_checks))).collect();
-    let needed: HashSet<_> = functions
+    let mut needed: HashSet<_> = functions
         .iter()
         .flat_map(|(f, types)| {
             let items = f.blocks.iter().flat_map(|block| &block.instructions);
             items.filter(|item| types.needs_check(item)).filter_map(|item| Helper::needed_by(&item.op, types))
         })
         .collect();
+    let opens = needed.contains(&Helper::OpenFile);
+    if opens {
+        needed.insert(Helper::CloseFile);
+    }
     // Functions that call others. A leaf uses the space that stays free, so calls to it are not checked.
     // A leaf with large arrays is checked.
     let structs: Structs = module.structs.iter().map(|s| (&*s.name, &*s.fields)).collect();
@@ -640,12 +711,12 @@ pub fn emit(module: &Module, source: &Source, test_claims: bool, keep_checks: bo
     let arrays: HashMap<_, _> = module.functions.iter().map(|f| (&*f.name, array_bytes(f, &sizes))).collect();
     let is_deep = |f: &&Function| calls(f).next().is_some() || arrays[&*f.name] >= LARGE;
     let deep: HashSet<_> = module.functions.iter().filter(is_deep).map(|f| &*f.name).collect();
-    let frames = Frames { arrays, deep, structs, owned: ir::owned(&module.structs), watched };
+    let frames = Frames { arrays, deep, structs, owned: ir::owned(&module.structs), watched, opens };
     let large_main = frames.arrays["main"] >= LARGE;
     let checked = large_main || module.functions.iter().flat_map(calls).any(|name| frames.deep.contains(name));
     let is_watched = !frames.watched.is_empty();
     let mut parts = Vec::new();
-    if is_watched {
+    if is_watched || opens {
         parts.push(POSIX.to_string());
     }
     parts.push(HEADER.into());
@@ -686,7 +757,7 @@ pub fn emit(module: &Module, source: &Source, test_claims: bool, keep_checks: bo
         }
         parts.push(named(TRAP, source));
     }
-    if needed.contains(&Helper::ReadFile) || needed.contains(&Helper::WriteFile) {
+    if frames.opens || needed.contains(&Helper::ReadFile) || needed.contains(&Helper::WriteFile) {
         parts.push(named(SYSTEM, source));
     }
     if checked {
@@ -911,6 +982,8 @@ fn calls(f: &Function) -> impl Iterator<Item = &str> {
 
 /// What is known about the stack each function needs.
 struct Frames<'a> {
+    /// Whether the program opens files, so that they have to be closed.
+    opens: bool,
     /// The bytes of its arrays. Those it is given are in its caller.
     arrays: HashMap<&'a str, u64>,
     /// The functions that are checked before a call.
@@ -963,7 +1036,7 @@ fn definitions(module: &Module, structs: &Structs) -> Vec<String> {
         }
     }
     let mut items = module.functions.iter().flat_map(|f| &f.blocks).flat_map(|block| &block.instructions);
-    if items.any(|item| matches!(item.op, Op::Bytes(_) | Op::ReadFile(..) | Op::WriteFile(..))) {
+    if items.any(|item| matches!(item.op, Op::Bytes(_) | Op::OpenFile(..) | Op::ReadFile(..) | Op::WriteFile(..))) {
         define(&Type::Any(Type::U8.into()), structs, &mut seen, &mut out);
     }
     out
@@ -993,8 +1066,9 @@ fn sizes(module: &Module, structs: &Structs) -> Sizes {
 
 /// Free all that a value owns. It is an array of any length, or the address of a structure or a file.
 ///
-/// Every file is open from the start so far, and stays open when its owner ends.
-fn free(value: &str, ty: &Type, structs: &Structs, owned: &Owned) -> String {
+/// If the program opens no files, there are only the standard ones, and they stay open when their owner ends.
+fn free(value: &str, ty: &Type, frames: &Frames) -> String {
+    let structs = &frames.structs;
     if ty.any_length().is_some() {
         return format!("free({value}.item)");
     }
@@ -1006,9 +1080,15 @@ fn free(value: &str, ty: &Type, structs: &Structs, owned: &Owned) -> String {
             names.push(format!("mend_{}", field.name));
             inner = &field.ty;
         }
-        (*inner != Type::File).then(|| format!("free({value}->{}.item)", names.join(".")))
+        let part = names.join(".");
+        match inner {
+            Type::File if !frames.opens => None,
+            Type::File if part.is_empty() => Some(format!("anvil_close_file({value})")),
+            Type::File => Some(format!("anvil_close_file(&{value}->{part})")),
+            _ => Some(format!("free({value}->{part}.item)")),
+        }
     };
-    owned_parts(ty, owned).iter().filter_map(call).collect::<Vec<_>>().join(";\n  ")
+    owned_parts(ty, &frames.owned).iter().filter_map(call).collect::<Vec<_>>().join(";\n  ")
 }
 
 fn array_bytes(f: &Function, sizes: &Sizes) -> u64 {
@@ -1107,7 +1187,7 @@ fn function(f: &Function, types: &Types, source: &Source, frames: &Frames) -> St
                 }
                 _ => {}
             }
-            let code = instruction(item, f, types, source, &frames.structs, &frames.owned);
+            let code = instruction(item, f, types, source, frames);
             if !code.is_empty() {
                 line(format!("  {code};"));
             }
@@ -1124,7 +1204,8 @@ fn function(f: &Function, types: &Types, source: &Source, frames: &Frames) -> St
     out + "\n}"
 }
 
-fn instruction(item: &Instruction, f: &Function, types: &Types, source: &Source, structs: &Structs, owned: &Owned) -> String {
+fn instruction(item: &Instruction, f: &Function, types: &Types, source: &Source, frames: &Frames) -> String {
+    let structs = &frames.structs;
     let target = |place: &Register| match &types.of[place] {
         Type::Ref(ty) => &**ty,
         ty => unreachable!("the validator rejects a place of type {ty}"),
@@ -1142,14 +1223,15 @@ fn instruction(item: &Instruction, f: &Function, types: &Types, source: &Source,
         Op::Free(slot) => {
             let ty = &f.slots[*slot].ty;
             let is_value = *slot >= f.params && ty.any_length().is_none();
-            return free(&if is_value { format!("(&s{slot})") } else { format!("s{slot}") }, ty, structs, owned);
+            return free(&if is_value { format!("(&s{slot})") } else { format!("s{slot}") }, ty, frames);
         }
-        Op::Drop(place) => return free(&format!("r{place}"), target(place), structs, owned),
+        Op::Drop(place) => return free(&format!("r{place}"), target(place), frames),
         Op::Put(place, number, value) => {
             let Type::Struct(name) = target(place) else { unreachable!("only a structure has a field") };
             return format!("r{place}->mend_{} = r{value}", structs[&**name][*number].name);
         }
         Op::Standard(place, number) => return format!("*r{place} = (anvil_stream){{{number}, {}}}", OPEN[*number]),
+        Op::OpenFile(place, path, number) => return format!("*r{place} = anvil_open_file(r{path}, {})", *number == 1),
         Op::New(..) | Op::Clone(_) => {
             let (made, ty) = item.result.as_ref().expect("both have a result");
             let (size, value) = match &item.op {
@@ -1209,6 +1291,8 @@ fn instruction(item: &Instruction, f: &Function, types: &Types, source: &Source,
             let args: Vec<_> = args.iter().map(|arg| format!("r{arg}{}", if any(arg) { ".item" } else { "" })).collect();
             format!("anvil_c_{}({})", in_c(name), args.join(", "))
         }
+        Op::IsOpen(file) => format!("r{file}->open != 0"),
+        Op::Problem(file) => format!("anvil_problem(r{file})"),
         Op::Not(value) => format!("!r{value}"),
         Op::Widen(value) => format!("r{value}"),
         Op::Round(value) => format!("(double)r{value}"),

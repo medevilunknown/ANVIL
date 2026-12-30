@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use crate::ast::Program;
 use crate::ir::{self, Extern, Instruction, Module, Op};
 use crate::layout::{files, measure, measure_all, Sizes, Type};
-use crate::modules::{plain, Reader, STANDARD};
+use crate::modules::{plain, Reader, OPENING, STANDARD};
 use crate::source::{Diagnostic, Source};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -171,7 +171,7 @@ pub fn summarize(module: &Module) -> Summary<'_> {
     };
     let causes = |effect: Effect, n: usize, item: &Instruction| match effect {
         Effect::Io => {
-            matches!(item.op, Op::Print(_) | Op::Stop(_) | Op::Standard(..) | Op::ReadFile(..) | Op::WriteFile(..))
+            matches!(item.op, Op::Print(_) | Op::Stop(_) | Op::Standard(..) | Op::OpenFile(..) | Op::ReadFile(..) | Op::WriteFile(..))
                 || ends[n].get(&(item as *const _)).is_some_and(|ended| ended.files)
         }
         Effect::Arithmetic => match item.op {
@@ -386,6 +386,7 @@ pub fn reason(step: &Step<'_>, last: bool) -> String {
         Op::New(..) | Op::Clone(_) => format!("{name} makes a new array"),
         Op::Stop(_) => format!("{name} stops the program"),
         Op::Standard(_, number) => format!("{name} gets standard {}", ["input", "output", "error"][*number]),
+        Op::OpenFile(_, _, number) => format!("{name} {} a file", ["opens", "creates"][*number]),
         Op::ReadFile(..) => format!("{name} reads a file"),
         Op::WriteFile(..) => format!("{name} writes to a file"),
         _ => format!("{name} prints"),
@@ -435,6 +436,7 @@ pub fn to_text(module: &Module, source: &Source) -> String {
                             }
                         }
                         (Op::Standard(_, number), _) => plain(STANDARD[*number]).into(),
+                        (Op::OpenFile(_, _, number), _) => plain(OPENING[*number]).into(),
                         (Op::ReadFile(..), _) => "read".into(),
                         (Op::WriteFile(..), _) => "write".into(),
                         (op, _) => op.name().into(),
