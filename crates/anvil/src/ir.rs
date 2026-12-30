@@ -11,7 +11,7 @@ use std::fmt;
 use crate::effects::Effect;
 use crate::layout::{hexadecimal, owned_by, owned_parts, Owned, Type};
 use crate::ownership;
-use crate::source::{Lines, Span};
+use crate::source::{Source, Span};
 
 /// Indexes into a function's registers, slots and blocks.
 /// The name of a slot for a value that has none in the source.
@@ -382,9 +382,8 @@ pub fn owned(structs: &[Struct]) -> Owned {
     owned_by(&types.collect())
 }
 
-/// The IR as text, for people. The source text gives each line its position.
-pub fn to_text(module: &Module, text: &str) -> String {
-    let lines = Lines::new(text);
+/// The IR as text, for people. The source gives each line its position.
+pub fn to_text(module: &Module, source: &Source) -> String {
     let mut out = Vec::new();
     for item in &module.externs {
         let Extern { name, header, params, result, .. } = item;
@@ -420,12 +419,12 @@ pub fn to_text(module: &Module, text: &str) -> String {
                 };
                 let result = item.result.as_ref().map_or(String::new(), |(r, ty)| format!("%{r}: {ty} = "));
                 let body = result + &words(&[item.op.name(), &imm, &registers(&item.op.args()).join(", ")]);
-                text_line(&body, item.span, item.op.effects(), &lines)
+                text_line(&body, item.span, item.op.effects(), source)
             }));
             let end = &block.terminator;
             let mut operands = registers(&end.args());
             operands.extend(end.targets().iter().map(|target| format!("b{target}")));
-            out.push(text_line(&words(&[end.name(), &operands.join(", ")]), end.span, &[], &lines));
+            out.push(text_line(&words(&[end.name(), &operands.join(", ")]), end.span, &[], source));
         }
         out.push("}".into());
     }
@@ -440,10 +439,10 @@ fn words(parts: &[&str]) -> String {
     parts.iter().filter(|part| !part.is_empty()).copied().collect::<Vec<_>>().join(" ")
 }
 
-fn text_line(body: &str, span: Span, effects: &[&str], lines: &Lines) -> String {
-    let (line, column) = lines.position(span.start);
+fn text_line(body: &str, span: Span, effects: &[&str], source: &Source) -> String {
+    let at = source.at(span.start);
     let effects = if effects.is_empty() { String::new() } else { format!(" effects: {}", effects.join(", ")) };
-    format!("    {body:<36} ; {line}:{column}{effects}")
+    format!("    {body:<36} ; {at}{effects}")
 }
 
 /// Check a module before use. An error describes a compiler bug, never a
@@ -731,7 +730,7 @@ mod tests {
                         fn main() { print(f(3)) }";
 
     fn module(text: &str) -> Module {
-        let program = parser::parse(text).unwrap();
+        let program = parser::parse_text(text).unwrap();
         lowering::lower(&program, &checker::check(&program).unwrap())
     }
 

@@ -29,10 +29,11 @@ const SYMBOLS: [&str; 26] = [
     "{", "}", "[", "]", ",", ":", ".", "@",
 ];
 
-pub fn tokenize(text: &str) -> Result<Vec<Token>, Box<Diagnostic>> {
+/// The tokens from an offset to the end of the text.
+pub fn tokenize(text: &str, from: usize) -> Result<Vec<Token>, Box<Diagnostic>> {
     let bytes = text.as_bytes();
     let mut tokens = Vec::new();
-    let mut at = 0;
+    let mut at = from;
     while at < bytes.len() {
         let start = at;
         let kind = match bytes[at] {

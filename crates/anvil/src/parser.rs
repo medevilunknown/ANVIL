@@ -2,7 +2,7 @@
 
 use crate::ast::{Block, Expr, ExprKind, Extern, Function, Init, Name, Param, Program, Stmt, StmtKind, Struct, TypeNode};
 use crate::lexer::{tokenize, Kind, Token};
-use crate::source::{Diagnostic, Span};
+use crate::source::{Diagnostic, Source, Span};
 
 /// Bounds recursion here and in every later pass over the tree.
 pub const MAX_DEPTH: usize = 128;
@@ -22,8 +22,27 @@ const LITERAL_LENGTH: &str = "the length of an array must be an integer literal"
 
 type Parsed<T> = Result<T, Box<Diagnostic>>;
 
-pub fn parse(text: &str) -> Parsed<Program> {
-    Parser { tokens: tokenize(text)?, at: 0, nesting: 0 }.program()
+/// The declarations of all files, as one program.
+pub fn parse(source: &Source) -> Parsed<Program> {
+    let mut programs = source.texts().map(|(text, start)| file(text, start));
+    let mut program = programs.next().expect("a program has a file")?;
+    for other in programs {
+        let Program { externs, structs, functions, .. } = other?;
+        program.externs.extend(externs);
+        program.structs.extend(structs);
+        program.functions.extend(functions);
+    }
+    Ok(program)
+}
+
+fn file(text: &str, start: usize) -> Parsed<Program> {
+    Parser { tokens: tokenize(text, start)?, start, at: 0, nesting: 0 }.program()
+}
+
+/// A program of one file, for tests.
+#[cfg(test)]
+pub fn parse_text(text: &str) -> Parsed<Program> {
+    file(text, 0)
 }
 
 /// Whether this is a path that cannot leave the folders of headers, and cannot end the line of C that it is put in.
@@ -35,6 +54,8 @@ fn is_header(path: &str) -> bool {
 }
 
 struct Parser {
+    /// Where the file starts.
+    start: usize,
     tokens: Vec<Token>,
     at: usize,
     nesting: usize,
@@ -136,7 +157,7 @@ impl Parser {
                 return self.fail("expected fn, struct or extern");
             }
         }
-        Ok(Program { span: Span::new(0, self.span().end), externs, structs, functions })
+        Ok(Program { span: Span::new(self.start, self.span().end), externs, structs, functions })
     }
 
     /// Whether a word follows that is special only here, and a name everywhere else.
@@ -617,7 +638,7 @@ mod tests {
     #[test]
     fn precedence_and_spans() {
         let text = "fn main() { print(1 + 2 * 3) }";
-        let program = parse(text).unwrap();
+        let program = parse_text(text).unwrap();
         let StmtKind::Print(value) = &program.functions[0].body.statements[0].kind else { panic!() };
         assert_eq!(&text[value.span.start..value.span.end], "1 + 2 * 3");
         let ExprKind::Binary { op: "+", right, .. } = &value.kind else { panic!() };
@@ -626,13 +647,13 @@ mod tests {
 
     #[test]
     fn minimum_integer_needs_its_sign() {
-        assert!(parse("fn main() { print(-9223372036854775808) }").is_ok());
-        assert_eq!(parse("fn main() { print(9223372036854775808) }").unwrap_err().code, "E0003");
+        assert!(parse_text("fn main() { print(-9223372036854775808) }").is_ok());
+        assert_eq!(parse_text("fn main() { print(9223372036854775808) }").unwrap_err().code, "E0003");
     }
 
     #[test]
     fn deep_input_is_rejected() {
         let text = format!("fn main() {{ print({}1{}) }}", "(".repeat(100_000), ")".repeat(100_000));
-        assert_eq!(parse(&text).unwrap_err().code, "E0101");
+        assert_eq!(parse_text(&text).unwrap_err().code, "E0101");
     }
 }

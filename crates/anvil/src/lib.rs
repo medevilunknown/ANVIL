@@ -19,6 +19,8 @@ pub mod parser;
 pub mod ranges;
 pub mod source;
 
+use source::Source;
+
 /// What to describe when a program is accepted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
@@ -36,24 +38,29 @@ pub enum Stage {
     C,
 }
 
-/// Run source bytes up to a stage and describe the result, or its errors,
+/// Run the files of a program up to a stage and describe the result, or its errors,
 /// as JSON. The flag reports whether the program was accepted.
-pub fn describe(file: &str, data: &[u8], stage: Stage) -> (bool, String) {
-    let text = match source::decode(data) {
-        Ok(text) => text,
-        Err((prefix, error)) => return (false, json::diagnostics(file, prefix, &[*error])),
-    };
-    let result = parser::parse(text).map_err(|error| vec![*error]).and_then(|program| match stage {
-        Stage::Parse => Ok(json::program(&program)),
+///
+/// The first file has the main function. The files are its name and its bytes.
+pub fn describe(files: &[(&str, Vec<u8>)], stage: Stage) -> (bool, String) {
+    let mut source = Source::default();
+    for (name, data) in files {
+        if let Err(error) = source.add(name, data) {
+            return (false, json::diagnostics(&source, &[*error]));
+        }
+    }
+    let file = source.name();
+    let result = parser::parse(&source).map_err(|error| vec![*error]).and_then(|program| match stage {
+        Stage::Parse => Ok(json::program(&program, &source)),
         Stage::Check => checker::check(&program).map(|facts| json::facts(&facts)),
-        Stage::Ir => module(file, &program).map(|module| json::module(&module)),
-        Stage::Effects => module(file, &program).map(|module| json::effects(&module)),
-        Stage::Graph => unchecked(file, &program).map(|module| json::graph(file, text, &program, &module)),
-        Stage::C => module(file, &program).map(|module| json::c(&emit_c::emit(&module, text, false, false))),
+        Stage::Ir => module(file, &program).map(|module| json::module(&module, &source)),
+        Stage::Effects => module(file, &program).map(|module| json::effects(&module, &source)),
+        Stage::Graph => unchecked(file, &program).map(|module| json::graph(&source, &program, &module)),
+        Stage::C => module(file, &program).map(|module| json::c(&emit_c::emit(&module, &source, false, false))),
     });
     match result {
         Ok(line) => (true, line),
-        Err(errors) => (false, json::diagnostics(file, text, &errors)),
+        Err(errors) => (false, json::diagnostics(&source, &errors)),
     }
 }
 

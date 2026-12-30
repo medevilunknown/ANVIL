@@ -9,24 +9,33 @@ use crate::checker::Facts;
 use crate::effects::{self, Effect};
 use crate::ir::{self, Constant, Module, Op, Slot, Terminator};
 use crate::layout::{hexadecimal, Type};
-use crate::source::{Diagnostic, Lines, Span};
+use crate::source::{Diagnostic, Source, Span};
 
-pub fn program(program: &Program) -> String {
+pub fn program(program: &Program, source: &Source) -> String {
     let functions = list(&program.functions, function);
     let structs = list(&program.structs, structure);
     let externs = list(&program.externs, foreign);
     let schema = quote("anvil-ast/0");
-    let fields = [("schema", schema), ("externs", externs), ("structs", structs), ("functions", functions)];
+    let mut fields = vec![("schema", schema)];
+    fields.extend(parts(source));
+    fields.extend([("externs", externs), ("structs", structs), ("functions", functions)]);
     node("Program", program.span, &fields)
 }
 
-pub fn diagnostics(file: &str, text: &str, found: &[Diagnostic]) -> String {
-    let errors = errors(&Lines::new(text), found);
-    object(&[("schema", quote("anvil-diagnostic/1")), ("file", quote(file)), ("errors", errors)])
+/// For output with spans that count through all files: where each one starts, in bytes.
+fn parts(source: &Source) -> Option<(&'static str, String)> {
+    let files: Vec<_> = source.files().collect();
+    let parts = || list(&files, |(name, start, _)| object(&[("name", quote(name)), ("start", start.to_string())]));
+    (files.len() > 1).then(|| ("files", parts()))
 }
 
-fn errors(lines: &Lines, errors: &[Diagnostic]) -> String {
-    let message = |at: Span, text: &str| [vec![("message", quote(text))], place(lines, at)].concat();
+pub fn diagnostics(source: &Source, found: &[Diagnostic]) -> String {
+    let errors = errors(source, found);
+    object(&[("schema", quote("anvil-diagnostic/1")), ("file", quote(source.name())), ("errors", errors)])
+}
+
+fn errors(source: &Source, errors: &[Diagnostic]) -> String {
+    let message = |at: Span, text: &str| [vec![("message", quote(text))], place(source, at)].concat();
     list(errors, |error| {
         let mut fields = vec![("severity", quote("error")), ("code", quote(error.code))];
         fields.extend(message(error.span, &error.message));
@@ -35,14 +44,22 @@ fn errors(lines: &Lines, errors: &[Diagnostic]) -> String {
     })
 }
 
-fn place(lines: &Lines, at: Span) -> Vec<(&'static str, String)> {
-    let (line, column) = lines.position(at.start);
-    vec![("line", line.to_string()), ("column", column.to_string()), ("span", span(at))]
+/// The span counts from the start of the file, which is named if it is not the first.
+fn place(source: &Source, at: Span) -> Vec<(&'static str, String)> {
+    let (line, column) = source.position(at.start);
+    let mut fields = vec![("line", line.to_string()), ("column", column.to_string()), ("span", span(within(source, at)))];
+    fields.extend(source.other_file(at.start).map(|name| ("file", quote(name))));
+    fields
+}
+
+fn within(source: &Source, at: Span) -> Span {
+    let start = source.within(at.start);
+    Span::new(start, start + at.end - at.start)
 }
 
 /// The functions of a program for tools that draw it: calls, effects and contracts, broken ones included.
-pub fn graph(file: &str, text: &str, program: &Program, module: &Module) -> String {
-    let (lines, summary) = (Lines::new(text), effects::summarize(module));
+pub fn graph(source: &Source, program: &Program, module: &Module) -> String {
+    let summary = effects::summarize(module);
     let numbered: Vec<_> = program.functions.iter().zip(&module.functions).enumerate().collect();
     let functions = list(&numbered, |(n, (tree, function))| {
         let found = summary.of(*n);
@@ -55,7 +72,7 @@ pub fn graph(file: &str, text: &str, program: &Program, module: &Module) -> Stri
             };
             let kept = matches!(result, "verified" | "trusted");
             let fields = vec![("effect", quote(&effect.text)), ("kept", kept.to_string()), ("result", quote(result))];
-            object(&[fields, place(&lines, effect.span)].concat())
+            object(&[fields, place(source, effect.span)].concat())
         });
         let effects = list(&found, |(effect, path)| {
             let steps: Vec<_> = path.iter().enumerate().collect();
@@ -65,7 +82,7 @@ pub fn graph(file: &str, text: &str, program: &Program, module: &Module) -> Stri
                     ("reason", quote(&effects::reason(step, at + 1 == path.len()))),
                     ("bytes", optional(step.copied.and_then(|copied| copied.bytes).as_ref(), u64::to_string)),
                 ];
-                object(&[fields, place(&lines, step.item.span)].concat())
+                object(&[fields, place(source, step.item.span)].concat())
             });
             object(&[("effect", quote(effect.name())), ("path", path)])
         });
@@ -81,23 +98,23 @@ pub fn graph(file: &str, text: &str, program: &Program, module: &Module) -> Stri
             }
         }
         let calls = list(&calls, |(callee, sites)| {
-            object(&[("callee", quote(callee)), ("sites", list(sites, |at| object(&place(&lines, *at))))])
+            object(&[("callee", quote(callee)), ("sites", list(sites, |at| object(&place(source, *at))))])
         });
         let params = list(&function.slots[..function.params], |slot| {
             object(&[("name", quote(&slot.name)), ("type", quote(&slot.ty.to_string()))])
         });
         let mut fields = vec![("name", quote(&function.name))];
-        fields.extend(place(&lines, tree.name.span));
-        fields.extend([("body", span(tree.span)), ("params", params), ("result", result_type(&function.result))]);
+        fields.extend(place(source, tree.name.span));
+        fields.extend([("body", span(within(source, tree.span))), ("params", params), ("result", result_type(&function.result))]);
         fields.extend([("denies", denies), ("effects", effects), ("calls", calls)]);
         fields.push(("foreign", claims(&summary.foreign(*n))));
         object(&fields)
     });
     object(&[
         ("schema", quote("anvil-graph/0")),
-        ("file", quote(file)),
+        ("file", quote(source.name())),
         ("functions", functions),
-        ("errors", errors(&lines, &effects::broken(program, &summary))),
+        ("errors", errors(source, &effects::broken(program, &summary))),
     ])
 }
 
@@ -114,7 +131,7 @@ pub fn facts(facts: &Facts) -> String {
     ])
 }
 
-pub fn module(module: &Module) -> String {
+pub fn module(module: &Module, source: &Source) -> String {
     let named = |slots: &[Slot]| {
         list(slots, |s| object(&[("name", quote(&s.name)), ("type", quote(&s.ty.to_string()))]))
     };
@@ -142,10 +159,13 @@ pub fn module(module: &Module) -> String {
             ("span", span(e.span)),
         ])
     });
-    object(&[("schema", quote("anvil-ir/0")), ("externs", externs), ("structs", structs), ("functions", functions)])
+    let mut fields = vec![("schema", quote("anvil-ir/0"))];
+    fields.extend(parts(source));
+    fields.extend([("externs", externs), ("structs", structs), ("functions", functions)]);
+    object(&fields)
 }
 
-pub fn effects(module: &Module) -> String {
+pub fn effects(module: &Module, source: &Source) -> String {
     let summary = effects::summarize(module);
     let numbered: Vec<_> = module.functions.iter().enumerate().collect();
     let functions = list(&numbered, |(n, function)| {
@@ -164,7 +184,10 @@ pub fn effects(module: &Module) -> String {
         });
         object(&[("name", quote(&function.name)), ("effects", effects), ("foreign", claims(&summary.foreign(*n)))])
     });
-    object(&[("schema", quote("anvil-effects/0")), ("functions", functions)])
+    let mut fields = vec![("schema", quote("anvil-effects/0"))];
+    fields.extend(parts(source));
+    fields.push(("functions", functions));
+    object(&fields)
 }
 
 pub fn c(code: &str) -> String {
