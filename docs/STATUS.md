@@ -29,7 +29,7 @@ Updated 2026-12-30. The compiler is an experimental bootstrap. No version has be
 | Graph for other tools | `anvil graph` exports functions, calls, effects and contracts as JSON, broken contracts included. Implemented in Python. Rust version tested for equivalence |
 | Fewer checks | Overflow, division, index and byte checks that can never fail are left out, as in `while i < a.len { a[i] = 0 i = i + 1 }`, for arrays of any length too. A test before a loop, such as `if end > a.len { return }`, can make the checks inside it unnecessary. `--keep-checks` keeps them. With gcc two of the five Mend Bench programs ran 14% and 19% faster and three the same. With clang nothing changed, because it already does this. Rust version tested for byte-identical output |
 | Other optimization passes | None. The C compiler optimizes |
-| Modules | Not started |
+| Modules | First step of Mend RFC 0008: errors, traps and all other positions can name any file of a program. There is no `import` yet |
 | Windows | Not tested |
 
 Changes that can break programs written for the first bootstrap: a function can no longer be called `u8`, `f64`, `i64` or `sqrt`, `mut`, `if`, `else`, `while`, `return`, `true`, `false`, `struct`, `new` and `move` are now reserved, and only space, tab, CR and LF count as whitespace. In `a[i] = f()` the index is now checked before `f` is called.

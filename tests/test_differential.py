@@ -65,7 +65,8 @@ def python_check(path):
                     visit(value)
 
     try:
-        source, types, uses = Source(str(path), path.read_bytes()), [], []
+        source = path if isinstance(path, Source) else Source(str(path), path.read_bytes())
+        types, uses = [], []
         visit(checker.check(parsing.parse(source)).functions)
         return {'schema': 'anvil-types/0', 'types': sorted(types), 'uses': sorted(uses)}
     except Diagnostic as error:

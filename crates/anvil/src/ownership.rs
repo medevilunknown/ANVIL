@@ -296,7 +296,7 @@ mod tests {
         u = T(a: new d.b, n: 1) let e = move d return T(n: e.t.a[0], a: new [1 of 3]) } fn main() { }";
 
     fn module(text: &str) -> Module {
-        let program = parser::parse(text).unwrap();
+        let program = parser::parse_text(text).unwrap();
         lowering::lower(&program, &checker::check(&program).unwrap())
     }
 

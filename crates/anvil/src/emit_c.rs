@@ -7,7 +7,7 @@ use crate::effects::Effect;
 use crate::ir::{self, BinaryOp, Constant, End, Extern, Function, Instruction, Module, Op, Register, Slot};
 use crate::layout::{hexadecimal, measure, measure_struct, owned_parts, Array, Owned, Sizes, Type, Way};
 use crate::ranges;
-use crate::source::Lines;
+use crate::source::Source;
 
 const HEADER: &str = "\
 #include <inttypes.h>
@@ -522,15 +522,13 @@ pub fn needs_math(module: &Module) -> bool {
     instructions.any(|item| matches!(item.op, Op::SquareRoot(_)))
 }
 
-/// The module must have passed validation. The text is the source it came
-/// from, which gives traps their line and column.
+/// The module must have passed validation. The source gives traps their line and column.
 /// With `test_claims`, the program stops when a C function writes output or allocates memory although it is assumed not to.
 /// With `keep_checks`, it also has the checks that can never fail.
-pub fn emit(module: &Module, text: &str, test_claims: bool, keep_checks: bool) -> String {
+pub fn emit(module: &Module, source: &Source, test_claims: bool, keep_checks: bool) -> String {
     let watched = module.externs.iter().filter(|e| test_claims && TESTED.iter().any(|effect| e.assumes.contains(effect)));
     let watched: HashSet<_> = watched.map(|e| &*e.name).collect();
     let counts = test_claims && module.externs.iter().any(|e| e.assumes.contains(&Effect::Alloc));
-    let lines = Lines::new(text);
     let functions: Vec<_> = module.functions.iter().map(|f| (f, Types::new(f, keep_checks))).collect();
     let needed: HashSet<_> = functions
         .iter()
@@ -564,7 +562,8 @@ pub fn emit(module: &Module, text: &str, test_claims: bool, keep_checks: bool) -
     }
     parts.push(STRING.into());
     if is_watched {
-        parts.push(WATCH.into());
+        parts.extend(files(source));
+        parts.push(named(WATCH, source));
     }
     if counts {
         parts.push(COUNT.into());
@@ -580,13 +579,16 @@ pub fn emit(module: &Module, text: &str, test_claims: bool, keep_checks: bool) -
         parts.push(definitions.join("\n"));
     }
     if !module.externs.is_empty() {
-        parts.push(foreign(&module.externs, &lines, &frames.watched));
+        parts.push(foreign(&module.externs, source, &frames.watched));
     }
     if is_watched {
         parts.push(report(&module.externs));
     }
     if checked || needed.iter().any(|helper| helper.can_trap()) {
-        parts.push(TRAP.into());
+        if !is_watched {
+            parts.extend(files(source));
+        }
+        parts.push(named(TRAP, source));
     }
     if checked {
         parts.push(CALL.into());
@@ -597,7 +599,7 @@ pub fn emit(module: &Module, text: &str, test_claims: bool, keep_checks: bool) -
     parts.extend(HELPERS.iter().filter(|helper| needed.contains(helper)).map(|helper| helper.code()));
     let declarations: Vec<_> = module.functions.iter().map(|f| signature(f, &frames) + ";").collect();
     parts.push(declarations.join("\n"));
-    parts.extend(functions.iter().map(|(f, types)| function(f, types, &lines, &frames)));
+    parts.extend(functions.iter().map(|(f, types)| function(f, types, source, &frames)));
     let mut start = String::from(if prints { "  anvil_output();\n" } else { "" });
     if is_watched {
         start += "  anvil_watch();\n";
@@ -609,11 +611,61 @@ pub fn emit(module: &Module, text: &str, test_claims: bool, keep_checks: bool) -
         start += "  anvil_start();\n";
     }
     if let Some(main) = module.functions.iter().find(|f| large_main && f.name == "main") {
-        let (line, column) = lines.position(main.span.start);
+        let (line, column) = source.flat(main.span.start);
         writeln!(start, "  anvil_call({}, {line}, {column});", frames.arrays["main"]).expect("writing to a string");
     }
     parts.push(format!("int main(void) {{\n{start}  mend_main();\n  return fflush(stdout) != 0;\n}}"));
     parts.join("\n\n") + "\n"
+}
+
+/// Text for the inside of a C string. Letters, digits and the usual characters of paths stay readable.
+fn readable(text: &str) -> String {
+    let escaped = |byte: u8| match byte {
+        b'_' | b'-' | b'.' | b'/' => char::from(byte).into(),
+        _ if byte.is_ascii_alphanumeric() => char::from(byte).into(),
+        _ => format!("\\{byte:03o}"),
+    };
+    text.bytes().map(escaped).collect()
+}
+
+/// Code that prints a position. With several files, it also prints the name of the file.
+fn named(code: &str, source: &Source) -> String {
+    let mut code = code.to_string();
+    if source.files().len() > 1 {
+        code = code.replace("at %d:%d\\n", "at %s%d:%d\\n");
+        for (line, column) in [("anvil_line", "anvil_column"), ("line", "column")] {
+            code = code.replace(
+                &format!(", {line}, {column});\n  "),
+                &format!(", anvil_file({line})->name, {line} - anvil_file({line})->before, {column});\n  "),
+            );
+        }
+    }
+    code
+}
+
+/// The names of the files, if there are several.
+fn files(source: &Source) -> Option<String> {
+    let row = |(name, start, before): (&str, usize, usize)| {
+        let name = if start > 0 { readable(name) + ":" } else { String::new() };
+        format!("  {{{before}, \"{name}\"}},")
+    };
+    let rows: Vec<_> = source.files().map(row).collect();
+    let last = rows.len().checked_sub(1).filter(|last| *last > 0)?;
+    Some(format!(
+        "\
+/* Line numbers count through all files of the program. */
+typedef struct {{ int before; const char *name; }} anvil_place;
+static const anvil_place anvil_files[] = {{
+{}
+}};
+
+static const anvil_place *anvil_file(int line) {{
+  const anvil_place *file = anvil_files + {last};
+  while (file->before >= line) file--;
+  return file;
+}}",
+        rows.join("\n")
+    ))
 }
 
 /// The arguments of calls that look for a C bool. The name appears in the error.
@@ -643,7 +695,7 @@ fn given(ty: &Type) -> &'static str {
 }
 
 /// A function around each C function. Only these use the header.
-fn foreign(externs: &[Extern], lines: &Lines, watched: &HashSet<&str>) -> String {
+fn foreign(externs: &[Extern], source: &Source, watched: &HashSet<&str>) -> String {
     let mut seen = HashSet::new();
     let headers = externs.iter().map(|e| &e.header).filter(|header| seen.insert(*header));
     let mut out: Vec<_> = headers.map(|header| format!("#include \"{header}\"")).collect();
@@ -651,7 +703,8 @@ fn foreign(externs: &[Extern], lines: &Lines, watched: &HashSet<&str>) -> String
     let (mut probes, mut floats) = (Vec::new(), Vec::new());
     for Extern { name, params, lends, result, assumes, span, .. } in externs {
         // Errors of the C compiler name the line of the declaration.
-        let line = format!("#line {} \"Mend source\"", lines.position(span.start).0);
+        let file = source.other_file(span.start).map_or("Mend source".into(), readable);
+        let line = format!("#line {} \"{file}\"", source.position(span.start).0);
         if params.iter().any(|ty| *ty != Type::Bool) {
             // A number for a double has no address that fits.
             let address = |ty: &Type| if *ty == Type::F64 { given(ty).into() } else { format!("&{}", given(ty)) };
@@ -905,7 +958,7 @@ fn signature(f: &Function, frames: &Frames) -> String {
     format!("static {apart}{} mend_{}({params})", c_type(result), f.name)
 }
 
-fn function(f: &Function, types: &Types, lines: &Lines, frames: &Frames) -> String {
+fn function(f: &Function, types: &Types, source: &Source, frames: &Frames) -> String {
     let mut out = signature(f, frames) + " {";
     let mut line = |text: String| {
         out.push('\n');
@@ -930,17 +983,17 @@ fn function(f: &Function, types: &Types, lines: &Lines, frames: &Frames) -> Stri
         for item in &block.instructions {
             match &item.op {
                 Op::Call(name, _) if frames.deep.contains(&**name) => {
-                    let (row, column) = lines.position(item.span.start);
+                    let (row, column) = source.flat(item.span.start);
                     let size = frames.arrays[&*f.name] + frames.arrays[&**name];
                     line(format!("  anvil_call({size}, {row}, {column});"));
                 }
                 Op::Foreign(name, _) if frames.watched.contains(&**name) => {
-                    let (row, column) = lines.position(item.span.start);
+                    let (row, column) = source.flat(item.span.start);
                     line(format!("  anvil_at({row}, {column});"));
                 }
                 _ => {}
             }
-            line(format!("  {};", instruction(item, f, types, lines, &frames.structs, &frames.owned)));
+            line(format!("  {};", instruction(item, f, types, source, &frames.structs, &frames.owned)));
         }
         line(match block.terminator.end {
             End::Jump(target) => format!("  goto b{target};"),
@@ -954,7 +1007,7 @@ fn function(f: &Function, types: &Types, lines: &Lines, frames: &Frames) -> Stri
     out + "\n}"
 }
 
-fn instruction(item: &Instruction, f: &Function, types: &Types, lines: &Lines, structs: &Structs, owned: &Owned) -> String {
+fn instruction(item: &Instruction, f: &Function, types: &Types, source: &Source, structs: &Structs, owned: &Owned) -> String {
     let target = |place: &Register| match &types.of[place] {
         Type::Ref(ty) => &**ty,
         ty => unreachable!("the validator rejects a place of type {ty}"),
@@ -988,7 +1041,7 @@ fn instruction(item: &Instruction, f: &Function, types: &Types, lines: &Lines, s
                 }
                 op => (format!("r{}.size", op.args()[0]), format!("r{}.item[i]", op.args()[0])),
             };
-            let (line, column) = lines.position(item.span.start);
+            let (line, column) = source.flat(item.span.start);
             return format!(
                 "r{made} = ({}){{anvil_new({size}, sizeof *r{made}.item, {line}, {column}), {size}}}; \
                  for (int64_t i = 0; i < r{made}.size; i++) r{made}.item[i] = {value}",
@@ -1000,7 +1053,7 @@ fn instruction(item: &Instruction, f: &Function, types: &Types, lines: &Lines, s
             format!("&r{place}{dot}item[r{index}]")
         }
         Op::Index(place, index) => {
-            let (line, column) = lines.position(item.span.start);
+            let (line, column) = source.flat(item.span.start);
             match target(place).array() {
                 Some(array) => format!("&r{place}->item[anvil_index(r{index}, {}, {line}, {column})]", array.length),
                 None => format!("&r{place}.item[anvil_index(r{index}, r{place}.size, {line}, {column})]"),
@@ -1045,22 +1098,22 @@ fn instruction(item: &Instruction, f: &Function, types: &Types, lines: &Lines, s
         Op::SquareRoot(value) => format!("sqrt(r{value})"),
         Op::Fraction(op, left, right) => format!("r{left} {} r{right}", op.symbol()),
         Op::Truncate(value) => {
-            let (line, column) = lines.position(item.span.start);
+            let (line, column) = source.flat(item.span.start);
             format!("anvil_truncate(r{value}, {line}, {column})")
         }
         Op::Narrow(value) if !types.needs_check(item) => format!("(uint8_t)r{value}"),
         Op::Narrow(value) => {
-            let (line, column) = lines.position(item.span.start);
+            let (line, column) = source.flat(item.span.start);
             format!("anvil_narrow(r{value}, {line}, {column})")
         }
         Op::Print(value) => format!("anvil_print_{}(r{value})", printed(&types.of[value])),
         Op::Neg(value) if !types.needs_check(item) => format!("-r{value}"),
         Op::Neg(value) => {
-            let (line, column) = lines.position(item.span.start);
+            let (line, column) = source.flat(item.span.start);
             format!("anvil_neg(r{value}, {line}, {column})")
         }
         Op::Binary(op, left, right) if op.is_arithmetic() && types.needs_check(item) => {
-            let (line, column) = lines.position(item.span.start);
+            let (line, column) = source.flat(item.span.start);
             format!("anvil_{}(r{left}, r{right}, {line}, {column})", op.name())
         }
         Op::Binary(op, left, right) => format!("r{left} {} r{right}", op.symbol()),
@@ -1097,5 +1150,23 @@ fn literal(value: &Constant) -> String {
             write!(out, "\", {}}}", value.len()).expect("writing to a string");
             out
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// anvil-dump does not test claims, so the comparison with the Python version never sees this message.
+    #[test]
+    fn a_broken_claim_names_the_file() {
+        let mut source = Source::default();
+        source.add("a.mend", b"fn main() {}").unwrap();
+        assert_eq!(named(WATCH, &source), WATCH);
+        source.add("b.mend", b"").unwrap();
+        let code = named(WATCH, &source);
+        assert!(code.contains(r#"assumes no %s at %s%d:%d\n", anvil_callee, did, effect, "#), "{code}");
+        let place = "anvil_file(anvil_line)->name, anvil_line - anvil_file(anvil_line)->before, anvil_column);";
+        assert_eq!(code.matches(place).count(), 1);
     }
 }

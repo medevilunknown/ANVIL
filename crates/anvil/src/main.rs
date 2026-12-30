@@ -8,7 +8,7 @@ use std::process::{Child, Command, ExitCode, ExitStatus, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anvil::ir::{self, Module};
-use anvil::source::{self, Diagnostic};
+use anvil::source::{self, Diagnostic, Source};
 use anvil::{effects, emit_c, json, parser};
 
 const HELP: &str = "\
@@ -169,41 +169,43 @@ fn execute(args: &Args) -> Result<u8, Failure> {
     }
     check_options(args).map_err(Failure::Other)?;
     let data = fs::read(&args.file).map_err(|error| Failure::Other(format!("{file}: {error}")))?;
-    let reject = |text: &str, errors: &[Diagnostic]| {
+    let mut source = Source::default();
+    let read = source.add(&file, &data);
+    let reject = |errors: &[Diagnostic]| {
         Failure::Rejected(if args.json {
-            json::diagnostics(&file, text, errors)
+            json::diagnostics(&source, errors)
         } else {
-            source::render(&file, text, errors)
+            source::render(&source, errors)
         })
     };
-    let text = source::decode(&data).map_err(|(prefix, error)| reject(prefix, &[*error]))?;
-    let program = parser::parse(text).map_err(|error| reject(text, &[*error]))?;
+    read.map_err(|error| reject(&[*error]))?;
+    let program = parser::parse(&source).map_err(|error| reject(&[*error]))?;
     if args.action == Action::EmitAst {
-        return print(&(json::program(&program) + "\n")).map(|()| 0);
+        return print(&(json::program(&program, &source) + "\n")).map(|()| 0);
     }
     if args.action == Action::Graph {
-        let module = anvil::unchecked(&file, &program).map_err(|errors| reject(text, &errors))?;
-        return print(&(json::graph(&file, text, &program, &module) + "\n")).map(|()| 0);
+        let module = anvil::unchecked(&file, &program).map_err(|errors| reject(&errors))?;
+        return print(&(json::graph(&source, &program, &module) + "\n")).map(|()| 0);
     }
-    let module = anvil::module(&file, &program).map_err(|errors| reject(text, &errors))?;
+    let module = anvil::module(&file, &program).map_err(|errors| reject(&errors))?;
     match args.action {
         Action::Check => Ok(0),
-        Action::Effects if args.json => print(&(json::effects(&module) + "\n")).map(|()| 0),
-        Action::Effects => print(&(effects::to_text(&module, text) + "\n")).map(|()| 0),
-        Action::EmitIr if args.json => print(&(json::module(&module) + "\n")).map(|()| 0),
-        Action::EmitIr => print(&(ir::to_text(&module, text) + "\n")).map(|()| 0),
-        Action::EmitC => print(&emit_c::emit(&module, text, args.test_claims, args.keep_checks)).map(|()| 0),
-        _ => native(args, &module, text),
+        Action::Effects if args.json => print(&(json::effects(&module, &source) + "\n")).map(|()| 0),
+        Action::Effects => print(&(effects::to_text(&module, &source) + "\n")).map(|()| 0),
+        Action::EmitIr if args.json => print(&(json::module(&module, &source) + "\n")).map(|()| 0),
+        Action::EmitIr => print(&(ir::to_text(&module, &source) + "\n")).map(|()| 0),
+        Action::EmitC => print(&emit_c::emit(&module, &source, args.test_claims, args.keep_checks)).map(|()| 0),
+        _ => native(args, &module, &source),
     }
 }
 
 /// Compile the module, then run it or put it in build/.
-fn native(args: &Args, module: &Module, text: &str) -> Result<u8, Failure> {
+fn native(args: &Args, module: &Module, source: &Source) -> Result<u8, Failure> {
     let failed = |what: &str, error: io::Error| Failure::Other(format!("{what}: {error}"));
     let folder = Temporary::new().map_err(|error| failed("temporary folder", error))?;
     let program = folder.path.join("program");
     let cc = args.cc.to_string_lossy();
-    let code = emit_c::emit(module, text, args.test_claims, args.keep_checks);
+    let code = emit_c::emit(module, source, args.test_claims, args.keep_checks);
     let status = compile(args, &code, emit_c::needs_math(module), &program).map_err(|error| match error.kind() {
         io::ErrorKind::NotFound => Failure::Other(format!(
             "cannot find the C compiler {cc}. Install one (macOS: xcode-select --install, \

@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use crate::ast::Program;
 use crate::ir::{self, Extern, Instruction, Module, Op};
 use crate::layout::{measure, measure_all, Sizes, Type};
-use crate::source::{Diagnostic, Lines};
+use crate::source::{Diagnostic, Source};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Effect {
@@ -363,8 +363,8 @@ pub fn reason(step: &Step<'_>, last: bool) -> String {
 }
 
 /// The summary as text, for people. The source text gives each step its position.
-pub fn to_text(module: &Module, text: &str) -> String {
-    let (lines, summary) = (Lines::new(text), summarize(module));
+pub fn to_text(module: &Module, source: &Source) -> String {
+    let summary = summarize(module);
     let mut out = Vec::new();
     for (n, function) in module.functions.iter().enumerate() {
         out.push(function.name.clone());
@@ -386,8 +386,7 @@ pub fn to_text(module: &Module, text: &str) -> String {
                         },
                         (op, _) => op.name().into(),
                     };
-                    let (line, column) = lines.position(step.item.span.start);
-                    format!("{what} at {line}:{column}")
+                    format!("{what} at {}", source.at(step.item.span.start))
                 })
                 .collect();
             let end = match path.last() {
