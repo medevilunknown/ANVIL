@@ -1,4 +1,6 @@
 """anvil test, which runs every function marked with @test, and the C for it from both compilers."""
+import contextlib
+import io
 import os
 import shutil
 import subprocess
@@ -6,6 +8,8 @@ import time
 import unittest
 from decimal import Decimal
 
+from compiler import checker, emit_c, ir, lowering, parsing, testing
+from compiler.source import Source
 from tests.test_arguments import CC, SHOW, Case
 from tests.test_conformance import STRICT
 
@@ -179,6 +183,17 @@ lib/half.mend  wrong              failed
             for compiler in self.compilers:
                 codes.append(self.anvil('emit-c', 't.mend', compiler=compiler))
         self.assertEqual(codes, codes[:1] * len(codes))
+
+    def test_the_first_start_of_the_program_is_not_timed(self):
+        """macOS scans a new program when it first starts, which took more than ten seconds on a busy computer."""
+        program = self.folder / 'program'
+        program.write_text('#!/bin/sh\ncd "$(dirname "$0")"\n[ -e seen ] || { sleep 2; touch seen; }\n'
+                           f'[ "$1" = 0 ] && exit {emit_c.PASSED}\nexit 2\n')
+        program.chmod(0o755)
+        module = lowering.lower(checker.check(parsing.parse(Source('t.mend', b'@test fn a() { }')), library=True))
+        with contextlib.redirect_stdout(io.StringIO()) as shown:
+            passed = testing.run(module, ir.tests(module), str(program), 1)
+        self.assertEqual((passed, shown.getvalue()), (True, 't.mend  a  passed\n\n1 passed\n'))
 
 
 class Fractions(Case):
