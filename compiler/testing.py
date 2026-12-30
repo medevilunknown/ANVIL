@@ -21,6 +21,8 @@ def run(module, names, program, seconds=SECONDS):
     spans = {f.name: f.span for f in module.functions}
     files = [module.source.file(spans[name].start).name for name in names]
     wide, long, passed = max(map(len, files)), max(len(plain(name)) for name in names), 0
+    # macOS scans a new program when it first starts, which can take seconds. Without a number it runs nothing.
+    subprocess.run([program], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     for number, (file, name) in enumerate(zip(files, names)):
         problem, output = one([program, str(number)], seconds)
         passed += problem is None
