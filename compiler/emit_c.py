@@ -649,6 +649,7 @@ PASSED = 100
 CASES = '''\
 #include <string.h>
 static FILE *anvil_cases;
+static char *anvil_bytes;
 static const char *anvil_values;
 static uint64_t anvil_started, anvil_all;
 
@@ -659,19 +660,22 @@ static void anvil_take(void *to, size_t size) {
 
 static bool anvil_open_cases(const char *path) {
   long size = 0;
-  char *bytes;
   anvil_cases = fopen(path, "r+b");
   if (!anvil_cases || fseek(anvil_cases, 0, SEEK_END) != 0 || (size = ftell(anvil_cases)) < 16) return false;
-  bytes = malloc((size_t)size);
-  if (!bytes || fseek(anvil_cases, 0, SEEK_SET) != 0 || fread(bytes, 1, (size_t)size, anvil_cases) != (size_t)size) return false;
-  anvil_values = bytes;
+  anvil_bytes = malloc((size_t)size);
+  if (!anvil_bytes || fseek(anvil_cases, 0, SEEK_SET) != 0 || fread(anvil_bytes, 1, (size_t)size, anvil_cases) != (size_t)size) return false;
+  anvil_values = anvil_bytes;
   anvil_take(&anvil_started, sizeof anvil_started);
   anvil_take(&anvil_all, sizeof anvil_all);
   return true;
 }
 
 static bool anvil_another(void) {
-  if (anvil_started == anvil_all) return false;
+  if (anvil_started == anvil_all) {
+    free(anvil_bytes);
+    fclose(anvil_cases);
+    return false;
+  }
   anvil_started++;
   if (fseek(anvil_cases, 0, SEEK_SET) != 0 || fwrite(&anvil_started, sizeof anvil_started, 1, anvil_cases) != 1 || fflush(anvil_cases) != 0) exit(2);
   return true;
