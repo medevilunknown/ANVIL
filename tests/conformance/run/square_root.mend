@@ -1,0 +1,23 @@
+struct Point { x: f64, y: f64 }
+
+fn distance(p: Point) -> f64 { return sqrt(p.x * p.x + p.y * p.y) }
+
+// The largest whole number whose square is not larger than n, for n up to 2^52.
+fn whole_root(n: i64) -> i64 { return i64(sqrt(f64(n))) }
+
+@deny(io, arithmetic, recursion, copy, alloc)
+fn only_fractions(x: f64) -> f64 { return -sqrt(x) / 2.0 }
+
+fn main() {
+    print(sqrt(0.0)) print(sqrt(-0.0)) print(sqrt(1.0)) print(sqrt(2.0)) print(sqrt(4.0)) print(sqrt(0.1))
+    print(sqrt(-1.0)) print(sqrt(1.0 / 0.0)) print(sqrt(-1.0 / 0.0)) print(sqrt(0.0 / 0.0))
+    // The smallest and the largest f64, and numbers next to 1.
+    print(sqrt(5.0e-324)) print(sqrt(1.7976931348623157e308)) print(sqrt(1.0000000000000002)) print(sqrt(0.9999999999999999))
+    print(distance(Point(x: 3.0, y: 4.0))) print(whole_root(1000000)) print(whole_root(999999)) print(only_fractions(9.0))
+    print(sqrt(sqrt(16.0))) print(sqrt(2.0) * sqrt(2.0) == 2.0)
+    let mut list = [1.0, 4.0, 9.0]
+    let mut total = 0.0
+    let mut i = 0
+    while i < list.len { list[i] = sqrt(list[i]) total = total + list[i] i = i + 1 }
+    print(total)
+}

@@ -34,7 +34,7 @@ def counted(tree, folder, name, flags):
     code = code.replace('#include <stdlib.h>', '#include <stdlib.h>' + COUNTED, 1)
     code = code.replace('  mend_main();\n', '  mend_main();\n  fprintf(stderr, "%ld %ld", made, freed);\n')
     exe = Path(folder) / name
-    subprocess.run([CC, *STRICT, *flags, '-x', 'c', '-', '-o', str(exe)], input=code.encode(), check=True)
+    subprocess.run([CC, *STRICT, *flags, '-x', 'c', '-', '-o', str(exe), '-lm'], input=code.encode(), check=True)
     # A program that stops with a trap frees nothing, which is fine. The counters find what is lost otherwise.
     env = {**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0'}
     done = subprocess.run([str(exe)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60, env=env)

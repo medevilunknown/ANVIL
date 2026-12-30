@@ -162,9 +162,9 @@ class Machine:
             return self.checked(item, left_out, fits, int(a[0]) if fits else None)
         elif op == 'round':
             return float(a[0])
-        elif op in ('fadd', 'fsub', 'fmul', 'fdiv', 'fneg'):
+        elif op in ('fadd', 'fsub', 'fmul', 'fdiv', 'fneg', 'fsqrt'):
             return {'fadd': lambda x, y: x + y, 'fsub': lambda x, y: x - y, 'fmul': lambda x, y: x * y,
-                    'fdiv': interpreter._divide, 'fneg': lambda x: -x}[op](*a)
+                    'fdiv': interpreter._divide, 'fneg': lambda x: -x, 'fsqrt': interpreter._square_root}[op](*a)
         elif op == 'not':
             return not a[0]
         elif op == 'index':
@@ -348,7 +348,7 @@ class Ranges(unittest.TestCase):
                 for options in [], ['--keep-checks']:
                     code = emit_c.emit(module(text), keep_checks=bool(options))
                     exe = Path(tmp) / 'program'
-                    subprocess.run([os.environ.get('CC', 'cc'), '-std=c11', '-O2', '-w', '-x', 'c', '-', '-o', str(exe)],
+                    subprocess.run([os.environ.get('CC', 'cc'), '-std=c11', '-O2', '-w', '-x', 'c', '-', '-o', str(exe), '-lm'],
                                    input=code.encode(), check=True)
                     done = subprocess.run([str(exe)], capture_output=True, timeout=60)
                     results.append((done.returncode, done.stdout, done.stderr))

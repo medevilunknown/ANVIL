@@ -339,14 +339,14 @@ static inline int64_t numbers(const int64_t *list) { return list[0]; }
 
     def test_fractions(self):
         (self.tmp / 'fractions.h').write_text(self.FRACTIONS)
-        name = self.write('''extern "math.h" fn sqrt(x: f64) -> f64
+        name = self.write('''extern "math.h" fn log2(x: f64) -> f64
 extern "fractions.h" fn half(x: f64) -> f64
 extern "fractions.h" fn mix(n: i64, x: f64, b: bool, c: u8) -> f64
 extern "fractions.h" fn sum(list: [f64], n: i64) -> f64
 extern "fractions.h" fn twice(mut list: [3 of f64], n: i64)
 extern "fractions.h" fn second(x: f64, b: bool) -> bool
 fn main() {
-    print(sqrt(2.0)) print(half(-0.0)) print(sqrt(-1.0) == sqrt(-1.0))
+    print(log2(8.0)) print(half(-0.0)) print(log2(-1.0) == log2(-1.0))
     print(mix(3, 0.25, true, u8(7))) print(mix(3, 0.25, false, u8(7)))
     let mut list = [0.1, 0.2, 0.3]
     print(sum(list, list.len)) twice(mut list, 3) print(list[2]) print(second(1.5, true))
@@ -357,10 +357,18 @@ fn main() {
                 with self.subTest(driver, flags=flags):
                     done = self.anvil(driver, 'run', name, '--lib', 'm', *flags)
                     self.assertEqual((done.returncode, done.stdout, done.stderr), (
-                        0, b'1.4142135623730951\n-0.0\nfalse\n3.25\n7.0\n0.6000000000000001\n0.6\ntrue\n', b''))
+                        0, b'3.0\n-0.0\nfalse\n3.25\n7.0\n0.6000000000000001\n0.6\ntrue\n', b''))
         self.assertEqual(*(self.anvil(driver, 'emit-c', name).stdout for driver in ('python', list(self.drivers)[-1])))
         for action in (('emit-ir', name, '--json'), ('emit-ast', name), ('effects', name, '--json')):
             self.assertEqual(*(json.loads(self.anvil(d, *action).stdout) for d in ('python', list(self.drivers)[-1])))
+
+    def test_the_square_root_needs_no_option(self):
+        name = self.write('fn main() { let mut x = 16.0 while x > 1.5 { x = sqrt(x) print(x) } }')
+        for driver in self.drivers:
+            for options in ((), ('--lib', 'm')):
+                with self.subTest(driver, options=options):
+                    done = self.anvil(driver, 'run', name, *options)
+                    self.assertEqual((done.returncode, done.stdout, done.stderr), (0, b'4.0\n2.0\n1.4142135623730951\n', b''))
 
     def test_wrong_fractions_are_refused(self):
         (self.tmp / 'fractions.h').write_text(self.FRACTIONS)

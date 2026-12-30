@@ -203,7 +203,8 @@ fn native(args: &Args, module: &Module, text: &str) -> Result<u8, Failure> {
     let folder = Temporary::new().map_err(|error| failed("temporary folder", error))?;
     let program = folder.path.join("program");
     let cc = args.cc.to_string_lossy();
-    let status = compile(args, &emit_c::emit(module, text, args.test_claims, args.keep_checks), &program).map_err(|error| match error.kind() {
+    let code = emit_c::emit(module, text, args.test_claims, args.keep_checks);
+    let status = compile(args, &code, emit_c::needs_math(module), &program).map_err(|error| match error.kind() {
         io::ErrorKind::NotFound => Failure::Other(format!(
             "cannot find the C compiler {cc}. Install one (macOS: xcode-select --install, \
              Debian or Ubuntu: sudo apt install gcc) or choose one with --cc"
@@ -230,7 +231,7 @@ fn native(args: &Args, module: &Module, text: &str) -> Result<u8, Failure> {
     print(&format!("{}\n", built.display())).map(|()| 0)
 }
 
-fn compile(args: &Args, code: &str, output: &Path) -> io::Result<ExitStatus> {
+fn compile(args: &Args, code: &str, needs_math: bool, output: &Path) -> io::Result<ExitStatus> {
     // No path can look like an option.
     let here = Path::new(".");
     let mut command = Command::new(&args.cc);
@@ -244,6 +245,9 @@ fn compile(args: &Args, code: &str, output: &Path) -> io::Result<ExitStatus> {
         let mut option = OsString::from("-l");
         option.push(lib);
         command.arg(option);
+    }
+    if needs_math && !args.libs.iter().any(|lib| lib == "m") {
+        command.arg("-lm");
     }
     let mut child = command
         .stdin(Stdio::piped())

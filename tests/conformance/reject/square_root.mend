@@ -1,0 +1,13 @@
+extern "math.h" fn sqrt(x: f64) -> f64
+struct sqrt { a: i64 }
+fn sqrt(x: f64) -> f64 { return x }
+fn main() {
+    print(sqrt(2))
+    print(sqrt())
+    print(sqrt(2.0, 3.0))
+    let mut x = 4.0
+    print(sqrt(mut x))
+    let n: i64 = sqrt(4.0)
+    print(sqrt([1.0]))
+    sqrt(x)
+}

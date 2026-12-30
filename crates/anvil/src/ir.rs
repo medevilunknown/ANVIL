@@ -132,6 +132,8 @@ pub enum Op {
     /// Add, subtract, multiply or divide two f64. It never stops the program.
     Fraction(BinaryOp, Register, Register),
     NegFraction(Register),
+    /// The f64 nearest to the exact square root, and nan for a negative number.
+    SquareRoot(Register),
     /// Make the nearest f64 from an i64.
     Round(Register),
     /// Make an i64 from an f64, after checking that it fits.
@@ -194,6 +196,7 @@ impl Op {
             Op::Fraction(BinaryOp::Mul, ..) => "fmul",
             Op::Fraction(..) => "fdiv",
             Op::NegFraction(_) => "fneg",
+            Op::SquareRoot(_) => "fsqrt",
             Op::Round(_) => "round",
             Op::Truncate(_) => "truncate",
             Op::Not(_) => "not",
@@ -227,7 +230,7 @@ impl Op {
         match self {
             Op::Const(_) | Op::Load(_) | Op::Address(_) | Op::Result | Op::Take(_) | Op::Free(_) => Vec::new(),
             Op::Store(_, arg) | Op::Neg(arg) | Op::Not(arg) | Op::Print(arg) => vec![*arg],
-            Op::View(arg) | Op::Length(arg) | Op::NegFraction(arg) | Op::Round(arg) | Op::Truncate(arg) => vec![*arg],
+            Op::View(arg) | Op::Length(arg) | Op::NegFraction(arg) | Op::SquareRoot(arg) | Op::Round(arg) | Op::Truncate(arg) => vec![*arg],
             Op::Drop(arg) | Op::Part(arg, _) | Op::Clone(arg) | Op::Read(arg) | Op::Narrow(arg) | Op::Widen(arg) => vec![*arg],
             Op::Binary(_, left, right) | Op::Fraction(_, left, right) => vec![*left, *right],
             Op::Index(first, second) | Op::Write(first, second) | Op::Fill(first, second) => vec![*first, *second],
@@ -607,7 +610,7 @@ impl Validator<'_> {
             Op::Store(slot, _) => (vec![self.scalar_slot(&item.op, *slot)?], Type::Unit),
             Op::Binary(op, ..) if op.is_arithmetic() => (vec![Type::I64; 2], Type::I64),
             Op::Fraction(..) => (vec![Type::F64; 2], Type::F64),
-            Op::NegFraction(_) => (vec![Type::F64], Type::F64),
+            Op::NegFraction(_) | Op::SquareRoot(_) => (vec![Type::F64], Type::F64),
             Op::Round(_) => (vec![Type::I64], Type::F64),
             Op::Truncate(_) => (vec![Type::F64], Type::I64),
             Op::Binary(..) if args[0] == Type::F64 => (vec![Type::F64; 2], Type::Bool),
