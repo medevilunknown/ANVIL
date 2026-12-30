@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use crate::ast::{Block, Expr, ExprKind, Extern, Function, Init, Name, Param, Program, Stmt, StmtKind, Struct, TypeNode};
 use crate::effects::Effect;
-use crate::layout::{measure, measure_struct, Measure, Sizes, Type, LIMIT, MOST_OWNED};
+use crate::layout::{measure, measure_struct, Measure, Sizes, Type, LIMIT, MOST_OWNED, SQUARE_ROOT};
 use crate::parser::MAX_DEPTH;
 use crate::source::{Diagnostic, Span};
 
@@ -42,6 +42,8 @@ pub fn check(program: &Program) -> Result<Facts, Vec<Diagnostic>> {
         let is_type = text == "unit" || Type::scalar(text).is_some();
         if Type::conversion(text).is_some() || kind == "structure" && is_type {
             report.fail("E0203", *span, format!("{text} is a built-in type"));
+        } else if text == SQUARE_ROOT {
+            report.fail("E0203", *span, format!("{text} is a built-in function"));
         } else if let Some(earlier) = first.get(text.as_str()) {
             report.names.insert(text, None);
             report.add(
@@ -1003,7 +1005,8 @@ impl<'a, 'f> Checker<'a, 'f> {
     /// Check u8(n), f64(n), i64(b) or i64(x).
     fn convert(&mut self, name: &'a Name, args: &'a [Expr], to: Type) -> Known {
         if let Some(arg) = args.first() {
-            self.require_unless(arg, &to.convertible(), &(to == Type::I64).then_some(Type::F64));
+            let from = if name.text == SQUARE_ROOT { Some(Type::F64) } else { to.convertible() };
+            self.require_unless(arg, &from, &(to == Type::I64).then_some(Type::F64));
             match arg.kind {
                 ExprKind::Lend(_) => {
                     let message = format!("{} does not change this argument, remove mut", name.text);
@@ -1026,7 +1029,7 @@ impl<'a, 'f> Checker<'a, 'f> {
     }
 
     fn call(&mut self, name: &'a Name, args: &'a [Expr]) -> Known {
-        if let Some(to) = Type::conversion(&name.text) {
+        if let Some(to) = Type::built_in(&name.text) {
             return self.convert(name, args, to);
         }
         let (functions, structs) = (self.functions, self.structs);

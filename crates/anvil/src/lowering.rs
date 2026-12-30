@@ -7,7 +7,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use crate::ast::{self, Expr, ExprKind, Program, Stmt, StmtKind};
 use crate::checker::Facts;
 use crate::effects::Effect;
-use crate::layout::{Owned, Type};
+use crate::layout::{Owned, Type, SQUARE_ROOT};
 use crate::ir::{
     owned, BinaryOp, Block, BlockId, Constant, End, Extern, Function, Instruction, Module, Op, Register, Slot, SlotId, Struct, Terminator, UNNAMED,
 };
@@ -615,6 +615,7 @@ impl Lowerer<'_> {
             ExprKind::Bool(value) => Op::Const(Constant::Bool(*value)),
             ExprKind::Str(value) => Op::Const(Constant::Str(value.clone())),
             ExprKind::Name(_) => Op::Load(self.slot(node.span)),
+            ExprKind::Call { name, args } if name.text == SQUARE_ROOT => Op::SquareRoot(self.value(&args[0])),
             ExprKind::Call { name, args } if Type::conversion(&name.text).is_some() => {
                 let value = self.value(&args[0]);
                 match name.text.as_str() {

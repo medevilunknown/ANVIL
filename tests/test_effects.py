@@ -191,7 +191,7 @@ def witness(program, folder, name, flags):
     code = emit_c.emit(anvil.to_module(program)).replace('int main(void)', 'static int program(void)')
     code += WITNESS % ', '.join(f'{{(void *)mend_{f.name}, "{f.name}"}}' for f in program.functions)
     exe = Path(folder) / name
-    subprocess.run([CC, *flags, '-finstrument-functions', '-x', 'c', '-', '-o', str(exe)], input=code.encode(), check=True)
+    subprocess.run([CC, *flags, '-finstrument-functions', '-x', 'c', '-', '-o', str(exe), '-lm'], input=code.encode(), check=True)
     done = subprocess.run([str(exe)], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=60)
     lines = [line.split() for line in done.stderr.decode().splitlines()[-len(program.functions):]]
     return {name: {effect for bit, effect in ((1, 'alloc'), (2, 'free')) if int(did) & bit} for name, did in lines}

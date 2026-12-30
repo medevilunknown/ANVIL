@@ -134,6 +134,8 @@ class Generator:
         if ty == 'f64':
             if pick.random() < .2:
                 return f'f64({sub("i64")})'
+            if pick.random() < .1:
+                return f'sqrt({sub(ty)})'
             return f'-({sub(ty)})' if pick.random() < .1 else f'({sub(ty)} {pick.choice("+-*/")} {sub(ty)})'
         if ty == 'u8':
             # Mostly numbers that fit. The checker rejects a literal that does not, so a literal gets an operator.
@@ -360,14 +362,14 @@ def mutate(text, seed):
     junk = ['(', ')', '{', '}', '"', '\\', '-', '<', '&', '9' * 19, '08', 'let', 'if', 'else', 'return',
             'é', '\t', '\n', '//', ',', '\\ud800', '->', 'fn', '=', '!', '\0', '\u00a0', '@', '@deny(io)', '@deny(',
             '[', ']', '.', '.len', ' of ', '[0]', '[2 of ', '[]', '[0 of 1]',
-            'struct', 'struct S {', 'mut ', 'move ', 'new ', 'new [', 'a:', ': ', 'Pair(', '.a', ' = ', 'u8(', 'i64(', 'f64(', '.5', '1.5', '2.', 'e9', '1.0e-', '1.5e999', '0.1e-9']
+            'struct', 'struct S {', 'mut ', 'move ', 'new ', 'new [', 'a:', ': ', 'Pair(', '.a', ' = ', 'u8(', 'i64(', 'f64(', 'sqrt(', '.5', '1.5', '2.', 'e9', '1.0e-', '1.5e999', '0.1e-9']
     for _ in range(pick.randint(1, 3)):
         at, size = pick.randrange(len(text) + 1), pick.choice([0, 0, 1, 5])
         text = text[:at] + pick.choice(junk) + text[at + size:]
     return text
 
 
-SWAPS = [('i64', 'f64', 'u8', 'bool', 'str', 'unit'), ('u8(', 'i64(', 'f64(', 'f0(', '(', 'u8(300 + ', 'u8(256), u8('), ('true', '1', '1.5', '"a"'), ('mut ', '', 'move ', 'new '), ('move ', '', 'mut '), ('new ', '', 'move '), ('return ', 'print'),
+SWAPS = [('i64', 'f64', 'u8', 'bool', 'str', 'unit'), ('u8(', 'i64(', 'f64(', 'sqrt(', 'f0(', '(', 'u8(300 + ', 'u8(256), u8('), ('true', '1', '1.5', '"a"'), ('mut ', '', 'move ', 'new '), ('move ', '', 'mut '), ('new ', '', 'move '), ('return ', 'print'),
          ('[2 of i64]', '[i64]', '[3 of i64]', '[2 of bool]', '[2 of [1 of i64]]', 'i64'), ('.len', '.size', '[0]', '[7]', '[-1]'),
          ('+', '-', '*', '/', '%', '<', '>=', '==', '!=', '&&', '||'), ('main', 'f0', 'f1', 'f2', 'f9'),
          ('Pair', 'Item', 'Board', 'i64', 'f0', 'Pear'), ('a:', 'b:', 'on:', 'name:'), ('.a', '.b', '.pair', '.rows', '[0]', '.len')]

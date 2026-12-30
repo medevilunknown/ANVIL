@@ -10,6 +10,8 @@ use crate::ast::TypeNode;
 pub const LIMIT: u64 = 1 << 28;
 /// How many arrays of any length one structure can own, those of the structures inside it included.
 pub const MOST_OWNED: usize = 256;
+/// The only function that is part of the language. It takes and gives an f64.
+pub const SQUARE_ROOT: &str = "sqrt";
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Type {
@@ -100,6 +102,11 @@ impl Type {
             "str" => Some(Type::Str),
             _ => None,
         }
+    }
+
+    /// The type of the call sqrt(x) or of a conversion, if this is the name of one.
+    pub fn built_in(name: &str) -> Option<Type> {
+        if name == SQUARE_ROOT { Some(Type::F64) } else { Type::conversion(name) }
     }
 
     /// The type that a call with this name converts to, as in u8(n) and i64(b).

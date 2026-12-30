@@ -516,6 +516,12 @@ impl Types {
     }
 }
 
+/// Whether the program calls sqrt. Linux has it in a library of its own, m.
+pub fn needs_math(module: &Module) -> bool {
+    let mut instructions = module.functions.iter().flat_map(|f| &f.blocks).flat_map(|b| &b.instructions);
+    instructions.any(|item| matches!(item.op, Op::SquareRoot(_)))
+}
+
 /// The module must have passed validation. The text is the source it came
 /// from, which gives traps their line and column.
 /// With `test_claims`, the program stops when a C function writes output or allocates memory although it is assumed not to.
@@ -565,6 +571,9 @@ pub fn emit(module: &Module, text: &str, test_claims: bool, keep_checks: bool) -
     }
     if functions.iter().any(|(_, types)| types.ordered.iter().any(|(_, ty)| *ty == Type::F64)) {
         parts.push(FLOATS.into());
+    }
+    if needs_math(module) {
+        parts.push("#include <math.h>".into());
     }
     let definitions = definitions(module, &frames.structs);
     if !definitions.is_empty() {
@@ -1025,6 +1034,7 @@ fn instruction(item: &Instruction, f: &Function, types: &Types, lines: &Lines, s
         Op::Widen(value) => format!("r{value}"),
         Op::Round(value) => format!("(double)r{value}"),
         Op::NegFraction(value) => format!("-r{value}"),
+        Op::SquareRoot(value) => format!("sqrt(r{value})"),
         Op::Fraction(op, left, right) => format!("r{left} {} r{right}", op.symbol()),
         Op::Truncate(value) => {
             let (line, column) = lines.position(item.span.start);

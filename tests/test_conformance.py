@@ -41,7 +41,7 @@ def native(program, flags=(), stack=None, keep_checks=False):
     module = anvil.to_module(program)
     with tempfile.TemporaryDirectory() as tmp:
         exe = Path(tmp) / 'program'
-        subprocess.run([CC, *STRICT, *flags, '-x', 'c', '-', '-o', str(exe)],
+        subprocess.run([CC, *STRICT, *flags, '-x', 'c', '-', '-o', str(exe), '-lm'],
                        input=emit_c.emit(module, keep_checks=keep_checks).encode(), check=True)
         limit = ['sh', '-c', f'ulimit -s {stack} && exec "$0"'] if stack else []
         done = subprocess.run([*limit, str(exe)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20)

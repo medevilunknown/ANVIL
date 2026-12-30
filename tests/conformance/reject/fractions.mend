@@ -1,4 +1,4 @@
-extern "math.h" fn sqrt(x: f64) -> str
+extern "math.h" fn log2(x: f64) -> str
 fn f64(n: i64) -> i64 { return n }
 fn whole(n: i64) { }
 fn main() {
