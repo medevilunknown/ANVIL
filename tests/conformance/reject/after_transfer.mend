@@ -1,0 +1,6 @@
+fn take(move a: [i64]) { print(a[0]) }
+fn main() {
+    let a = new [3 of 7]
+    take(move a)
+    print(a[0])
+}
