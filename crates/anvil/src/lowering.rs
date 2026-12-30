@@ -8,6 +8,7 @@ use crate::ast::{self, Expr, ExprKind, Program, Stmt, StmtKind};
 use crate::checker::Facts;
 use crate::effects::Effect;
 use crate::layout::{Owned, Type, SQUARE_ROOT};
+use crate::modules::STOP;
 use crate::ir::{
     owned, BinaryOp, Block, BlockId, Constant, End, Extern, Function, Instruction, Module, Op, Register, Slot, SlotId, Struct, Terminator, UNNAMED,
 };
@@ -677,6 +678,11 @@ impl Lowerer<'_> {
         let ExprKind::Call { name, args } = &node.kind else { unreachable!("the parser builds a call") };
         if self.facts.types[&node.span] != Type::Unit {
             self.operand(node);
+            return;
+        }
+        if name.text == STOP {
+            let status = self.value(&args[0]);
+            self.push(Op::Stop(status), None, node.span);
             return;
         }
         let args = self.arguments(&name.text, args);

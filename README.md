@@ -47,7 +47,7 @@ fn is_prime(n: i64) -> bool {
 }
 ```
 
-Mend has functions, recursion, `let` and `let mut`, `if`, `while`, `return`, the types `i64`, `f64`, `u8`, `bool` and `str`, arrays and structures. Integer overflow, division by zero, a number that does not fit in its new type, an index outside an array and recursion that is too deep stop the program with a message. The [specification](https://github.com/medevilunknown/Mend/blob/main/docs/SPEC.md) has the rules. There are no modules yet.
+Mend has functions, recursion, `let` and `let mut`, `if`, `while`, `return`, the types `i64`, `f64`, `u8`, `bool` and `str`, arrays and structures. Integer overflow, division by zero, a number that does not fit in its new type, an index outside an array and recursion that is too deep stop the program with a message. The [specification](https://github.com/medevilunknown/Mend/blob/main/docs/SPEC.md) has the rules. A program can have [several files](https://github.com/medevilunknown/Mend/blob/main/docs/SPEC.md#modules).
 
 ## Arrays
 
@@ -269,7 +269,7 @@ Run any of these as `python3 compiler/anvil.py COMMAND examples/primes.mend`.
 | `graph` | Print functions, calls, effects and contracts as JSON for tools that draw a program. Works even if a contract is broken |
 | `emit-ir` | Print the typed IR with source positions and effects. Add `--json` for tools |
 | `emit-c` | Print the C11 program. If you compile it yourself on Linux and it uses `sqrt`, add `-lm` |
-| `run` | Compile and run |
+| `run` | Compile and run. What comes after `--` goes to the program, as in `run hello.mend -- a b`. `interpret` does the same |
 | `build` | Write a native executable, here `build/primes` |
 
 Choose a C compiler with `--cc clang` or the `CC` environment variable.
@@ -285,7 +285,7 @@ total.mend:2:7: note: declare it with let mut to allow assignment
     |       ^^^^^
 ```
 
-A rejected program exits with status 1. A program stopped while it runs, for example by overflow or a wrong index, exits with status 101. `--json` prints errors for editors and other tools.
+A rejected program exits with status 1. A program stopped while it runs, for example by overflow or a wrong index, exits with status 101. With `import stop from system`, a program can choose its own status. `--json` prints errors for editors and other tools.
 
 ## The Rust version
 

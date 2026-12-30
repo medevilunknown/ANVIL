@@ -1,0 +1,22 @@
+// stop ends the program at once, after what was printed. Nothing is freed and nothing after it runs.
+import stop as leave from system
+
+fn find(list: [i64], wanted: i64) -> i64 {
+    let mut i = 0
+    while i < list.len {
+        if list[i] == wanted {
+            print("found")
+            leave(u8(0))
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+fn main(arguments: [str]) {
+    print(arguments.len)
+    let list = new [3, 5, 8]
+    print(find(list, 4))
+    print(find(list, 5))
+    print("never")
+}

@@ -32,10 +32,13 @@ def counted(tree, folder, name, flags):
     code = emit_c.emit(anvil.to_module(tree))
     code = code.replace(' malloc(', ' counted_malloc(').replace('  free(', '  counted_free(')
     code = code.replace('#include <stdlib.h>', '#include <stdlib.h>' + COUNTED, 1)
-    code = code.replace('  mend_main();\n', '  mend_main();\n  fprintf(stderr, "%ld %ld", made, freed);\n')
+    # The arguments of the program are never freed.
+    kept = code.count(' = counted_malloc((size_t)(count')
+    code, count = re.subn(r'^  mend_main\(.*\);\n', lambda call: f'{call[0]}  fprintf(stderr, "%ld %ld", made - {kept}, freed);\n', code, flags=re.M)
+    assert count == 1
     exe = Path(folder) / name
     subprocess.run([CC, *STRICT, *flags, '-x', 'c', '-', '-o', str(exe), '-lm'], input=code.encode(), check=True)
-    # A program that stops with a trap frees nothing, which is fine. The counters find what is lost otherwise.
+    # A program that stops, with a trap or by itself, frees nothing, which is fine. The counters find what is lost otherwise.
     env = {**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0'}
     done = subprocess.run([str(exe)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60, env=env)
     return done.stdout, done.returncode, done.stderr.decode()
@@ -48,7 +51,14 @@ def sanitizes():
 
 
 class Counter(interpreter.Interpreter):
-    made = 0
+    made, stopped = 0, False
+
+    def value(self, node, env):
+        try:
+            return super().value(node, env)
+        except interpreter.Stopped:
+            self.stopped = True
+            raise
 
     def owned(self, node, env):
         before = self.arrays
@@ -80,12 +90,14 @@ class Ownership(unittest.TestCase):
 
                 out, trap = bytearray(), None
                 try:
-                    interpreter.run(program(text), out.extend, make)
+                    status = interpreter.run(program(text), out.extend, make)
                 except interpreter.Trap as error:
                     trap = str(error)
                 made = machines[0].made
                 expected = (bytes(out), 101, trap + '\n') if trap else (bytes(out), 0, f'{made} {made}')
-                finished += trap is None and made > 0
+                if machines[0].stopped:
+                    expected = (bytes(out), status, '')
+                finished += trap is None and not machines[0].stopped and made > 0
                 self.assertEqual(job.result(), expected, text)
             self.assertGreater(finished, 10)
 

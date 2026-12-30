@@ -176,19 +176,20 @@ APART static void tell(void) {
   depth = 0;
   for (size_t n = 0; n < sizeof did; n++) fprintf(stderr, "\\n%%s %%d", table[n].name, did[n]);
 }
-APART int main(void) {
+APART int main(int count, char **words) {
 #ifdef __APPLE__
   malloc_logger = seen;
 #endif
   atexit(tell);
-  return program();
+  return program(count, words);
 }
 '''
 
 
 def witness(program, folder, name, flags):
     """What each function of a native program did with the memory of the system, as the allocator saw it."""
-    code = emit_c.emit(anvil.to_module(program)).replace('int main(void)', 'static int program(void)')
+    code, count = re.subn(r'^int main\(.*\) \{$', 'static int program(int count, char **words) {', emit_c.emit(anvil.to_module(program)), flags=re.M)
+    assert count == 1
     code += WITNESS % ', '.join(f'{{(void *)mend_{f.name}, "{f.name}"}}' for f in program.functions)
     exe = Path(folder) / name
     subprocess.run([CC, *flags, '-finstrument-functions', '-x', 'c', '-', '-o', str(exe), '-lm'], input=code.encode(), check=True)
