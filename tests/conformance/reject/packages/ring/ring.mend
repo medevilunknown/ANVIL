@@ -1,0 +1,3 @@
+import f as g from round
+
+pub fn f() { g() }

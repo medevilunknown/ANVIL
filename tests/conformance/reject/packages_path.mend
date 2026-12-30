@@ -1,0 +1,3 @@
+import f from "packages/ring/ring.mend"
+
+fn main() { f() }

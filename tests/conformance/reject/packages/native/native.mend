@@ -1,0 +1,5 @@
+extern "math.h" fn floor(x: f64) -> f64
+
+pub fn f() {}
+
+fn main() {}

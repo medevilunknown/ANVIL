@@ -1,0 +1,7 @@
+import f from both
+import f as g from native
+import f as h, k from lost
+import f as i from ring
+import f as j from nowhere
+
+fn main() { f() g() h() i() j() }

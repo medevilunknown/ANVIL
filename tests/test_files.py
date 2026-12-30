@@ -211,14 +211,14 @@ class Imports(unittest.TestCase):
 
     def test_a_program_without_a_library(self):
         self.assertEqual(self.errors(('main.mend', 'import a from b fn main() { a() }')),
-                         ['E0500 1:15 cannot import b, because there is no library'])
+                         ['E0500 1:15 cannot find b: there is no library, and the folder of main.mend has no packages/b/b.mend'])
 
     def test_a_library_and_a_program_with_equal_names(self):
         # The path b.mend and the name b are different files.
         files = {('.', 'b.mend'): b'pub fn f() { print(1) }', ('l', 'b.mend'): b'import g from c pub fn f() { g() }',
                  ('l', 'c.mend'): b'pub fn g() { print(2) }'}
         source = Source('main.mend', b'import f from "b.mend" import f as g from b fn main() { f() g() }',
-                        lambda folder, name: files[str(folder), name], 'l')
+                        lambda folder, name: files.get((str(folder), name)), 'l')
         checked = checker.check(parsing.parse(source))
         self.assertEqual([(file.name, file.path) for file in source.files],
                          [('main.mend', 'main.mend'), ('b.mend', 'b.mend'), ('b', 'l/b.mend'), ('c', 'l/c.mend')])
@@ -244,6 +244,73 @@ class Imports(unittest.TestCase):
                 error, = self.errors(('main.mend', f'import {wanted} from "a.mend" fn main() {{}}'),
                                      ('a.mend', 'pub fn length() {} pub fn size() {} pub struct Color { a: i64 } pub fn y() {} fn ad() {} fn largest2() {}'))
                 self.assertEqual(error.split('a.mend has ')[1], f'no function or structure {wanted}' + (f', did you mean {found}?' if found else ''))
+
+
+class Packages(unittest.TestCase):
+    """More is in tests/conformance, in packages.mend and packages_path.mend."""
+    TEXTS = {'l/text.mend': 'import f as g from inner pub fn f() { print(1) }', 'l/inner.mend': 'pub fn f() {}',
+             'app/main.mend': 'import f from a import f as g from "deep/x.mend" fn main() { f() g() }', 'app/deep/x.mend': 'import f as g from a pub fn f() { print(4) }',
+             'app/packages/a/a.mend': 'import g from "g.mend" import f as t from text import f as h from b pub fn f() { t() g() h() } @test fn a_test() { f() }',
+             'app/packages/a/g.mend': 'pub fn g() { print(2) } @test fn g_test() { g() }',
+             'app/packages/b/b.mend': 'import g from "g.mend" pub fn f() { g() } @test fn b_test() { f() }', 'app/packages/b/g.mend': 'pub fn g() { print(3) }'}
+
+    def open(self, path, **more):
+        texts = {**self.TEXTS, **{name.replace('__', '/') + '.mend': text for name, text in more.items()}}
+        self.source = Source(path, texts[path].encode(), lambda folder, name: texts.get(os.path.relpath(Path(folder) / name), '').encode() or None, 'l')
+        return checker.check(parsing.parse(self.source), library='packages/' in path)
+
+    def errors(self, path, **more):
+        with self.assertRaises(Diagnostic) as caught:
+            self.open(path, **more)
+        return [f'{e.code} {e.source.at(e.span.start)} {e.message}' for e in caught.exception.errors]
+
+    def test_paths_start_in_the_package(self):
+        checked = self.open('app/main.mend')
+        self.assertEqual([file.name for file in self.source.files], ['main.mend', 'packages/a/a.mend', 'deep/x.mend', 'packages/a/g.mend',
+                                                                     'text', 'packages/b/b.mend', 'inner', 'packages/b/g.mend'])
+        self.assertEqual(self.source.files[3].path, 'app/packages/a/g.mend')
+        self.assertEqual(interpret(checked)[0], b'1\n2\n3\n4\n')
+        self.assertEqual(ir.tests(lowering.lower(checked)), [])
+
+    def test_a_copy_can_be_checked_alone(self):
+        """Then the packages that it uses are those around it, and its own tests run."""
+        tests = ir.tests(lowering.lower(self.open('app/packages/a/a.mend')))
+        self.assertEqual([file.name for file in self.source.files], ['a.mend', 'g.mend', 'text', 'packages/b/b.mend', 'inner', 'packages/b/g.mend'])
+        self.assertEqual(tests, ['a_test', 'g_test@1'])
+        # Its own name means the file that is open, as in a program.
+        self.assertEqual(self.errors('app/packages/a/a.mend', app__packages__b__b='import f as g from a pub fn f() {}'),
+                         ['E0501 packages/b/b.mend:1:20 files import each other in a circle: a.mend, packages/b/b.mend, a.mend'])
+        self.assertEqual(self.errors('app/packages/a/a.mend', app__packages__a__a='import f as g from a pub fn f() {}'),
+                         ['E0501 1:20 a.mend imports itself'])
+
+    def test_packages_next_to_the_program_come_first(self):
+        # A program can be in a folder that is called packages.
+        self.open('packages/app/main.mend', packages__app__main='import f from a fn main() { f() }', packages__a__a='pub fn f() {}',
+                  packages__app__packages__a__a='pub fn f() {}')
+        self.assertEqual(self.source.files[1].path, 'packages/app/packages/a/a.mend')
+
+    def test_equal_names(self):
+        both = 'is in the library and in packages, give the package another name'
+        main = 'import f from inner fn main() { f() }'
+        self.assertEqual(self.errors('app/main.mend', app__main=main, app__packages__inner__inner='pub fn f() {}'), [f'E0505 1:15 inner {both}'])
+        self.assertEqual(self.errors('app/main.mend', app__main='import stop from system fn main() { stop(u8(1)) }', app__packages__system__system='pub fn stop() {}'),
+                         [f'E0505 1:18 system {both}'])
+        # The library never means a package, so a name that only it uses is no problem.
+        self.open('app/main.mend', app__packages__inner__inner='pub fn f() {}')
+
+    def test_what_is_wrong_in_a_package(self):
+        extern = 'extern "math.h" fn floor(x: f64) -> f64 '
+        self.assertEqual(self.errors('app/main.mend', app__packages__b__g=extern + 'pub fn g() {}'),
+                         ['E0506 packages/b/g.mend:1:20 a package cannot call C, so floor cannot be declared here'])
+        self.assertEqual(self.errors('app/main.mend', app__packages__b__b='import g from "h.mend" import h from c pub fn f() {}'),
+                         ['E0500 packages/b/b.mend:1:15 cannot read h.mend in the folder of packages/b/b.mend',
+                          'E0500 packages/b/b.mend:1:38 cannot find c: the library folder l has no c.mend, and the folder of main.mend has no packages/c/c.mend'])
+        self.assertEqual(self.errors('app/main.mend', l__text='import f as g from b pub fn f() {}'),
+                         ['E0500 text:1:20 cannot find b: the library folder l has no b.mend'])
+        path = 'import a package by its name, without quotes. Its other files are its own'
+        for name in 'main', 'packages__a__a':
+            found = self.errors('app/main.mend', **{'app__' + name: 'import f as g from "packages/b/b.mend" pub fn f() {}'})
+            self.assertEqual(found, [f'E0500 {"" if name == "main" else "packages/a/a.mend:"}1:20 {path}'])
 
 
 def described(stage, path):
@@ -281,7 +348,10 @@ class Rust(unittest.TestCase):
             usual(main=MAIN.replace('half(9)', 'half([70000 of 1][0])'), half='pub fn half(n: i64) -> i64 { let a = [70000 of n] return a[n] }'),
             usual(half='import main from "main.mend" import half from "lib/half.mend" import a as half, pick as b, b as c, b from "pick.mend" pub fn haft() {}'),
             usual(half='@deny(recursion, alloc) pub fn half(n: i64) -> i64 { return pick(n) } fn pick(n: i64) -> i64 { let a = new [n of 1] return half(n) + a[0] }'),
-            usual(half='extern "a.h" fn f() @deny(io) pub fn half(n: i64) -> i64 { f() return n } struct S { a: [2 of S] } pub struct T { s: S }')]
+            usual(half='extern "a.h" fn f() @deny(io) pub fn half(n: i64) -> i64 { f() return n } struct S { a: [2 of S] } pub struct T { s: S }'),
+            [(name[4:], text) for name, text in Packages.TEXTS.items() if name.startswith('app/') and name != 'app/main.mend'][::-1],
+            *([(name[4:], text.replace('from text', 'from b')) for name, text in Packages.TEXTS.items() if name.startswith('app/')][n:] + more
+              for n in (0, 2) for more in ([], [('packages/a/packages/b/b.mend', 'import f as g from a pub fn f() {}')], [('packages/b/g.mend', 'extern "math.h" fn g()')]))]
         jobs = []
         with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(4) as pool:
             for n, files in enumerate(programs):
@@ -312,7 +382,7 @@ class Rust(unittest.TestCase):
                     done = subprocess.run([*command, *words, 'program.mend'], cwd=tmp, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                     return done.returncode, done.stdout.decode(), done.stderr.decode()
                 with self.subTest(command[-1]):
-                    self.assertIn(f'cannot read b.mend in the library folder {tmp}/lib, choose another one', run('check')[2])
+                    self.assertIn(f'cannot find b: the library folder {tmp}/lib has no b.mend, and the folder of program.mend has no packages/b/b.mend', run('check')[2])
                     for folder, text in ('lib', '1'), ('other', '2'):
                         (tmp / folder).mkdir()
                         (tmp / folder / 'b.mend').write_text(f'pub fn f() {{ print({text}) }}')
@@ -322,6 +392,21 @@ class Rust(unittest.TestCase):
                     self.assertEqual(run('check', '--library')[0], 2)
                     for folder in 'lib', 'other':
                         shutil.rmtree(tmp / folder)
+
+    def test_a_package_from_every_folder(self):
+        """A copy finds the packages around it, however the command names the file."""
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, text in Packages.TEXTS.items():
+                (Path(tmp) / name).parent.mkdir(parents=True, exist_ok=True)
+                (Path(tmp) / name).write_text(text)
+            main = Path(tmp) / 'app/packages/a/a.mend'
+            main.write_text(main.read_text() + ' fn main() { f() }')
+            for command in ([sys.executable, str(CRATE.parent.parent / 'compiler/anvil.py')], [str(CRATE / 'target/release/anvil')]):
+                for folder, file in (('.', 'app/packages/a/a.mend'), ('app/packages/a', 'a.mend'), ('app/packages/a', './a.mend'), ('app/packages/b', '../a/a.mend'),
+                                     ('app/deep', '../packages/b/../a/a.mend'), ('.', str(main))):
+                    with self.subTest(command[-1], folder=folder, file=file):
+                        done = subprocess.run([*command, 'run', file, '--library', str(Path(tmp) / 'l')], cwd=Path(tmp) / folder, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, b'1\n2\n3\n', b''))
 
     def test_command_lines(self):
         """Files are found from the folder of the first one, wherever the command runs."""

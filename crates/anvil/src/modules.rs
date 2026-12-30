@@ -197,6 +197,9 @@ impl<'a> Resolver<'a> {
                 let message = "only the first file has a main function, remove this one or give it another name";
                 found.fail("E0204", name.span, message);
             }
+            if kind == Kind::Extern && source.package(number).is_some() {
+                found.fail("E0506", name.span, format!("a package cannot call C, so {text} cannot be declared here"));
+            }
         }
         found
     }
@@ -210,8 +213,11 @@ impl<'a> Resolver<'a> {
         for number in 0..self.imports.len() {
             let mut places = HashMap::new();
             for item in self.imports[number].clone() {
-                if item.path != SYSTEM && self.source.numbered(&item.path).is_none() {
-                    self.fail("E0500", item.path_span, self.source.missing(&item.path));
+                if self.source.clash(number, &item.path) {
+                    let message = format!("{} is in the library and in packages, give the package another name", item.path);
+                    self.fail("E0505", item.path_span, message);
+                } else if item.path != SYSTEM && self.source.target(number, &item.path).is_none() {
+                    self.fail("E0500", item.path_span, self.source.missing(number, &item.path));
                 }
                 for name in &item.names {
                     self.take(number, &item.path, name, &mut places);
@@ -239,7 +245,7 @@ impl<'a> Resolver<'a> {
                     stack.pop();
                     continue;
                 };
-                let Some(target) = self.source.numbered(&item.path) else { continue };
+                let Some(target) = self.source.target(number, &item.path) else { continue };
                 if let Some(start) = stack.iter().position(|(open, _)| *open == target) {
                     let circle = stack[start..].iter().map(|(open, _)| *open).chain([target]);
                     let circle: Vec<_> = circle.map(|open| self.source.file_name(open)).collect();
@@ -259,7 +265,7 @@ impl<'a> Resolver<'a> {
     /// Give one imported name its meaning. places has the names imported before it, and where.
     fn take(&mut self, number: usize, path: &str, name: &'a Imported, places: &mut HashMap<&'a str, Span>) {
         let Name { text: local, span } = name.alias.as_ref().unwrap_or(&name.name);
-        let target = self.source.numbered(path);
+        let target = self.source.target(number, path);
         let item = target.and_then(|target| self.wanted(target, path, &name.name));
         let found = match target {
             _ if path == SYSTEM => self.built_in(&name.name),

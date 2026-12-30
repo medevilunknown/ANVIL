@@ -1,0 +1,16 @@
+// A package is a folder in packages. Its paths start there, so a copy works wherever it came from.
+import cells, Cells from csv
+import widest from table
+import expect from system
+import doubled from "library/counts.mend"
+
+fn show(found: Cells) { print(found.count) }
+
+@test fn runs_with_the_program() { expect(doubled(2) == 4) }
+
+fn main() {
+    let line = "ab,c,defg"
+    show(cells(line))
+    print(widest(line))
+    print(doubled(4))
+}

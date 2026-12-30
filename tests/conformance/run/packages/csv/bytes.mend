@@ -1,0 +1,1 @@
+pub fn is_comma(byte: u8) -> bool { return byte == ",".bytes[0] }

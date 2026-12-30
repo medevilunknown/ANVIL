@@ -11,7 +11,7 @@ use std::fmt;
 use crate::effects::Effect;
 use crate::layout::{hexadecimal, owned_by, owned_parts, Owned, Type};
 use crate::ownership;
-use crate::source::{in_library, Source, Span};
+use crate::source::{Source, Span};
 
 /// Indexes into a function's registers, slots and blocks.
 /// The name of a slot for a value that has none in the source.
@@ -409,9 +409,12 @@ pub struct Module {
     pub functions: Vec<Function>,
 }
 
-/// The names of the tests in the files of the program. Those of the library run only if the first file is one of it.
+/// The names of the tests in the files of the program. Those of the library or a package run only if the first file is one of it.
 pub fn tests(module: &Module, source: &Source) -> Vec<String> {
-    let own = |f: &&Function| f.test && !source.other_file(f.span.start).is_some_and(in_library);
+    let own = |f: &&Function| {
+        let number = source.number(f.span.start);
+        f.test && !source.of_library(number) && source.package(number).is_none()
+    };
     module.functions.iter().filter(own).map(|f| f.name.clone()).collect()
 }
 
