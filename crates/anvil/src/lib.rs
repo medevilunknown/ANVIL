@@ -55,7 +55,7 @@ pub fn describe(file: &str, data: &[u8], library: Option<PathBuf>, stage: Stage)
         Stage::Ir => module(&source, &mut program).map(|module| json::module(&module, &source)),
         Stage::Effects => module(&source, &mut program).map(|module| json::effects(&module, &source)),
         Stage::Graph => unchecked(&source, &mut program).map(|module| json::graph(&source, &program, &module)),
-        Stage::C => module(&source, &mut program).map(|module| json::c(&emit_c::emit(&module, &source, false, false))),
+        Stage::C => module(&source, &mut program).map(|module| json::c(&emit_c::emit(&module, &source, false, false, &[]))),
     });
     match result {
         Ok(line) => (true, line),

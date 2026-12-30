@@ -13,7 +13,7 @@ use anvil::{effects, emit_c, json, parser};
 
 const HELP: &str = "\
 usage: anvil ACTION FILE.mend [--json] [--cc CC] [--with FILE.c] [--lib NAME] [--library FOLDER]
-             [--test-claims] [--keep-checks] [--public] [-- ARGUMENTS OF THE PROGRAM]
+             [--test-claims] [--keep-checks] [--tests] [--public] [-- ARGUMENTS OF THE PROGRAM]
 
 actions:
   check     validate without running anything
@@ -31,6 +31,7 @@ options:
   --with FILE.c  compile this C file into the program. Can be repeated
   --lib NAME     link this library, such as m. Can be repeated
   --library FOLDER  where imports without quotes are found, defaults to lib next to the folder of this program
+  --tests        for emit-c: the program that runs the tests instead of main
   --public       for effects: one line for each public function of the file, which needs no main
   --test-claims  stop if a C function writes output or allocates although it is assumed not to, and report what was tested
   --keep-checks  keep the checks that are proven unnecessary. The program must behave the same
@@ -60,6 +61,7 @@ struct Args {
     test_claims: bool,
     keep_checks: bool,
     public: bool,
+    tests: bool,
     /// What the program gets, with run.
     arguments: Vec<OsString>,
 }
@@ -107,7 +109,7 @@ fn print(text: &str) -> Result<(), Failure> {
 fn parse(mut words: impl Iterator<Item = OsString>) -> Result<Option<Args>, String> {
     let (mut json, mut cc, mut rest) = (false, None, Vec::new());
     let (mut sources, mut libs, mut test_claims, mut keep_checks) = (Vec::new(), Vec::new(), false, false);
-    let (mut library, mut public, mut arguments) = (None, false, Vec::new());
+    let (mut library, mut public, mut tests, mut arguments) = (None, false, false, Vec::new());
     while let Some(word) = words.next() {
         match word.to_str() {
             Some("-h" | "--help") => return Ok(None),
@@ -119,6 +121,7 @@ fn parse(mut words: impl Iterator<Item = OsString>) -> Result<Option<Args>, Stri
             Some("--test-claims") => test_claims = true,
             Some("--keep-checks") => keep_checks = true,
             Some("--public") => public = true,
+            Some("--tests") => tests = true,
             Some("--cc") => cc = Some(words.next().ok_or("--cc needs a compiler")?),
             Some(option) if option.starts_with("--cc=") => cc = Some(option["--cc=".len()..].into()),
             Some("--with") => sources.push(words.next().ok_or("--with needs a C file")?.into()),
@@ -147,11 +150,12 @@ fn parse(mut words: impl Iterator<Item = OsString>) -> Result<Option<Args>, Stri
         Some("interpret") => {
             return Err("the reference interpreter is in Python, use python3 compiler/anvil.py interpret".into());
         }
+        Some("test") => return Err("tests are run by the version in Python, use python3 compiler/anvil.py test".into()),
         _ => return Err(format!("unknown action {}", action.to_string_lossy())),
     };
     let cc = cc.or_else(|| std::env::var_os("CC")).unwrap_or_else(|| "cc".into());
     let library = library.or_else(own_library);
-    Ok(Some(Args { action, file: file.into(), json, cc, sources, libs, library, test_claims, keep_checks, public, arguments }))
+    Ok(Some(Args { action, file: file.into(), json, cc, sources, libs, library, test_claims, keep_checks, public, tests, arguments }))
 }
 
 /// In lib, next to the folder of this program.
@@ -172,16 +176,22 @@ fn check_options(args: &Args) -> Result<(), String> {
         return Err(format!("--lib takes a name such as m, found {}", lib.to_string_lossy()));
     }
     if !(args.sources.is_empty() && args.libs.is_empty() || matches!(args.action, Action::Run | Action::Build)) {
-        return Err("--with and --lib are only for run and build".into());
+        return Err("--with and --lib are only for run, build and test".into());
     }
     if args.keep_checks && !matches!(args.action, Action::Run | Action::Build | Action::EmitC) {
-        return Err("--keep-checks is only for run, build and emit-c".into());
+        return Err("--keep-checks is only for run, build, test and emit-c".into());
     }
     if args.test_claims && !matches!(args.action, Action::Run | Action::Build | Action::EmitC) {
         return Err("--test-claims is only for run, build and emit-c".into());
     }
     if args.public && (args.action != Action::Effects || args.json) {
         return Err("--public is only for effects, without --json".into());
+    }
+    if args.tests && args.action != Action::EmitC {
+        return Err("--tests is only for emit-c".into());
+    }
+    if args.tests && args.test_claims {
+        return Err("--tests and --test-claims do not work together".into());
     }
     if !args.arguments.is_empty() && args.action != Action::Run {
         return Err("arguments after -- are only for run and interpret".into());
@@ -206,7 +216,7 @@ fn execute(args: &Args) -> Result<u8, Failure> {
         })
     };
     let mut program = read.map_err(|error| reject(&[*error]))?;
-    program.library = args.public;
+    program.library = args.public || args.tests;
     if args.action == Action::EmitAst {
         return print(&(json::program(&program, &source) + "\n")).map(|()| 0);
     }
@@ -215,8 +225,12 @@ fn execute(args: &Args) -> Result<u8, Failure> {
         return print(&(json::graph(&source, &program, &module) + "\n")).map(|()| 0);
     }
     let mut module = anvil::module(&source, &mut program).map_err(|errors| reject(&errors))?;
+    let tests = if args.tests { ir::tests(&module, &source) } else { Vec::new() };
+    if args.tests && tests.is_empty() {
+        return Err(Failure::Other(format!("{file} has no tests")));
+    }
     if matches!(args.action, Action::Run | Action::Build | Action::EmitC) {
-        ir::keep_used(&mut module);
+        ir::keep_used(&mut module, &tests);
     }
     match args.action {
         Action::Check => Ok(0),
@@ -228,7 +242,7 @@ fn execute(args: &Args) -> Result<u8, Failure> {
         Action::Effects => print(&(effects::to_text(&module, &source) + "\n")).map(|()| 0),
         Action::EmitIr if args.json => print(&(json::module(&module, &source) + "\n")).map(|()| 0),
         Action::EmitIr => print(&(ir::to_text(&module, &source) + "\n")).map(|()| 0),
-        Action::EmitC => print(&emit_c::emit(&module, &source, args.test_claims, args.keep_checks)).map(|()| 0),
+        Action::EmitC => print(&emit_c::emit(&module, &source, args.test_claims, args.keep_checks, &tests)).map(|()| 0),
         _ => native(args, &module, &source),
     }
 }
@@ -239,7 +253,7 @@ fn native(args: &Args, module: &Module, source: &Source) -> Result<u8, Failure> 
     let folder = Temporary::new().map_err(|error| failed("temporary folder", error))?;
     let program = folder.path.join("program");
     let cc = args.cc.to_string_lossy();
-    let code = emit_c::emit(module, source, args.test_claims, args.keep_checks);
+    let code = emit_c::emit(module, source, args.test_claims, args.keep_checks, &[]);
     let status = compile(args, &code, emit_c::needs_math(module), &program).map_err(|error| match error.kind() {
         io::ErrorKind::NotFound => Failure::Other(format!(
             "cannot find the C compiler {cc}. Install one (macOS: xcode-select --install, \

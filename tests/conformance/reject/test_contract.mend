@@ -1,0 +1,3 @@
+fn say() { print(1) }
+@test @deny(io) fn a() { say() }
+fn main() { }

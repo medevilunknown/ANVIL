@@ -140,7 +140,7 @@ pub fn module(module: &Module, source: &Source) -> String {
     let functions = list(&module.functions, |f| {
         object(&[
             ("name", quote(&f.name)),
-            ("params", f.params.to_string()),
+            ("test", f.test.to_string()), ("params", f.params.to_string()),
             ("takes", list(&f.takes, bool::to_string)),
             ("lends", list(&f.lends, bool::to_string)),
             ("result", result_type(&f.result)),
@@ -209,6 +209,7 @@ fn ir_block(block: &ir::Block) -> String {
             Op::Load(slot) | Op::Store(slot, _) | Op::Address(slot) | Op::Take(slot) | Op::Free(slot) => slot.to_string(),
             Op::Part(_, number) | Op::Put(_, number, _) | Op::Standard(_, number) | Op::OpenFile(_, _, number) => number.to_string(),
             Op::Call(name, _) | Op::Foreign(name, _) => quote(name),
+            Op::Expect(_, Some((op, ..))) => quote(op.name()),
             _ => "null".into(),
         };
         object(&[
@@ -325,7 +326,7 @@ fn function(f: &Function) -> String {
     let result = optional(f.result.as_ref(), ty);
     let body = block(&f.body);
     let deny = list(&f.deny, effect);
-    node("Function", f.span, &[("deny", deny), ("public", f.public.to_string()), name, name_span, ("params", params), ("result", result), ("body", body)])
+    node("Function", f.span, &[("test", f.test.to_string()), ("deny", deny), ("public", f.public.to_string()), name, name_span, ("params", params), ("result", result), ("body", body)])
 }
 
 fn block(b: &Block) -> String {

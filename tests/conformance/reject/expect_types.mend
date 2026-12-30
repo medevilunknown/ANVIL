@@ -1,0 +1,2 @@
+import expect from system
+fn main() { expect(1) expect() expect(true, 2) print(expect(true)) expect("a" == "b") }

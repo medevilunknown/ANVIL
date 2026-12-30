@@ -148,7 +148,7 @@ class Observer(interpreter.Interpreter):
         return super().fit(value, node)
 
     def trap(self, reason, node):
-        if reason not in ('index out of range', 'file is not open', 'file is not open for reading', 'file is not open for writing', 'negative array length', 'number does not fit in u8', 'number does not fit in i64'):
+        if not reason.startswith(('expected ', 'expectation failed')) and reason not in ('index out of range', 'file is not open', 'file is not open for reading', 'file is not open for writing', 'negative array length', 'number does not fit in u8', 'number does not fit in i64'):
             self.note('arithmetic')
         super().trap(reason, node)
 
@@ -246,6 +246,10 @@ class Effects(unittest.TestCase):
 
     def test_an_index_is_not_arithmetic(self):
         self.assertEqual(claims(summary('fn main() { let mut a = [1, 2] let i = 9 a[i] = a[i] }')), {'main': set()})
+
+    def test_expect_has_no_effect_of_its_own(self):
+        found = summary('import expect from system fn a(n: i64) { expect(n > 0) expect(n + 1 > 0) } fn b(n: i64) { expect(n > 0) } fn main() { b(0) }')
+        self.assertEqual(claims(found), {'a': {'arithmetic'}, 'b': set(), 'main': set()})
 
     def test_what_is_a_copy(self):
         start = 'struct P { x: i64, y: i64 } struct Q { on: bool, p: P } fn made(p: P) -> P { return P(x: p.y, y: p.x) } '

@@ -1,0 +1,4 @@
+@test fn a() -> i64 { return 1 }
+@test pub fn b() { }
+@test fn c(n: i64) { }
+@test fn main() { }

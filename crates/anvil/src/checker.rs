@@ -9,7 +9,7 @@ use std::rc::Rc;
 use crate::ast::{Block, Expr, ExprKind, Extern, Function, Init, Name, Param, Program, Stmt, StmtKind, Struct, TypeNode};
 use crate::effects::Effect;
 use crate::layout::{measure, measure_struct, Measure, Sizes, Type, LIMIT, MOST_OWNED, SQUARE_ROOT};
-use crate::modules::{FILE, IS_OPEN, OPENING, PROBLEM, READ, STANDARD, STOP, WRITE};
+use crate::modules::{EXPECT, FILE, IS_OPEN, OPENING, PROBLEM, READ, STANDARD, STOP, WRITE};
 use crate::parser::MAX_DEPTH;
 use crate::source::{Diagnostic, Span};
 
@@ -66,11 +66,12 @@ pub fn check(program: &Program) -> Result<Facts, Vec<Diagnostic>> {
     }
     let structs = report.structures(&program.structs);
     // Signatures first, so calls may refer to functions defined later.
-    let written = program.functions.iter().map(|f| (&f.name, &f.params, &f.result));
+    let written = program.functions.iter().map(|f| (&f.name, f.test, &f.params, &f.result));
     let functions: Vec<Signature> = written
-        .chain(program.externs.iter().map(|e| (&e.name, &e.params, &e.result)))
-        .map(|(name, params, result)| Signature {
+        .chain(program.externs.iter().map(|e| (&e.name, false, &e.params, &e.result)))
+        .map(|(name, test, params, result)| Signature {
             name,
+            test,
             params: params.iter().map(|p| (report.annotation(&p.ty), Mode::of(p))).collect(),
             result: result.as_ref().map_or(Some(Type::Unit), |ty| report.annotation(ty)),
         })
@@ -84,8 +85,11 @@ pub fn check(program: &Program) -> Result<Facts, Vec<Diagnostic>> {
             report.lendable(param, ty);
         }
         report.effects(&function.deny, "denied");
+        if let Some(wrong) = wrong_test(function) {
+            report.fail("E0209", function.name.span, wrong);
+        }
     }
-    if let Some((main, signature)) = program.functions.iter().zip(&functions).find(|(f, _)| f.name.text == "main") {
+    if let Some((main, signature)) = program.functions.iter().zip(&functions).find(|(f, _)| f.name.text == "main" && !f.test) {
         // An unknown type was already reported.
         let arguments = Type::Any(Type::Str.into());
         let fits = signature.params.iter().zip(&main.params).all(|((ty, _), param)| {
@@ -117,6 +121,18 @@ pub fn check(program: &Program) -> Result<Facts, Vec<Diagnostic>> {
     // Stable, so errors at one place stay in the order they were found.
     errors.sort_by_key(|error| error.span.start);
     Err(errors)
+}
+
+/// Why a function cannot be a test.
+fn wrong_test(function: &Function) -> Option<&'static str> {
+    match function {
+        Function { test: false, .. } => None,
+        Function { name, .. } if name.text == "main" => Some("main cannot be a test"),
+        Function { public: true, .. } => Some("a test is private to its file, remove pub"),
+        Function { params, .. } if !params.is_empty() => Some("a test has no parameters yet"),
+        Function { result: Some(_), .. } => Some("a test returns nothing, use expect to check something"),
+        _ => None,
+    }
 }
 
 /// A structure or function, by its position in the program.
@@ -452,6 +468,8 @@ type Gone<'a> = HashMap<Span, (&'a str, Span)>;
 
 struct Signature<'a> {
     name: &'a Name,
+    /// Only another test can call it.
+    test: bool,
     params: Vec<(Known, Mode)>,
     result: Known,
 }
@@ -1065,6 +1083,7 @@ impl<'a, 'f> Checker<'a, 'f> {
             let from = match &*name.text {
                 SQUARE_ROOT => Some(Type::F64),
                 STOP => Some(Type::U8),
+                EXPECT => Some(Type::Bool),
                 _ => to.convertible(),
             };
             self.require_unless(arg, &from, &(to == Type::I64).then_some(Type::F64));
@@ -1117,7 +1136,10 @@ impl<'a, 'f> Checker<'a, 'f> {
             }
             Some(Item::Function(at)) => {
                 let callee = &functions[at];
-                if callee.params.len() == args.len() {
+                if callee.test && !self.signature.is_some_and(|caller| caller.test) {
+                    let message = format!("{} is a test, so only a test can call it", name.text);
+                    self.report.add(Diagnostic::new("E0209", name.span, message).note(callee.name.span, "defined here"));
+                } else if callee.params.len() == args.len() {
                     params = &callee.params;
                 } else {
                     let message = format!("{} takes {} arguments, found {}", name.text, callee.params.len(), args.len());
@@ -1238,7 +1260,7 @@ impl<'a, 'f> Checker<'a, 'f> {
     }
 
     fn make(&mut self, name: &'a Name, fields: &'a [Init]) -> Known {
-        let is_built_in = name.text == SQUARE_ROOT || name.text == STOP;
+        let is_built_in = name.text == SQUARE_ROOT || name.text == STOP || name.text == EXPECT;
         let given = of_system(&name.text).map(|(_, result)| result).or(Type::built_in(&name.text).filter(|_| is_built_in));
         if given.is_some() || name.text == FILE {
             let result = given.unwrap_or_else(|| self.made(name));
@@ -1291,7 +1313,7 @@ impl<'a, 'f> Checker<'a, 'f> {
     }
 }
 
-/// The parameters and the result of a function in the module system, except stop.
+/// The parameters and the result of a function in the module system, except stop and expect.
 fn of_system(name: &str) -> Option<(Vec<(Known, Mode)>, Type)> {
     let bytes = |mode| (Some(Type::Any(Type::U8.into())), mode);
     let number = || (Some(Type::I64), Mode::Look);

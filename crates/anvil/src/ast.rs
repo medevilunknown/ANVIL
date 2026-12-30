@@ -168,6 +168,8 @@ pub struct Struct {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Function {
     pub span: Span,
+    /// The command `test` runs it, and nothing else can call it.
+    pub test: bool,
     /// The effects its contract rules out.
     pub deny: Vec<Name>,
     /// Other files can import it.

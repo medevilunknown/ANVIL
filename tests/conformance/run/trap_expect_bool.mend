@@ -1,0 +1,2 @@
+import expect from system
+fn main() { let a = [false] expect(true || a[0]) expect(!a[0] == a[0]) }

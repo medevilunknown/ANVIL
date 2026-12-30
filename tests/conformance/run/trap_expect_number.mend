@@ -1,0 +1,6 @@
+import expect as wants from system
+fn main() {
+    print(1)
+    wants(2 + 2 == -5)
+    print(2)
+}
