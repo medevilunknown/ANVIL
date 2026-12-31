@@ -1202,19 +1202,11 @@ fn sizes(module: &Module, structs: &Structs) -> Sizes {
 ///
 /// If the program opens no files, there are only the standard ones, and they stay open when their owner ends.
 fn free(value: &str, ty: &Type, frames: &Frames) -> String {
-    let structs = &frames.structs;
     if ty.any_length().is_some() {
         return format!("free({value}.item)");
     }
     let call = |way: &Way| {
-        let (mut names, mut inner) = (Vec::new(), ty);
-        for number in way {
-            let Type::Struct(name) = inner else { unreachable!("only a structure has a field") };
-            let field = &structs[&**name][*number];
-            names.push(format!("mend_{}", field.name));
-            inner = &field.ty;
-        }
-        let part = names.join(".");
+        let (part, inner) = owner(way, ty, &frames.structs);
         match inner {
             Type::File if !frames.opens => None,
             Type::File if part.is_empty() => Some(format!("anvil_close_file({value})")),
@@ -1223,6 +1215,18 @@ fn free(value: &str, ty: &Type, frames: &Frames) -> String {
         }
     };
     owned_parts(ty, &frames.owned).iter().filter_map(call).collect::<Vec<_>>().join(";\n  ")
+}
+
+/// An array or a file that a value owns, given the way to it: the name of its place in C and its type.
+fn owner<'a>(way: &[usize], ty: &'a Type, structs: &Structs<'a>) -> (String, &'a Type) {
+    let (mut names, mut inner) = (Vec::new(), ty);
+    for number in way {
+        let Type::Struct(name) = inner else { unreachable!("only a structure has a field") };
+        let field = &structs[&**name][*number];
+        names.push(format!("mend_{}", field.name));
+        inner = &field.ty;
+    }
+    (names.join("."), inner)
 }
 
 /// Functions that read a value of each type with parts, those for its parts first.
@@ -1445,6 +1449,14 @@ fn instruction(item: &Instruction, f: &Function, types: &Types, source: &Source,
             let Type::Struct(name) = target(place) else { unreachable!("only a structure has a field") };
             return format!("r{place}->mend_{} = r{value}", structs[&**name][*number].name);
         }
+        Op::Empty(place, number) => {
+            let ways = owned_parts(target(place), &frames.owned).iter().filter(|way| way[0] == *number);
+            let places = ways.map(|way| {
+                let (name, ty) = owner(way, target(place), structs);
+                format!("r{place}->{name} = ({}){{0, 0}}", c_type(ty))
+            });
+            return places.collect::<Vec<_>>().join(";\n  ");
+        }
         Op::Standard(place, number) => return format!("*r{place} = (anvil_stream){{{number}, {}}}", OPEN[*number]),
         Op::OpenFile(place, path, number) => return format!("*r{place} = anvil_open_file(r{path}, {})", *number == 1),
         Op::Expect(condition, compared) => {
@@ -1503,6 +1515,10 @@ fn instruction(item: &Instruction, f: &Function, types: &Types, source: &Source,
         }
         Op::Length(place) => format!("r{place}.size"),
         Op::Read(place) => format!("*r{place}"),
+        Op::Get(place, number) => {
+            let Type::Struct(name) = target(place) else { unreachable!("only a structure has a field") };
+            format!("r{place}->mend_{}", structs[&**name][*number].name)
+        }
         Op::Address(slot) if *slot < f.params || f.slots[*slot].ty.any_length().is_some() => format!("s{slot}"),
         Op::Address(slot) => format!("&s{slot}"),
         Op::Result => "result".into(),

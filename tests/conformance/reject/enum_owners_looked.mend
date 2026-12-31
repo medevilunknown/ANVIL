@@ -1,0 +1,42 @@
+struct Text { bytes: [u8], used: i64 }
+enum Line { text(bytes: [u8], n: i64), long(all: Text), end }
+struct Holder { line: Line, n: i64 }
+
+fn take(move bytes: [u8]) { }
+fn change(mut bytes: [u8]) { }
+fn give(move line: Line) { }
+fn reset(mut line: Line) { line = Line.end }
+fn made() -> Line { return Line.end }
+
+fn looks(line: Line, mut other: Line) -> Line {
+    match line { text(bytes, n) { take(move bytes) } else { } }
+    match other { text(bytes, n) { other = Line.end } end { other = Line.end } else { } }
+    match made() { text(bytes, n) { take(move bytes) } else { } }
+    match line { long(all) { return Line.long(all: all) } else { } }
+    return line
+}
+
+fn main() {
+    let mut line = Line.text(bytes: new [2 of u8(1)], n: 2)
+    match line {
+        text(bytes, n) {
+            take(bytes)
+            bytes[0] = u8(1)
+            change(mut bytes)
+            let mine = bytes
+            line = Line.end
+            reset(mut line)
+            give(move line)
+            let copy = new bytes
+        }
+        long(all) { all.used = 1 let mine = all.bytes }
+        end { line = made() }
+    }
+    let mut h = Holder(line: made(), n: 1)
+    match h.line { text(bytes, n) { h.n = 2 h.line = Line.end } else { h.n = 3 } }
+    match line { text(bytes, n) { bytes = new [1 of u8(1)] } else { } }
+}
+
+fn back(move line: Line) -> Line {
+    match line { text(bytes, n) { return line } else { return line } }
+}

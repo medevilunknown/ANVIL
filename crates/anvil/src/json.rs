@@ -207,7 +207,8 @@ fn ir_block(block: &ir::Block) -> String {
             Op::Const(Constant::Bool(value)) => value.to_string(),
             Op::Const(Constant::Str(value)) => quote(value),
             Op::Load(slot) | Op::Store(slot, _) | Op::Address(slot) | Op::Take(slot) | Op::Free(slot) => slot.to_string(),
-            Op::Part(_, number) | Op::Put(_, number, _) | Op::Standard(_, number) | Op::OpenFile(_, _, number) => number.to_string(),
+            Op::Part(_, number) | Op::Put(_, number, _) | Op::Get(_, number) | Op::Empty(_, number) | Op::Standard(_, number)
+            | Op::OpenFile(_, _, number) => number.to_string(),
             Op::Call(name, _) | Op::Foreign(name, _) => quote(name),
             Op::Expect(_, Some((op, ..))) => quote(op.name()),
             _ => "null".into(),

@@ -1,0 +1,37 @@
+enum Line { text(bytes: [u8], n: i64), end }
+enum State { start, inside }
+enum Found { at(place: i64), nothing }
+struct Holder { line: Line }
+
+fn take(move bytes: [u8]) { }
+fn made() -> Line { return Line.end }
+
+fn lent(line: Line) {
+    match move line { else { } }
+}
+
+fn main() {
+    let line = made()
+    match move line { text(bytes, n) { take(move bytes) print(bytes.len) } end { match line { else { } } } }
+    match line { else { } }
+    let state = State.start
+    match move state { else { } }
+    let found = Found.nothing
+    match move found { else { } }
+    let h = Holder(line: made())
+    match move h.line { else { } }
+    let again = made()
+    let mut i = 0
+    while i < 2 {
+        match move again { text(bytes, n) { take(move bytes) } end { } }
+        i = i + 1
+    }
+    let last = made()
+    match move last { text(bytes, n) { bytes[0] = u8(1) n = 2 let mut mine = move bytes mine[0] = u8(1) } end { } }
+    let owned = Line.text(bytes: new [1 of u8(1)], n: 1)
+    let other = owned
+    if owned == other { }
+    let all = [2 of Line.end]
+    let bytes = new [1 of u8(1)]
+    let twice = Line.text(n: 1, bytes: bytes)
+}
