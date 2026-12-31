@@ -191,7 +191,7 @@ fn main() {
 }
 ```
 
-This prints `not there`. The place is only reachable in the block for `at`, so nobody can use it by mistake when there is none. A field of a case cannot be an array without a fixed length yet.
+This prints `not there`. The place is only reachable in the block for `at`, so nobody can use it by mistake when there is none.
 
 A case can also own an array. `match` looks at it, and `match move` takes it:
 
