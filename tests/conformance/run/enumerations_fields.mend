@@ -1,0 +1,100 @@
+enum Color { red, green }
+struct P { x: i64, y: i64 }
+enum Shape { circle(r: f64), box(at: P, size: [3 of i64]), named(name: str, color: Color), none, line(a: i64, b: i64) }
+struct Holder { shape: Shape, n: i64 }
+enum Found { at(place: i64), nothing }
+
+fn find(numbers: [i64], wanted: i64) -> Found {
+    let mut i = 0
+    while i < numbers.len {
+        if numbers[i] == wanted { return Found.at(place: i) }
+        i = i + 1
+    }
+    return Found.nothing
+}
+fn show(shape: Shape) {
+    match shape {
+        circle(r) { print(r) }
+        box(size, at) { print(at.x) print(size[2]) }
+        named(name, color) { print(name) print(color == Color.green) }
+        none { print("none") }
+        line(a, b) { print(a - b) }
+    }
+}
+fn turn(mut shape: Shape) {
+    match shape {
+        line(a, b) { shape = Shape.line(a: b, b: a) print(a) }
+        circle(r) { shape = Shape.none print(r) }
+        else { }
+    }
+}
+// A case with an enumeration that has fields itself, and one with the same type twice.
+enum Step { go(shape: Shape, found: Found), swap(first: Shape, second: Shape), stop }
+
+fn walk(steps: [Step]) -> i64 {
+    let mut i = 0
+    while i < steps.len {
+        match steps[i] {
+            go(shape, found) {
+                show(shape)
+                match found {
+                    at(place) { return place }
+                    nothing { i = i + 1 }
+                }
+            }
+            swap(first, second) { show(second) show(first) i = i + 1 }
+            stop { return -1 }
+        }
+    }
+    return -2
+}
+
+// What a block got does not change with the value it came from.
+fn keep(mut step: Step) {
+    match step {
+        swap(first, second) {
+            step = Step.swap(first: second, second: first)
+            show(first)
+            step = Step.stop
+            show(second)
+        }
+        else { }
+    }
+}
+
+// The value is made once, and only one block runs.
+fn loud(n: i64) -> Found {
+    print(n)
+    if n > 1 { return Found.at(place: n) }
+    return Found.nothing
+}
+
+fn main() {
+    match find([10, 20, 30], 20) { at(place) { print(place) } nothing { print("no") } }
+    match find([10, 20, 30], 25) { at(place) { print(place) } nothing { print("no") } }
+    let mut all = [5 of Shape.none]
+    all[1] = Shape.circle(r: 1.5)
+    all[2] = Shape.box(at: P(x: 1, y: 2), size: [7, 8, 9])
+    all[3] = Shape.named(color: Color.green, name: "hi")
+    all[4] = Shape.line(a: 5, b: 3)
+    turn(mut all[4])
+    turn(mut all[1])
+    let mut i = 0
+    while i < all.len { show(all[i]) i = i + 1 }
+    let mut h = Holder(shape: all[2], n: 1)
+    show(h.shape)
+    h.shape = Shape.line(b: 1, a: 2)
+    show(h.shape)
+    show(Shape.circle(r: 2.0))
+
+    let circle = Shape.circle(r: 0.5)
+    print(walk([Step.swap(first: circle, second: Shape.none), Step.go(shape: circle, found: loud(7)), Step.stop]))
+    print(walk([Step.go(found: Found.nothing, shape: Shape.none), Step.stop]))
+    print(walk([Step.go(found: loud(1), shape: Shape.none)]))
+    let mut step = Step.swap(first: circle, second: Shape.line(a: 1, b: 1))
+    keep(mut step)
+    match step { stop { print("stop") } else { print("other") } }
+    let copies = new [3 of Found.at(place: 4)]
+    match copies[2] { at(place) { let mut mine = place mine = mine + 1 print(mine) } else { } }
+    match loud(3) { nothing { } else { print("found") } }
+}

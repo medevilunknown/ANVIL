@@ -1,6 +1,6 @@
 //! Recursive descent parser, mirroring compiler/parsing.py.
 
-use crate::ast::{Arm, Block, Enum, Expr, ExprKind, Extern, Function, Import, Imported, Init, Name, Param, Program, Stmt, StmtKind, Struct, TypeNode};
+use crate::ast::{Arm, Block, Case, Enum, Expr, ExprKind, Extern, Function, Import, Imported, Init, Name, Param, Program, Stmt, StmtKind, Struct, TypeNode};
 use crate::lexer::{tokenize, Kind, Token};
 use crate::source::{in_library, package, Diagnostic, Source, Span};
 
@@ -18,7 +18,6 @@ const LEVELS: [&[&str]; 5] = [
 const COMPARISON: usize = 2;
 /// Two arrays of this size already exceed the usual stack.
 const MAX_LENGTH: u32 = 1 << 24;
-const NO_FIELDS: &str = "a case cannot have fields yet";
 const LITERAL_LENGTH: &str = "the length of an array must be an integer literal";
 const NOT_PUBLIC: &str = "a C function is private to its file, write a pub fn that calls it";
 
@@ -272,7 +271,7 @@ impl Parser {
     fn signature(&mut self) -> Parsed<(Name, Vec<Param>, Span, Option<TypeNode>)> {
         let name = self.name()?;
         self.expect("(")?;
-        let params = self.declarations(")")?;
+        let params = self.declarations(")", true)?;
         let end = self.expect(")")?;
         let result = if self.accept("->") { Some(self.ty()?) } else { None };
         Ok((name, params, end, result))
@@ -287,7 +286,7 @@ impl Parser {
         if self.at("}") {
             return self.fail("a structure needs at least one field");
         }
-        let fields = self.declarations("}")?;
+        let fields = self.declarations("}", false)?;
         let end = self.expect("}")?;
         Ok(Struct { span: start.to(end), public, name, fields })
     }
@@ -303,10 +302,16 @@ impl Parser {
         }
         let mut cases = Vec::new();
         while !self.at("}") {
-            cases.push(self.name()?);
-            if self.at("(") {
-                return self.fail(NO_FIELDS);
+            let name = self.name()?;
+            let (mut span, mut fields) = (name.span, Vec::new());
+            if self.accept("(") {
+                if self.at(")") {
+                    return self.fail("a case without fields has no parentheses");
+                }
+                fields = self.declarations(")", false)?;
+                span = span.to(self.expect(")")?);
             }
+            cases.push(Case { span, name, fields });
             if !self.accept(",") {
                 break;
             }
@@ -315,12 +320,12 @@ impl Parser {
         Ok(Enum { span: start.to(end), public, name, cases })
     }
 
-    /// Names with their types, up to a closing token.
-    fn declarations(&mut self, end: &str) -> Parsed<Vec<Param>> {
+    /// Names with their types, up to a closing token. Those of a function can be marked with mut or move.
+    fn declarations(&mut self, end: &str, marked: bool) -> Parsed<Vec<Param>> {
         let mut found = Vec::new();
         while !self.at(end) {
-            let mutable = end == ")" && self.accept("mut");
-            let taken = end == ")" && !mutable && self.accept("move");
+            let mutable = marked && self.accept("mut");
+            let taken = marked && !mutable && self.accept("move");
             let name = self.name()?;
             self.expect(":")?;
             let ty = self.ty()?;
@@ -453,7 +458,7 @@ impl Parser {
         }
         if let Some(name) = self.accept_name() {
             if self.at("(") {
-                let (call, _) = self.call(name)?;
+                let (call, _) = self.call(name, None)?;
                 if matches!(call.kind, ExprKind::Make { .. }) {
                     return Err(Diagnostic::new("E0100", call.span, "a value is not a statement"));
                 }
@@ -461,7 +466,7 @@ impl Parser {
             }
             if self.at("[") || self.at(".") {
                 let root = Expr { span: name.span, kind: ExprKind::Name(name.text) };
-                let (place, _) = self.postfix(root, 1)?;
+                let (place, _) = self.postfix(root, 1, false)?;
                 self.expect("=")?;
                 let value = self.given()?;
                 return Ok(Stmt { span: start.to(value.span), kind: StmtKind::AssignPlace { place, value } });
@@ -511,15 +516,29 @@ impl Parser {
             if self.at(".") {
                 return self.fail("in a match, a case is written without its type");
             }
-            if self.at("(") {
-                return self.fail(NO_FIELDS);
-            }
+            let parts = if self.accept("(") { self.parts()? } else { Vec::new() };
             let body = self.block()?;
-            arms.push(Arm { span: name.span.to(body.span), name, body });
+            arms.push(Arm { span: name.span.to(body.span), name, parts, body });
         }
         let end = self.expect("}")?;
         self.leave();
         Ok(Stmt { span: start.to(end), kind: StmtKind::Match { value, arms, otherwise } })
+    }
+
+    /// The fields of a case in a match, after the opening parenthesis.
+    fn parts(&mut self) -> Parsed<Vec<Name>> {
+        let mut parts = Vec::new();
+        while parts.is_empty() || !self.at(")") {
+            parts.push(self.name()?);
+            if self.at(":") {
+                return self.fail("in a match, the fields of a case are written without values");
+            }
+            if !self.accept(",") {
+                break;
+            }
+        }
+        self.expect(")")?;
+        Ok(parts)
     }
 
     // Expression methods return the node and its tree depth. Operator chains build
@@ -572,7 +591,7 @@ impl Parser {
             Kind::Fixed("new") => return self.new_array(),
             _ => {
                 let (node, depth) = self.primary()?;
-                return self.postfix(node, depth);
+                return self.postfix(node, depth, true);
             }
         };
         self.at += 1;
@@ -603,7 +622,7 @@ impl Parser {
         if matches!(node.kind, ExprKind::New { .. }) {
             return Ok((node, depth));
         }
-        let (node, depth) = self.postfix(node, depth)?;
+        let (node, depth) = self.postfix(node, depth, true)?;
         if depth >= MAX_DEPTH {
             return self.too_deep(start);
         }
@@ -611,7 +630,8 @@ impl Parser {
         Ok((Expr { span, kind: ExprKind::New { length: None, value: Box::new(node) } }, depth + 1))
     }
 
-    fn postfix(&mut self, mut node: Expr, mut depth: usize) -> Parsed<(Expr, usize)> {
+    /// The parts of a value. With `made`, it can also be a new value of a case with fields.
+    fn postfix(&mut self, mut node: Expr, mut depth: usize, made: bool) -> Parsed<(Expr, usize)> {
         loop {
             let base = node.span;
             if self.at("[") {
@@ -622,6 +642,10 @@ impl Parser {
             } else if self.accept(".") {
                 let Some(name) = self.accept_name() else { return self.fail("expected the name of a field") };
                 let owner = if let ExprKind::Name(name) = &node.kind { Some(name.clone()) } else { None };
+                if let (true, Some(text)) = (made && self.at("("), &owner) {
+                    (node, depth) = self.call(Name { text: text.clone(), span: base }, Some(name))?;
+                    continue;
+                }
                 node = Expr { span: base.to(name.span), kind: ExprKind::Field { base: Box::new(node), name, owner } };
                 depth += 1;
             } else {
@@ -646,7 +670,7 @@ impl Parser {
         let span = self.span();
         if let Some(name) = self.accept_name() {
             if self.at("(") {
-                return self.call(name);
+                return self.call(name, None);
             }
             return Ok((Expr { span, kind: ExprKind::Name(name.text) }, 1));
         }
@@ -742,7 +766,7 @@ impl Parser {
                 "expected the variable to give away after move"
             });
         };
-        let (place, depth) = self.postfix(Expr { span, kind: ExprKind::Name(name.text) }, 1)?;
+        let (place, depth) = self.postfix(Expr { span, kind: ExprKind::Name(name.text) }, 1, false)?;
         if depth >= MAX_DEPTH {
             return self.too_deep(start);
         }
@@ -751,11 +775,15 @@ impl Parser {
         Ok((Expr { span, kind }, depth + 1))
     }
 
-    fn call(&mut self, name: Name) -> Parsed<(Expr, usize)> {
+    fn call(&mut self, name: Name, case: Option<Name>) -> Parsed<(Expr, usize)> {
         self.enter()?;
         self.expect("(")?;
         let named = matches!(self.tokens[self.at].kind, Kind::Name(_))
             && matches!(self.tokens[self.at + 1].kind, Kind::Fixed(":"));
+        if let (Some(case), false) = (&case, named) {
+            let message = format!("expected the name of a field and :, as in {}.{}(field: 1)", name.text, case.text);
+            return self.fail(message);
+        }
         let (mut args, mut fields, mut depth) = (Vec::new(), Vec::new(), 0);
         while !self.at(")") {
             let field = if named { Some(self.name()?) } else { None };
@@ -778,7 +806,7 @@ impl Parser {
             return self.too_deep(name.span);
         }
         let span = name.span.to(end);
-        let kind = if named { ExprKind::Make { name, fields } } else { ExprKind::Call { name, args } };
+        let kind = if named { ExprKind::Make { name, case: case.map(Box::new), fields } } else { ExprKind::Call { name, args } };
         Ok((Expr { span, kind }, depth + 1))
     }
 }

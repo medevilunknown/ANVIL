@@ -1,0 +1,17 @@
+enum Found { at(place: i64, sure: bool), nothing }
+struct Point { x: i64, y: i64 }
+
+fn main() {
+    let a = Found.at(place: 1)
+    let b = Found.at(place: true, sure: true, sure: false)
+    let c = Found.at(plase: 1, sure: true)
+    let d = Found.at
+    let e = Found.nothing(place: 1)
+    let f = Found.ad(place: 1, sure: true)
+    let g = Point.at(x: 1)
+    let h = main.at(x: 1)
+    let i = a.at(place: 1)
+    let j = Lost.at(place: 1)
+    let k = Found(place: 1)
+    let l: i64 = Found.at(place: 1, sure: true)
+}

@@ -120,7 +120,12 @@ t.mend:2:12: error[E0001]: Mend has no semicolons, remove it
             'match d { a { } a { } else { } }': 'a was handled before, so this never runs',
             'match d { a { } b { } long { } else { } }': 'every case is handled, so this else never runs',
             'match d { a { } b { } lon { } }': 'D has no case lon, did you mean long?',
-            'match d { a(x) { } }': 'a case cannot have fields yet',
+            'match d { a(x) { } else { } }': 'a has no fields',
+            'match d { a() { } }': 'expected identifier',
+            'match d { a(x: 1) { } }': 'in a match, the fields of a case are written without values',
+            'let e = D.a(1)': 'expected the name of a field and :, as in D.a(field: 1)',
+            'let e = D.a()': 'expected the name of a field and :, as in D.a(field: 1)',
+            'let e = D.a(x: 1)': 'a has no fields, write D.a',
             'match d { D.a { } }': 'in a match, a case is written without its type',
             'match d { 1 { } }': 'expected the name of a case, else or }',
             'match 1 { a { } }': 'match takes a value of an enumeration, found i64',
@@ -135,6 +140,50 @@ t.mend:2:12: error[E0001]: Mend has no semicolons, remove it
         }.items():
             with self.subTest(body):
                 self.assertEqual(self.rejection('enum D { a, b, long } enum E { a } fn main() { let d = D.a ' + body + ' }').message, message)
+
+    def test_messages_about_cases_with_fields(self):
+        for body, message in {
+            'let e = F.at(p: 1)': 'at also needs q',
+            'let e = F.at(p: 1, q: 2, p: 3)': 'p is given twice',
+            'let e = F.at(p: 1, r: 2)': 'at has no field r',
+            'let e = F.at': 'at has fields, write F.at(p: ..., ...)',
+            'let e = F(p: 1)': 'F is an enumeration, write F.at(p: ..., ...)',
+            'let e = f.at(p: 1)': 'f is a variable, and only an enumeration has cases',
+            'let e = main.at(p: 1)': 'main is a function, and only an enumeration has cases',
+            'let e = S.at(p: 1)': 'S is a structure, write S(a: ...)',
+            'let e = G.at(p: 1)': 'unknown enumeration G',
+            'match f { at(p) { } no { } }': 'at also has q, write at(p, q)',
+            'match f { at { } no { } }': 'at also has p, q, write at(p, q)',
+            'match f { at(p, r) { } no { } }': 'at has no field r',
+            'match f { at(p, q) { p = 1 } no { } }': 'cannot assign to immutable binding p',
+            'match f { at(p, q) { } no { print(p) } }': 'unknown binding p',
+            'print(f.p)': 'the fields of a case are only reachable in a match',
+            'print(f == F.no)': 'F has cases with fields, so it cannot be compared, use match',
+            'print(f)': 'print takes a number, bool or str, found F',
+            'F.at(p: 1, q: 2)': 'expected =',
+        }.items():
+            with self.subTest(body):
+                text = 'enum F { at(p: i64, q: i64), no } struct S { a: i64 } fn main() { let f = F.no ' + body + ' }'
+                self.assertEqual(self.rejection(text).message, message)
+        for text, message in {
+            'enum A { a() }': 'a case without fields has no parentheses',
+            'enum A { a(mut b: i64) }': 'expected identifier',
+            'enum A { a(b: i64, b: i64) }': 'duplicate field b',
+            'enum A { a(b: [i64]) }': 'a case cannot own an array yet',
+            'enum A { a(b: S) } struct S { c: [i64] }': 'a case cannot own an array yet',
+            'import File from system enum A { a(b: File) }': 'a case cannot have a file yet',
+            'enum A { a(b: A) }': 'A contains itself',
+            'enum A { a(b: S) } struct S { a: [2 of A] }': 'S contains itself',
+            'enum A { a(b: [16777216 of [3 of i64]]) }': '[16777216 of [3 of i64]] needs more than 268435456 bytes',
+        }.items():
+            with self.subTest(text):
+                self.assertEqual(self.rejection(text + ' fn main() {}').message, message)
+
+    def test_cases_share_places_of_the_same_type(self):
+        found = module('enum D { x } enum F { a(p: i64, q: D, r: i64), b(s: f64), c(t: i64, u: u8, v: u8), d } fn main() { let f = F.d }')
+        self.assertEqual([(slot.name, slot.ty) for slot in found.structs[0].fields],
+                         [('case', 'u8'), ('field1', 'i64'), ('field2', 'u8'), ('field3', 'i64'), ('field4', 'f64'), ('field5', 'u8')])
+        ir.validate(found)
 
     def test_an_enumeration_is_a_byte(self):
         found = module('enum D { a, b } struct S { d: D, all: [3 of D] } fn f(d: [D]) -> D { return d[0] } fn main() { let d = [D.a, D.b] f(d) }')

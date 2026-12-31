@@ -1,0 +1,21 @@
+enum Found { at(place: i64, sure: bool), nothing }
+
+fn look(found: Found, place: i64) {
+    match found {
+        at(place, sure) { }
+        nothing { }
+    }
+}
+
+fn main() {
+    let found = Found.at(place: 1, sure: true)
+    match found { at(place) { } nothing { } }
+    match found { at { } nothing { } }
+    match found { at(plase, sure) { plase = 1 } nothing { } }
+    match found { at(sure, place, sure) { } nothing(sure) { } }
+    match found { at(sure, place) { place = 2 } nothing { print(place) } }
+    match found { at(place, sure) { match found { at(sure, place) { } nothing { } } } else { } }
+    print(found.place)
+    print(found == Found.nothing)
+    print(found)
+}

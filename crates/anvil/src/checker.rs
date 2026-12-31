@@ -8,8 +8,8 @@ use std::rc::Rc;
 
 use crate::ast::{Arm, Block, Enum, Expr, ExprKind, Extern, Function, Init, Name, Param, Program, Stmt, StmtKind, Struct, TypeNode};
 use crate::effects::Effect;
-use crate::layout::{measure, measure_struct, Measure, Sizes, Type, LIMIT, MOST_CASES, MOST_OWNED, SQUARE_ROOT};
-use crate::modules::{nearest, EXPECT, FILE, IS_OPEN, OPENING, PROBLEM, READ, STANDARD, STOP, WRITE};
+use crate::layout::{measure, measure_struct, shared, Measure, Sizes, Type, LIMIT, MOST_CASES, MOST_OWNED, SQUARE_ROOT};
+use crate::modules::{nearest, plain, EXPECT, FILE, IS_OPEN, OPENING, PROBLEM, READ, STANDARD, STOP, WRITE};
 use crate::parser::MAX_DEPTH;
 use crate::source::{Diagnostic, Span};
 
@@ -71,8 +71,9 @@ pub fn check(program: &Program) -> Result<Facts, Vec<Diagnostic>> {
         }
         Some(_) => {}
     }
-    let enums: Vec<_> = program.enums.iter().map(|node| report.enumeration(node)).collect();
-    let structs = report.structures(&program.structs);
+    report.composite = program.enums.iter().map(Enum::is_composite).collect();
+    let mut enums: Vec<_> = program.enums.iter().map(|node| report.enumeration(node)).collect();
+    let structs = report.structures(&program.structs, &mut enums);
     // Signatures first, so calls may refer to functions defined later.
     let written = program.functions.iter().map(|f| (&f.name, f.test, &f.params, &f.result));
     let functions: Vec<Signature> = written
@@ -164,6 +165,8 @@ struct Report<'a> {
     errors: Vec<Diagnostic>,
     /// None for a duplicate name, because a use may mean either one.
     names: HashMap<&'a str, Option<Item>>,
+    /// Whether each enumeration has a case with fields. Its type is that of a structure then.
+    composite: Vec<bool>,
     sizes: Sizes,
     /// How many arrays and files each structure owns, for those that own any.
     owned: HashMap<Rc<str>, usize>,
@@ -179,6 +182,8 @@ struct Enumeration<'a> {
     name: &'a Name,
     /// Each case once, in order, with its number.
     cases: Vec<(&'a str, usize)>,
+    /// The fields of every case, by its number.
+    parts: Vec<Structure<'a>>,
 }
 
 impl Enumeration<'_> {
@@ -187,8 +192,12 @@ impl Enumeration<'_> {
     }
 }
 
+/// A structure, or a case of an enumeration.
 struct Structure<'a> {
-    name: &'a Name,
+    name: &'a str,
+    /// Where it is defined.
+    span: Span,
+    nodes: &'a [Param],
     /// Each name once, in order.
     fields: Vec<(&'a str, Known)>,
     /// Where each name is in fields.
@@ -198,9 +207,30 @@ struct Structure<'a> {
 }
 
 impl Structure<'_> {
-    fn forget(&mut self, node: &Struct, at: usize) {
+    fn forget(&mut self, at: usize) {
         self.written[at] = None;
-        self.fields[self.index[node.fields[at].name.as_str()]].1 = None;
+        self.fields[self.index[self.nodes[at].name.as_str()]].1 = None;
+    }
+
+    /// How a value is written, given the name to use.
+    fn example(&self, name: &str) -> String {
+        let more = if self.nodes.len() > 1 { ", ..." } else { "" };
+        self.nodes.first().map_or(name.into(), |field| format!("{name}({}: ...{more})", field.name))
+    }
+}
+
+/// What is measured as one: a structure, or an enumeration with a part for each case.
+struct Whole<'a> {
+    name: &'a Name,
+    is_enum: bool,
+    parts: Vec<Structure<'a>>,
+}
+
+impl Whole<'_> {
+    /// All fields, each as the number of its part and its number there.
+    fn fields(&self) -> Vec<(usize, usize)> {
+        let parts = self.parts.iter().enumerate();
+        parts.flat_map(|(part, found)| (0..found.nodes.len()).map(move |at| (part, at))).collect()
     }
 }
 
@@ -261,18 +291,23 @@ impl<'a> Report<'a> {
     fn enumeration(&mut self, node: &'a Enum) -> Enumeration<'a> {
         let (mut cases, mut spans) = (Vec::new(), HashMap::new());
         for (number, case) in node.cases.iter().enumerate() {
-            if let Some(earlier) = spans.get(&*case.text) {
-                let error = Diagnostic::new("E0201", case.span, format!("duplicate case {}", case.text));
+            if let Some(earlier) = spans.get(&*case.name.text) {
+                let error = Diagnostic::new("E0201", case.span, format!("duplicate case {}", case.name.text));
                 self.add(error.note(*earlier, "first declared here"));
                 continue;
             }
-            spans.insert(&*case.text, case.span);
-            cases.push((&*case.text, number));
+            spans.insert(&*case.name.text, case.span);
+            cases.push((&*case.name.text, number));
         }
+        let parts = node.cases.iter().map(|case| self.fields(&case.name.text, case.span, &case.fields)).collect();
         if node.cases.len() > MOST_CASES {
             self.fail("E0306", node.name.span, format!("{} has more than {MOST_CASES} cases", node.name.text));
         }
-        Enumeration { name: &node.name, cases }
+        Enumeration { name: &node.name, cases, parts }
+    }
+
+    fn enum_type(&self, at: usize, name: &str) -> Type {
+        if self.composite[at] { Type::Struct(name.into()) } else { Type::Enum(name.into()) }
     }
 
     fn only_files(&self, ty: &Type) -> bool {
@@ -325,38 +360,55 @@ impl<'a> Report<'a> {
         }
     }
 
-    /// Resolve the types of all fields and measure each structure after those inside it.
-    fn structures(&mut self, nodes: &'a [Struct]) -> Vec<Structure<'a>> {
-        let mut structs = Vec::new();
-        for node in nodes {
-            let mut found =
-                Structure { name: &node.name, fields: Vec::new(), index: HashMap::new(), written: Vec::new() };
-            let mut spans = Vec::new();
-            for field in &node.fields {
-                let ty = self.written(&field.ty);
-                found.written.push(ty.clone());
-                let Some(&earlier) = found.index.get(field.name.as_str()) else {
-                    found.index.insert(&field.name, found.fields.len());
-                    found.fields.push((&field.name, ty));
-                    spans.push(field.name_span());
-                    continue;
-                };
-                self.add(
-                    Diagnostic::new("E0201", field.name_span(), format!("duplicate field {}", field.name))
-                        .note(spans[earlier], "first declared here"),
-                );
-                let known = &mut found.fields[earlier].1;
-                if *known != ty {
-                    *known = None;
-                }
+    /// Resolve the types of the fields of a structure or a case.
+    fn fields(&mut self, name: &'a str, span: Span, nodes: &'a [Param]) -> Structure<'a> {
+        let mut found = Structure { name, span, nodes, fields: Vec::new(), index: HashMap::new(), written: Vec::new() };
+        let mut spans = Vec::new();
+        for field in nodes {
+            let ty = self.written(&field.ty);
+            found.written.push(ty.clone());
+            let Some(&earlier) = found.index.get(field.name.as_str()) else {
+                found.index.insert(&field.name, found.fields.len());
+                found.fields.push((&field.name, ty));
+                spans.push(field.name_span());
+                continue;
+            };
+            self.add(
+                Diagnostic::new("E0201", field.name_span(), format!("duplicate field {}", field.name))
+                    .note(spans[earlier], "first declared here"),
+            );
+            let known = &mut found.fields[earlier].1;
+            if *known != ty {
+                *known = None;
             }
-            structs.push(found);
         }
+        found
+    }
+
+    /// Measure each structure and each enumeration with fields after those inside it.
+    fn structures(&mut self, nodes: &'a [Struct], enums: &mut [Enumeration<'a>]) -> Vec<Structure<'a>> {
+        let mut wholes = Vec::new();
+        for node in nodes {
+            let part = self.fields(&node.name.text, node.name.span, &node.fields);
+            wholes.push(Whole { name: &node.name, is_enum: false, parts: vec![part] });
+        }
+        // Where each enumeration with fields is among them.
+        let mut places = HashMap::new();
+        for (at, found) in enums.iter_mut().enumerate().filter(|(at, _)| self.composite[*at]) {
+            places.insert(at, wholes.len());
+            wholes.push(Whole { name: found.name, is_enum: true, parts: std::mem::take(&mut found.parts) });
+        }
+        let fields: Vec<_> = wholes.iter().map(Whole::fields).collect();
+        let place = |item| match item {
+            Some(Some(Item::Struct(at))) => Some(at),
+            Some(Some(Item::Enum(at))) => places.get(&at).copied(),
+            _ => None,
+        };
         // Without recursion, because a chain of structures can be long.
         let mut open = HashSet::new();
-        for root in 0..nodes.len() {
-            let name = nodes[root].name.text.as_str();
-            let registered = matches!(self.names.get(name), Some(Some(Item::Struct(at))) if *at == root);
+        for root in 0..wholes.len() {
+            let name = wholes[root].name.text.as_str();
+            let registered = place(self.names.get(name).copied()) == Some(root);
             if !registered || self.sizes.contains_key(name) {
                 continue;
             }
@@ -365,60 +417,79 @@ impl<'a> Report<'a> {
             while let Some((at, next)) = stack.last_mut() {
                 let (at, field) = (*at, *next);
                 *next += 1;
-                if field == nodes[at].fields.len() {
-                    let measure = self.measured(&nodes[at], &mut structs[at]);
-                    self.sizes.insert(nodes[at].name.text.as_str().into(), measure);
+                let Some(&(part, field)) = fields[at].get(field) else {
+                    let measure = self.measured(&mut wholes[at], &fields[at]);
+                    self.sizes.insert(wholes[at].name.text.as_str().into(), measure);
                     open.remove(&at);
                     stack.pop();
                     continue;
-                }
-                let inside = structs[at].written[field].as_ref().map(|ty| ty.any_length().unwrap_or(ty).innermost());
-                let Some(Type::Struct(inner)) = inside else { continue };
-                let Some(Some(Item::Struct(inside))) = self.names.get(&**inner).copied() else {
-                    unreachable!("a resolved name is a structure")
                 };
+                let holder = &mut wholes[at].parts[part];
+                let inside = holder.written[field].as_ref().map(|ty| ty.any_length().unwrap_or(ty).innermost());
+                let Some(Type::Struct(inner)) = inside else { continue };
+                let inside = place(self.names.get(&**inner).copied()).expect("a resolved name is a structure");
                 if open.contains(&inside) {
                     let message = format!("{inner} contains itself");
-                    self.fail("E0208", nodes[at].fields[field].ty.span(), message);
-                    structs[at].forget(&nodes[at], field);
+                    self.fail("E0208", holder.nodes[field].ty.span(), message);
+                    holder.forget(field);
                 } else if !self.sizes.contains_key(inner) {
                     open.insert(inside);
                     stack.push((inside, 0));
                 }
             }
         }
-        structs
+        let mut rest = wholes.split_off(nodes.len());
+        for (at, place) in places {
+            enums[at].parts = std::mem::take(&mut rest[place - nodes.len()].parts);
+        }
+        wholes.into_iter().flat_map(|whole| whole.parts).collect()
     }
 
-    /// What a structure needs. Fields that were reported do not count.
-    fn measured(&mut self, node: &Struct, found: &mut Structure) -> Measure {
-        for (at, field) in node.fields.iter().enumerate() {
-            if found.written[at].is_some() && self.sized(found.written[at].clone(), field.ty.span()).is_none() {
-                found.forget(node, at);
+    /// What a structure needs, given all its fields. Those that were reported do not count.
+    fn measured(&mut self, whole: &mut Whole, fields: &[(usize, usize)]) -> Measure {
+        let name = whole.name;
+        for (part, at) in fields {
+            let holder = &mut whole.parts[*part];
+            let Some(ty) = holder.written[*at].clone() else { continue };
+            let span = holder.nodes[*at].ty.span();
+            let fits = self.sized(Some(ty.clone()), span).is_some();
+            let owns = whole.is_enum && self.owns(&ty);
+            if fits && owns {
+                let what = if self.only_files(&ty) { "have a file" } else { "own an array" };
+                self.fail("E0311", span, format!("a case cannot {what} yet"));
+            }
+            if !fits || owns {
+                holder.forget(*at);
             }
         }
-        if found.written.iter().flatten().any(|ty| self.has_enum(ty)) {
-            self.with_enum.insert(node.name.text.as_str().into());
+        let types: Vec<_> = whole.parts.iter().flat_map(|part| part.written.iter().flatten()).collect();
+        if whole.is_enum || types.iter().any(|ty| self.has_enum(ty)) {
+            self.with_enum.insert(name.text.as_str().into());
         }
-        let types = found.written.iter().flatten();
-        let owned: usize = types.map(|ty| match ty {
+        let owned: usize = types.iter().map(|ty| match ty {
             Type::Any(_) | Type::File => 1,
             Type::Struct(name) => self.owned.get(name).copied().unwrap_or(0),
             _ => 0,
         }).sum();
         if owned > MOST_OWNED {
-            self.fail("E0306", node.name.span, format!("{} owns more than {MOST_OWNED} arrays and files", node.name.text));
+            self.fail("E0306", name.span, format!("{} owns more than {MOST_OWNED} arrays and files", name.text));
         } else if owned > 0 {
-            self.owned.insert(node.name.text.as_str().into(), owned);
-            if found.written.iter().flatten().filter(|ty| self.owns(ty)).all(|ty| self.only_files(ty)) {
-                self.only_files.insert(node.name.text.as_str().into());
+            self.owned.insert(name.text.as_str().into(), owned);
+            if types.iter().filter(|ty| self.owns(ty)).all(|ty| self.only_files(ty)) {
+                self.only_files.insert(name.text.as_str().into());
             }
-            if found.written.iter().flatten().any(|ty| self.with_file(ty)) {
-                self.with_file.insert(node.name.text.as_str().into());
+            if types.iter().any(|ty| self.with_file(ty)) {
+                self.with_file.insert(name.text.as_str().into());
             }
         }
-        let measure = measure_struct(found.written.iter().flatten(), &self.sizes);
-        if self.within_limits(&node.name.text, measure, node.name.span) {
+        let measure = if whole.is_enum {
+            let none = HashSet::new();
+            let types = |part: &Structure| part.fields.iter().flat_map(|(_, ty)| ty).map(|ty| ty.in_ir(&none)).collect();
+            measure_struct(shared(&whole.parts.iter().map(types).collect::<Vec<_>>()).0.iter(), &self.sizes)
+        } else {
+            measure_struct(types.into_iter(), &self.sizes)
+        };
+        if self.within_limits(&name.text, measure, name.span) {
             measure
         } else {
             Measure { size: 0, align: 1, depth: 0 }
@@ -473,7 +544,7 @@ impl<'a> Report<'a> {
                 _ if Type::scalar(text).is_some() => Type::scalar(text),
                 _ if text == FILE => Some(Type::File),
                 Some(Some(Item::Struct(_))) => Some(Type::Struct(text.as_str().into())),
-                Some(Some(Item::Enum(_))) => Some(Type::Enum(text.as_str().into())),
+                Some(Some(Item::Enum(at))) => Some(self.enum_type(*at, text)),
                 Some(None) => None,
                 _ => {
                     self.fail("E0205", *span, format!("unknown type {text}, expected i64, f64, u8, bool, str, a structure or an enumeration"));
@@ -562,6 +633,8 @@ struct Binding {
     taken: bool,
     /// Whether its type is for an array of any length, or for a structure with one.
     owning: bool,
+    /// Whether a match took it from a case.
+    field: bool,
 }
 
 impl Binding {
@@ -597,7 +670,7 @@ impl<'a, 'f> Checker<'a, 'f> {
         self.gone.clear();
         for (param, (ty, mode)) in function.params.iter().zip(&signature.params) {
             let (mutable, taken) = (*mode == Mode::Change, *mode == Mode::Take);
-            let binding = Binding { ty: ty.clone(), mutable, span: param.name_span(), param: true, taken, owning: false };
+            let binding = Binding { ty: ty.clone(), mutable, span: param.name_span(), param: true, taken, owning: false, field: false };
             self.declare(&param.name, binding);
         }
         let returned = self.block(&function.body);
@@ -625,6 +698,7 @@ impl<'a, 'f> Checker<'a, 'f> {
                 param: earlier.param,
                 taken: earlier.taken,
                 owning: false,
+                field: binding.field,
             };
         }
         binding.owning = binding.ty.as_ref().is_some_and(|ty| self.report.owns(ty));
@@ -874,7 +948,7 @@ impl<'a, 'f> Checker<'a, 'f> {
                     None => self.value(value),
                 };
                 self.owned(value, &ty, false);
-                let binding = Binding { ty, mutable: *mutable, span: name.span, param: false, taken: false, owning: false };
+                let binding = Binding { ty, mutable: *mutable, span: name.span, param: false, taken: false, owning: false, field: false };
                 self.declare(&name.text, binding);
             }
             StmtKind::Assign { name, value } => {
@@ -948,11 +1022,9 @@ impl<'a, 'f> Checker<'a, 'f> {
 
     fn matched(&mut self, value: &'a Expr, arms: &'a [Arm], otherwise: Option<&'a Block>) -> bool {
         let ty = self.value(value);
-        if let Some(Type::Enum(name)) = &ty {
-            let Some(Some(Item::Enum(at))) = self.report.names.get(&**name) else {
-                unreachable!("a known type is declared once")
-            };
-            self.cases(value.span, *at, arms, otherwise);
+        let found = ty.as_ref().and_then(|ty| self.enumeration(ty));
+        if let Some(at) = found {
+            self.cases(value.span, at, arms, otherwise);
         } else if let Some(ty) = ty {
             self.report.fail("E0300", value.span, format!("match takes a value of an enumeration, found {ty}"));
         }
@@ -963,15 +1035,58 @@ impl<'a, 'f> Checker<'a, 'f> {
             return false;
         }
         let (mut gone, mut returned) = (Gone::new(), true);
-        for block in arms.iter().map(|arm| &arm.body).chain(otherwise) {
+        let blocks = arms.iter().map(|arm| (Some(arm), &arm.body)).chain(otherwise.map(|block| (None, block)));
+        for (arm, block) in blocks {
             self.gone = before.clone();
+            self.scopes.push(HashMap::new());
+            if let Some(arm) = arm {
+                self.taken(arm, found);
+            }
             if !self.block(block) {
                 returned = false;
                 gone.extend(self.gone.drain());
             }
+            self.scopes.pop();
         }
         self.gone = gone;
         returned
+    }
+
+    /// The position of the enumeration that a type is, if it is one.
+    fn enumeration(&self, ty: &Type) -> Option<usize> {
+        let (Type::Enum(name) | Type::Struct(name)) = ty else { return None };
+        match self.report.names.get(&**name) {
+            Some(Some(Item::Enum(at))) => Some(*at),
+            _ => None,
+        }
+    }
+
+    /// Declare the fields of a case that a block gets, and check that they are all there.
+    fn taken(&mut self, arm: &'a Arm, at: Option<usize>) {
+        let number = self.facts.cases.get(&arm.name.span).copied();
+        let enums = self.enums;
+        let mut case = at.zip(number).map(|(at, number)| &enums[at].parts[number]);
+        if let (Some(found), Some(part)) = (case.filter(|case| case.nodes.is_empty()), arm.parts.first()) {
+            let message = format!("{} has no fields", found.name);
+            self.report.add(Diagnostic::new("E0207", part.span, message).note(found.span, "defined here"));
+            case = None;
+        }
+        let mut wrong = false;
+        for part in &arm.parts {
+            wrong |= case.is_some_and(|case| !case.index.contains_key(&*part.text));
+            let ty = case.and_then(|case| self.field(case, part));
+            let binding =
+                Binding { ty, mutable: false, span: part.span, param: false, taken: false, owning: false, field: true };
+            self.declare(&part.text, binding);
+        }
+        let Some(case) = case.filter(|_| !wrong) else { return };
+        let names: Vec<_> = case.fields.iter().map(|field| field.0).collect();
+        let missing: Vec<_> = names.iter().copied().filter(|name| arm.parts.iter().all(|part| part.text != *name)).collect();
+        // A wrong name is probably the missing one.
+        if !missing.is_empty() {
+            let message = format!("{0} also has {1}, write {0}({2})", case.name, missing.join(", "), names.join(", "));
+            self.report.add(Diagnostic::new("E0301", arm.name.span, message).note(case.span, "defined here"));
+        }
     }
 
     /// Find the case of each block, and check that every case has one.
@@ -1021,7 +1136,9 @@ impl<'a, 'f> Checker<'a, 'f> {
         // One missing mut is one error.
         if !std::mem::replace(&mut binding.mutable, true) {
             let declared = binding.span;
-            let hint = if !binding.param {
+            let hint = if binding.field && !binding.param {
+                "copy it to a let mut binding"
+            } else if !binding.param {
                 "declare it with let mut to allow assignment"
             } else if binding.taken {
                 "a parameter cannot change, move it to a let mut binding"
@@ -1040,7 +1157,7 @@ impl<'a, 'f> Checker<'a, 'f> {
     fn place(&mut self, node: &'a Expr, what: &str) -> Known {
         let ty = self.expression(node);
         if self.facts.cases.contains_key(&node.span) {
-            if let (Some(Type::Enum(owner)), ExprKind::Field { name, .. }) = (&ty, &node.kind) {
+            if let ExprKind::Field { name, owner: Some(owner), .. } = &node.kind {
                 let message = format!("{owner}.{} is a case, which cannot change", name.text);
                 self.report.fail("E0302", node.span, message);
             }
@@ -1130,7 +1247,11 @@ impl<'a, 'f> Checker<'a, 'f> {
             ExprKind::Binary { op: op @ ("==" | "!="), left, right } => {
                 let mut ty = self.expression(left);
                 if let Some(found) = ty.as_ref().filter(|ty| !matches!(ty, Type::Bool | Type::Enum(_)) && ty.convertible().is_none()) {
-                    let message = format!("{op} compares numbers or bool, found {found}");
+                    let message = if self.enumeration(found).is_some() {
+                        format!("{found} has cases with fields, so it cannot be compared, use match")
+                    } else {
+                        format!("{op} compares numbers or bool, found {found}")
+                    };
                     self.report.fail("E0300", left.span, message);
                     ty = None;
                 }
@@ -1162,7 +1283,7 @@ impl<'a, 'f> Checker<'a, 'f> {
             }
             ExprKind::Call { name, args } => self.call(name, args)?,
             ExprKind::Lend(place) => self.place(place, "lend")?,
-            ExprKind::Make { name, fields } => self.make(name, fields)?,
+            ExprKind::Make { name, case, fields } => self.make(name, case.as_deref(), fields)?,
             ExprKind::Array(items) => {
                 // The first element whose type is known decides for the others.
                 let mut ty = None;
@@ -1191,17 +1312,29 @@ impl<'a, 'f> Checker<'a, 'f> {
                     let item = self.report.names.get(owner.as_str()).copied();
                     if let (Some(item), None) = (item, self.lookup(variable)) {
                         if let Item::Enum(at) = item? {
-                            self.case(at, name, node.span)?;
-                            return Some(Type::Enum(owner.as_str().into()));
+                            let number = self.case(at, name, node.span)?;
+                            let found = &self.enums[at].parts[number];
+                            if !found.nodes.is_empty() {
+                                let example = found.example(&format!("{owner}.{}", name.text));
+                                let message = format!("{} has fields, write {example}", name.text);
+                                let error = Diagnostic::new("E0301", node.span, message);
+                                self.report.add(error.note(found.span, "defined here"));
+                            }
+                            return Some(self.report.enum_type(at, owner));
                         }
                     }
                 }
                 let ty = self.expression(base)?;
+                if let Some(at) = self.enumeration(&ty).filter(|at| self.report.composite[*at]) {
+                    let error = Diagnostic::new("E0207", name.span, "the fields of a case are only reachable in a match");
+                    self.report.add(error.note(self.enums[at].name.span, "defined here"));
+                    return None;
+                }
                 if let Type::Struct(owner) = &ty {
                     let Some(Some(Item::Struct(at))) = self.report.names.get(&**owner) else {
                         unreachable!("a known type is declared once")
                     };
-                    return self.field(*at, name);
+                    return self.field(&self.structs[*at], name);
                 }
                 if ty == Type::Str {
                     if name.text == "bytes" {
@@ -1292,9 +1425,8 @@ impl<'a, 'f> Checker<'a, 'f> {
             }),
             Some(Item::Struct(at)) => {
                 let found = &structs[at];
-                let more = if found.written.len() > 1 { ", ..." } else { "" };
-                let message = format!("{0} is a structure, write {0}({1}: ...{more})", name.text, found.fields[0].0);
-                self.report.add(Diagnostic::new("E0301", name.span, message).note(found.name.span, "defined here"));
+                let message = format!("{} is a structure, write {}", name.text, found.example(&name.text));
+                self.report.add(Diagnostic::new("E0301", name.span, message).note(found.span, "defined here"));
                 Some(Type::Struct(name.text.as_str().into()))
             }
             Some(Item::Enum(at)) => Some(self.not_made(name, at)),
@@ -1334,9 +1466,10 @@ impl<'a, 'f> Checker<'a, 'f> {
 
     fn not_made(&mut self, name: &Name, at: usize) -> Type {
         let found = &self.enums[at];
-        let message = format!("{0} is an enumeration, write {0}.{1}", name.text, found.cases[0].0);
+        let example = found.parts[0].example(&format!("{}.{}", name.text, found.cases[0].0));
+        let message = format!("{} is an enumeration, write {example}", name.text);
         self.report.add(Diagnostic::new("E0301", name.span, message).note(found.name.span, "defined here"));
-        Type::Enum(name.text.as_str().into())
+        self.report.enum_type(at, &name.text)
     }
 
     /// Report that a program makes a File itself.
@@ -1420,17 +1553,16 @@ impl<'a, 'f> Checker<'a, 'f> {
     }
 
     /// The type of a field that an expression names.
-    fn field(&mut self, at: usize, name: &Name) -> Known {
-        let found = &self.structs[at];
+    fn field(&mut self, found: &Structure, name: &Name) -> Known {
         if let Some(&number) = found.index.get(name.text.as_str()) {
             return found.fields[number].1.clone();
         }
-        let message = format!("{} has no field {}", found.name.text, name.text);
-        self.report.add(Diagnostic::new("E0207", name.span, message).note(found.name.span, "defined here"));
+        let message = format!("{} has no field {}", found.name, name.text);
+        self.report.add(Diagnostic::new("E0207", name.span, message).note(found.span, "defined here"));
         None
     }
 
-    fn make(&mut self, name: &'a Name, fields: &'a [Init]) -> Known {
+    fn make(&mut self, name: &'a Name, case: Option<&'a Name>, fields: &'a [Init]) -> Known {
         let is_built_in = name.text == SQUARE_ROOT || name.text == STOP || name.text == EXPECT;
         let given = of_system(&name.text).map(|(_, result)| result).or(Type::built_in(&name.text).filter(|_| is_built_in));
         if given.is_some() || name.text == FILE {
@@ -1438,10 +1570,11 @@ impl<'a, 'f> Checker<'a, 'f> {
             if name.text != FILE {
                 self.report.fail("E0301", name.span, format!("{} is a function, its arguments have no names", name.text));
             }
-            for init in fields {
-                self.expression(&init.value);
-            }
+            self.values(fields);
             return Some(result);
+        }
+        if let Some(case) = case {
+            return self.chosen(name, case, fields);
         }
         let at = match self.declared(name, "structure") {
             Some(Item::Struct(at)) => at,
@@ -1456,13 +1589,67 @@ impl<'a, 'f> Checker<'a, 'f> {
                 if let Some(Item::Enum(at)) = other {
                     result = Some(self.not_made(name, at));
                 }
-                for init in fields {
-                    self.expression(&init.value);
-                }
+                self.values(fields);
                 return result;
             }
         };
-        let found = &self.structs[at];
+        self.fill(name.span, &self.structs[at], fields);
+        Some(Type::Struct(name.text.as_str().into()))
+    }
+
+    /// Check values that have no place.
+    fn values(&mut self, fields: &'a [Init]) {
+        for init in fields {
+            self.expression(&init.value);
+        }
+    }
+
+    /// The type of a value of a case with fields, as in Found.at(place: 1).
+    fn chosen(&mut self, name: &'a Name, case: &'a Name, fields: &'a [Init]) -> Known {
+        // A variable comes before an enumeration, as in State.start.
+        let variable = plain(&name.text);
+        if let Some(declared) = self.lookup(variable).map(|binding| binding.span) {
+            let message = format!("{variable} is a variable, and only an enumeration has cases");
+            self.report.add(Diagnostic::new("E0300", name.span, message).note(declared, "first bound here"));
+            self.values(fields);
+            return None;
+        }
+        let (what, defined) = match self.declared(name, "enumeration") {
+            Some(Item::Enum(at)) => {
+                let Some(number) = self.case(at, case, case.span) else {
+                    self.values(fields);
+                    return None;
+                };
+                let found = &self.enums[at].parts[number];
+                if found.nodes.is_empty() {
+                    let message = format!("{0} has no fields, write {1}.{0}", found.name, name.text);
+                    self.report.add(Diagnostic::new("E0301", case.span, message).note(found.span, "defined here"));
+                    self.values(fields);
+                } else {
+                    self.fill(case.span, found, fields);
+                }
+                return Some(self.report.enum_type(at, &name.text));
+            }
+            Some(Item::Struct(at)) => {
+                let found = &self.structs[at];
+                (format!("a structure, write {}", found.example(found.name)), found.span)
+            }
+            Some(Item::Function(at)) => {
+                ("a function, and only an enumeration has cases".into(), self.functions[at].name.span)
+            }
+            None => {
+                self.values(fields);
+                return None;
+            }
+        };
+        let message = format!("{} is {what}", name.text);
+        self.report.add(Diagnostic::new("E0301", name.span, message).note(defined, "defined here"));
+        self.values(fields);
+        None
+    }
+
+    /// Check the values for the fields of a new structure or of a case.
+    fn fill(&mut self, whole: Span, found: &'f Structure<'a>, fields: &'a [Init]) {
         let mut given: HashMap<&str, Span> = HashMap::new();
         let mut wrong = false;
         for Init { name, value, .. } in fields {
@@ -1473,17 +1660,16 @@ impl<'a, 'f> Checker<'a, 'f> {
                 self.report.add(Diagnostic::new("E0301", name.span, message).note(earlier, "first given here"));
             }
             given.entry(&name.text).or_insert(name.span);
-            let ty = self.field(at, name);
+            let ty = self.field(found, name);
             self.require(value, &ty);
             self.owned(value, &ty, false);
         }
         let missing: Vec<_> = found.fields.iter().map(|field| field.0).filter(|name| !given.contains_key(name)).collect();
         // A wrong name is probably the missing one.
         if !missing.is_empty() && !wrong {
-            let message = format!("{} also needs {}", name.text, missing.join(", "));
-            self.report.add(Diagnostic::new("E0301", name.span, message).note(found.name.span, "defined here"));
+            let message = format!("{} also needs {}", found.name, missing.join(", "));
+            self.report.add(Diagnostic::new("E0301", whole, message).note(found.span, "defined here"));
         }
-        Some(Type::Struct(name.text.as_str().into()))
     }
 }
 

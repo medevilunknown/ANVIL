@@ -293,6 +293,26 @@ pub fn measure_all(fields: &HashMap<Rc<str>, Vec<&Type>>) -> Sizes {
     found
 }
 
+/// Places for the fields of all cases, given the types of the fields of each: the types of the places, and the place
+/// of each field of each case. A value has only one case, so cases share the places of the same type. The number of
+/// the case comes before them.
+pub fn shared(cases: &[Vec<Type>]) -> (Vec<Type>, Vec<Vec<usize>>) {
+    let mut types = vec![Type::U8];
+    let mut places = Vec::new();
+    for fields in cases {
+        let mut taken = Vec::new();
+        for ty in fields {
+            let free = (1..types.len()).find(|n| types[*n] == *ty && !taken.contains(n));
+            taken.push(free.unwrap_or(types.len()));
+            if free.is_none() {
+                types.push(ty.clone());
+            }
+        }
+        places.push(taken);
+    }
+    (types, places)
+}
+
 /// A structure with fields of these types, laid out in order as in C.
 pub fn measure_struct<'a>(types: impl Iterator<Item = &'a Type>, structs: &Sizes) -> Measure {
     let mut whole = Measure { size: 0, align: 1, depth: 0 };

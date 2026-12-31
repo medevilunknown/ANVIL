@@ -252,7 +252,7 @@ class Effects(unittest.TestCase):
         self.assertEqual(claims(found), {'a': {'arithmetic'}, 'b': set(), 'main': set()})
 
     def test_what_is_a_copy(self):
-        start = 'struct P { x: i64, y: i64 } struct Q { on: bool, p: P } fn made(p: P) -> P { return P(x: p.y, y: p.x) } '
+        start = 'enum C { with(p: P, n: i64), one(n: i64), none } struct P { x: i64, y: i64 } struct Q { on: bool, p: P } fn made(p: P) -> P { return P(x: p.y, y: p.x) } '
         for body, size in (
                 ('let b = a', 16), ('let b = a.x', None), ('let b = q.p', 16), ('let b = list[1]', 16),
                 ('let b = q', 24), ('let b = list', 32), ('let b = [a, a]', 16), ('let b = [3 of a]', 48),
@@ -261,7 +261,10 @@ class Effects(unittest.TestCase):
                 ('a = P(x: 1, y: 2)', None), ('a = q.p', 16), ('a = made(q.p)', None), ('q.p = made(a)', None),
                 # The new value needs the old one, so it cannot be made in its place.
                 ('a = made(a)', 16), ('a = P(x: a.y, y: a.x)', 16), ('list[0] = made(list[1])', 16),
-                ('list = [2 of made(list[0])]', None), ('list = [2 of list[1]]', 32), ('a.x = a.y', None)):
+                ('list = [2 of made(list[0])]', None), ('list = [2 of list[1]]', 32), ('a.x = a.y', None),
+                # A block gets copies of the fields of its case.
+                ('match C.with(p: P(x: 1, y: 2), n: 1) { with(p, n) { } else { } }', 16), ('match C.with(p: a, n: 1) { none { } else { } }', 16),
+                ('match C.none { none { } else { } }', None), ('match C.one(n: 1) { one(n) { } else { } }', None), ('let b = [2 of C.none] let c = b[0]', 32)):
             found = summary(start + 'fn main() { let mut a = P(x: 1, y: 2) let mut q = Q(on: true, p: P(x: 1, y: 2)) '
                                     'let mut list = [2 of P(x: 1, y: 2)] ' + body + ' }')['main']
             with self.subTest(body):

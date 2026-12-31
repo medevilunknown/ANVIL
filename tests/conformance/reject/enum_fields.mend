@@ -1,2 +1,10 @@
-enum Found { at(place: i64), nothing }
+import File from system
+enum Twice { at(place: i64, place: i64), at(other: Nothing) }
+enum Owner { text(bytes: [u8]), page(text: Text) }
+struct Text { bytes: [u8] }
+enum Open { file(file: File) }
+enum List { more(value: i64, rest: List), end }
+enum Tree { leaf(all: [2 of Branch]) }
+struct Branch { tree: Tree }
+
 fn main() { }

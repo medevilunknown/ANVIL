@@ -304,7 +304,7 @@ fn structure(s: &Struct) -> String {
 
 fn enumeration(e: &Enum) -> String {
     let [name, name_span] = named(&e.name);
-    let cases = list(&e.cases, |case| node("Case", case.span, &[("name", quote(&case.text))]));
+    let cases = list(&e.cases, |case| node("Case", case.span, &[("name", quote(&case.name.text)), ("fields", list(&case.fields, param))]));
     node("Enum", e.span, &[("public", e.public.to_string()), name, name_span, ("cases", cases)])
 }
 
@@ -367,7 +367,8 @@ fn statement(s: &Stmt) -> String {
         StmtKind::Match { value, arms, otherwise } => {
             let arms = list(arms, |arm| {
                 let [name, at] = named(&arm.name);
-                node("Arm", arm.span, &[name, at, ("body", block(&arm.body))])
+                let parts = list(&arm.parts, |part| node("Part", part.span, &[("name", quote(&part.text))]));
+                node("Arm", arm.span, &[name, at, ("parts", parts), ("body", block(&arm.body))])
             });
             ("Match", vec![("value", expr(value)), ("arms", arms), ("otherwise", optional(otherwise.as_ref(), block))])
         }
@@ -393,13 +394,15 @@ fn expr(e: &Expr) -> String {
             let [text, at] = named(name);
             ("Call", vec![text, at, ("args", list(args, expr))])
         }
-        ExprKind::Make { name, fields } => {
+        ExprKind::Make { name, case, fields } => {
             let [text, at] = named(name);
+            let case_name = optional(case.as_ref(), |case| quote(&case.text));
+            let case_span = optional(case.as_ref(), |case| span(case.span));
             let fields = list(fields, |init| {
                 let [text, at] = named(&init.name);
                 node("Init", init.span, &[text, at, ("value", expr(&init.value))])
             });
-            ("Make", vec![text, at, ("fields", fields)])
+            ("Make", vec![text, at, ("case", case_name), ("case_span", case_span), ("fields", fields)])
         }
         ExprKind::Array(items) => ("Array", vec![("items", list(items, expr))]),
         ExprKind::Lend(place) => ("Lend", vec![("place", expr(place))]),

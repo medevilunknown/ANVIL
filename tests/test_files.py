@@ -44,6 +44,14 @@ ENUMS = (('main.mend', 'import paint, Hidden, Colr, Color as Paint from "a.mend"
                     'pub fn paint(color: Color) { let Hidden = 1 let a = Hidden }'))
 
 
+# Two files with an enumeration of the same name, and fields with types of the file they are in.
+FIELDS = (('main.mend', 'import Found, find, Point as Place from "a.mend"\nstruct Point { z: bool } enum Other { at(point: Point) }\n'
+                        'fn main() { match find(2) { at(place, kind) { print(place.x) match kind { big { print(1) } small(by) { print(by) } } } nothing { print("no") } } '
+                        'match Found.at(place: Place(x: 5), kind: find(3)) { else { } } match Other.at(point: Point(z: true)) { at(point) { print(point.z) } } }'),
+          ('a.mend', 'pub struct Point { x: i64 } enum Kind { big, small(by: i64) } enum Other { none } pub enum Found { at(place: Point, kind: Kind), nothing } '
+                     'pub fn find(n: i64) -> Found { if n > 2 { return Found.nothing } return Found.at(kind: Kind.small(by: n), place: Point(x: n * 2)) }'))
+
+
 class Positions(unittest.TestCase):
     def test_every_character_of_every_file(self):
         files = usual()
@@ -199,6 +207,13 @@ class Imports(unittest.TestCase):
             'E0210 3:54 this match of Color of a.mend also needs green, or else',
             'E0504 a.mend:1:73 the public structure S mentions Hidden, which is private',
             'E0504 a.mend:1:95 the public function f mentions Hidden, which is private'])
+
+    def test_fields_of_cases_have_the_types_of_their_file(self):
+        self.assertEqual(self.errors(*FIELDS), [
+            'E0300 3:187 expected Kind, found Found',
+            'E0504 a.mend:1:123 the public enumeration Found mentions Kind, which is private'])
+        main, other = FIELDS[0][1].replace('kind: find(3)', 'kind: Kind.big').replace('import ', 'import Kind, '), FIELDS[1][1].replace(' enum Kind', ' pub enum Kind')
+        self.assertEqual(native(program(('main.mend', main), ('a.mend', other)), ['-O2']), (b'4\n2\ntrue\n', 0, ''))
 
     def test_a_function_and_a_c_function_can_share_a_name(self):
         checked = program(('main.mend', 'import labs from "a.mend" import twice from "b.mend" fn main() { print(labs(-3)) print(twice(-3)) }'),
@@ -366,6 +381,7 @@ class Rust(unittest.TestCase):
             usual(half='import main from "main.mend" import half from "lib/half.mend" import a as half, pick as b, b as c, b from "pick.mend" pub fn haft() {}'),
             usual(half='@deny(recursion, alloc) pub fn half(n: i64) -> i64 { return pick(n) } fn pick(n: i64) -> i64 { let a = new [n of 1] return half(n) + a[0] }'),
             usual(half='extern "a.h" fn f() @deny(io) pub fn half(n: i64) -> i64 { f() return n } struct S { a: [2 of S] } pub struct T { s: S }'),
+            FIELDS, [(FIELDS[0][0], FIELDS[0][1].replace('kind: find(3)', 'kind: Kind.big').replace('import ', 'import Kind, ')), ('a.mend', FIELDS[1][1].replace(' enum Kind', ' pub enum Kind'))],
             ENUMS, [ENUMS[0], ('a.mend', ENUMS[1][1].replace(' enum H', ' pub enum H'))],
             [(name[4:], text) for name, text in Packages.TEXTS.items() if name.startswith('app/') and name != 'app/main.mend'][::-1],
             *([(name[4:], text.replace('from text', 'from b')) for name, text in Packages.TEXTS.items() if name.startswith('app/')][n:] + more
