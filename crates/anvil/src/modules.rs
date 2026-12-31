@@ -230,6 +230,10 @@ impl<'a> Resolver<'a> {
         for item in program.structs.iter().filter(|item| item.public) {
             self.shown("structure", &item.name, item.fields.iter().map(|field| &field.ty));
         }
+        for item in program.enums.iter().filter(|item| item.public) {
+            let fields = item.cases.iter().flat_map(|case| &case.fields);
+            self.shown("enumeration", &item.name, fields.map(|field| &field.ty));
+        }
         for item in program.functions.iter().filter(|item| item.public) {
             self.shown("function", &item.name, item.params.iter().map(|param| &param.ty).chain(&item.result));
         }
@@ -393,8 +397,12 @@ fn rename(program: &mut Program, source: &Source, meanings: &[Meanings]) {
         }
         names.signature(&mut item.fields, &mut None);
     }
-    for item in program.enums.iter_mut().filter(|item| item.name.text != "unit") {
-        within(item.span).structure(&mut item.name);
+    for item in &mut program.enums {
+        let names = within(item.span);
+        if item.name.text != "unit" {
+            names.structure(&mut item.name);
+        }
+        item.cases.iter_mut().for_each(|case| names.signature(&mut case.fields, &mut None));
     }
     for item in &mut program.functions {
         let names = within(item.span);
@@ -502,7 +510,7 @@ impl Names<'_> {
                 self.function(name);
                 args.iter_mut().for_each(|arg| self.expression(arg));
             }
-            ExprKind::Make { name, fields } => {
+            ExprKind::Make { name, fields, .. } => {
                 self.function(name);
                 fields.iter_mut().for_each(|init| self.expression(&mut init.value));
             }

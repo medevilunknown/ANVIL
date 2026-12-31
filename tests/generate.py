@@ -3,6 +3,11 @@ import random
 import re
 
 EDGE = [0, 1, 2, 3, 7, -1, -2, 2 ** 31, 2 ** 62, 2 ** 63 - 1, -2 ** 63]
+# The fields of each case. No variable has the name of one.
+CHOICES = {
+    'Shape': {'none': {}, 'round': {'r': 'f64', 'color': 'Color'}, 'box': {'at': 'Pair', 'size': '[3 of i64]'}, 'line': {'from': 'i64', 'to': 'i64', 'name': 'str'}},
+    'Step': {'go': {'shape': 'Shape', 'n': 'i64'}, 'swap': {'first': 'Shape', 'second': 'Shape'}, 'stop': {}},
+}
 SCALARS = ['i64', 'i64', 'f64', 'u8', 'bool', 'str', 'Color']
 ENUMS = {'Color': ['red', 'green', 'blue'], 'Only': ['one']}
 FRACTIONS = ['0.0', '-0.0', '0.5', '1.5', '-0.1', '3.0', '1.0e300', '4.9e-324', '1.0e16', '123456.75', '9223372036854775808.0']
@@ -12,6 +17,7 @@ STRUCTS = {
     'Point': {'x': 'f64', 'on': 'bool', 'y': 'f64'},
     'Flag': {'color': 'Color', 'on': 'bool', 'seen': '[3 of Color]', 'only': 'Only'},
     'Item': {'name': 'str', 'pair': 'Pair', 'len': 'i64'},
+    'Drawing': {'on': 'bool', 'shape': 'Shape', 'all': '[2 of Shape]', 'step': 'Step'},
     'Board': {'on': 'bool', 'rows': '[2 of [3 of i64]]', 'items': '[2 of Item]'},
 }
 # Those that own arrays of any length. They are given away like such an array, and never copied.
@@ -21,12 +27,12 @@ OWNING = {
 }
 STRUCTS.update(OWNING)
 COMPOSITES = ['[1 of i64]', '[2 of i64]', '[3 of i64]', '[2 of bool]', '[200 of bool]', '[2 of str]', '[3 of u8]', '[2 of Dot]', 'Dot',
-              '[3 of f64]', '[2 of Point]', 'Point', 'Flag', '[2 of Color]',
+              '[3 of f64]', '[2 of Point]', 'Point', 'Flag', '[2 of Color]', 'Shape', '[2 of Shape]', 'Step', 'Drawing',
               '[2 of [3 of i64]]', '[3 of Pair]', '[2 of Item]', 'Pair', 'Item', 'Board']
 # Those that parameters and results have.
-PASSED = ['Flag', '[3 of u8]', '[3 of f64]', 'Point', 'Dot', '[2 of i64]', '[3 of i64]', '[200 of bool]', '[2 of [3 of i64]]', '[2 of Item]', 'Pair', 'Item', 'Board']
+PASSED = ['Flag', 'Shape', 'Step', 'Drawing', '[3 of u8]', '[3 of f64]', 'Point', 'Dot', '[2 of i64]', '[3 of i64]', '[200 of bool]', '[2 of [3 of i64]]', '[2 of Item]', 'Pair', 'Item', 'Board']
 # For arrays made with new, and for parameters that take every length.
-VIEWS = ['[i64]', '[i64]', '[f64]', '[Point]', '[u8]', '[bool]', '[str]', '[Dot]', '[[3 of i64]]', '[Item]', '[Color]']
+VIEWS = ['[i64]', '[i64]', '[f64]', '[Point]', '[u8]', '[bool]', '[str]', '[Dot]', '[[3 of i64]]', '[Item]', '[Color]', '[Shape]']
 
 
 def view(ty):
@@ -52,7 +58,7 @@ def parts(ty):
 
 
 def composite(ty):
-    return bool(parts(ty))
+    return bool(parts(ty)) or ty in CHOICES
 
 
 class Generator:
@@ -81,6 +87,8 @@ class Generator:
         if depth == 0 or pick.random() < .15:
             if known and pick.random() < .7:
                 return pick.choice(known)
+            if ty in CHOICES:
+                return self.choose(ty, scope, 0)
             if ty in STRUCTS:
                 return self.make(ty, scope, 0)
             if ty[0] == '[':
@@ -113,6 +121,8 @@ class Generator:
             whole, name = pick.choice([(w, name) for w in COMPOSITES for name, t in parts(w) if t == ty] or [(None, None)])
             if whole:
                 return sub(whole) + self.step(whole, name, scope, depth - 1)
+        if ty in CHOICES:
+            return self.choose(ty, scope, depth - 1)
         if ty in STRUCTS:
             return self.make(ty, scope, depth - 1)
         if ty[0] == '[':
@@ -250,6 +260,14 @@ class Generator:
             values.append(f'{name}: {self.owned(t, scope, depth, last) if owning(t) else self.expression(t, scope, depth)}')
         return f'{ty}({", ".join(values)})'
 
+    def choose(self, ty, scope, depth):
+        """A value of a case, with the fields in any order."""
+        case = self.random.choice(list(CHOICES[ty]))
+        fields = list(CHOICES[ty][case].items())
+        self.random.shuffle(fields)
+        values = ', '.join(f'{name}: {self.expression(t, scope, depth)}' for name, t in fields)
+        return f'{ty}.{case}({values})' if fields else f'{ty}.{case}'
+
     def reach(self, name, steps, scope, depth):
         """A part of a variable. An index cannot lend the variable, because that could free the array."""
         scope = {**scope, name: (scope[name][0], False)}
@@ -299,12 +317,12 @@ class Generator:
                 name = pick.choice(mutable)
                 make = self.owned if owning(scope[name][0]) else self.expression
                 lines.append(f'{name} = {make(scope[name][0], scope, 3)}')
-            elif kind == 7 and any(composite(scope[n][0]) for n in mutable):
-                name = pick.choice([n for n in mutable if composite(scope[n][0])])
+            elif kind == 7 and any(parts(scope[n][0]) for n in mutable):
+                name = pick.choice([n for n in mutable if parts(scope[n][0])])
                 place, ty = name, scope[name][0]
                 # A place in a structure that owns arrays is not lent while it is found and assigned.
                 fixed = {**scope, name: (ty, False)} if ty in OWNING else scope
-                while place == name or composite(ty) and pick.random() < .8:
+                while place == name or parts(ty) and pick.random() < .8:
                     field, inner = pick.choice(parts(ty))
                     place, ty = place + self.step(ty, field, fixed, 2), inner
                 lines.append(f'{place} = {(self.owned if owning(ty) else self.expression)(ty, fixed, 3)}')
@@ -313,6 +331,18 @@ class Generator:
                 cases = pick.sample(ENUMS['Color'], pick.choice([1, 2, 3, 3]))
                 for case in cases + ['else'] * (len(cases) < 3):
                     lines += [f'{case} {{', *self.statements(scope, depth - 1, 1), '}']
+                lines.append('}')
+            elif kind == 3 and depth and pick.random() < .5:
+                ty = pick.choice(list(CHOICES))
+                lines.append(f'match {self.expression(ty, scope, 2)} {{')
+                # A match inside another one cannot give a field its name again.
+                free = [case for case, fields in CHOICES[ty].items() if not set(fields) & set(scope)]
+                cases = pick.sample(free, pick.randint(min(1, len(free)), len(free)))
+                for case in cases + ['else'] * (len(cases) < len(CHOICES[ty])):
+                    fields = list(CHOICES[ty].get(case, {}).items())
+                    pick.shuffle(fields)
+                    lines += [case + (f'({", ".join(name for name, _ in fields)})' if fields else '') + ' {',
+                              *self.statements({**scope, **{name: (t, False) for name, t in fields}}, depth - 1, 2), '}']
                 lines.append('}')
             elif kind == 3 and depth:
                 lines.append(f'if {self.expression("bool", scope, 2)} {{')
@@ -351,6 +381,8 @@ class Generator:
     def program(self):
         text = [f'struct {name} {{ {", ".join(f"{f}: {t}" for f, t in fields.items())} }}' for name, fields in STRUCTS.items()]
         text += [f'enum {name} {{ {", ".join(cases)} }}' for name, cases in ENUMS.items()]
+        text += [f'enum {name} {{ ' + ', '.join(case + (f'({", ".join(f"{f}: {t}" for f, t in fields.items())})' if fields else '')
+                                                for case, fields in cases.items()) + ' }' for name, cases in CHOICES.items()]
         # The order of declarations does not matter.
         self.random.shuffle(text)
         for n in range(3):
@@ -384,7 +416,7 @@ def mutate(text, seed):
     junk = ['(', ')', '{', '}', '"', '\\', '-', '<', '&', '9' * 19, '08', 'let', 'if', 'else', 'return',
             'é', '\t', '\n', '//', ',', '\\ud800', '->', 'fn', '=', '!', '\0', '\u00a0', '@', '@deny(io)', '@deny(',
             '[', ']', '.', '.len', ' of ', '[0]', '[2 of ', '[]', '[0 of 1]',
-            'enum', 'enum E {', 'match', 'match a {', 'Color.', 'red', 'else {', '}}', 'struct', 'struct S {', 'mut ', 'move ', 'new ', 'new [', 'a:', ': ', 'Pair(', '.a', '.bytes', '.bytes[0]', ' = ', 'u8(', 'i64(', 'f64(', 'sqrt(', '.5', '1.5', '2.', 'e9', '1.0e-', '1.5e999', '0.1e-9']
+            'enum', 'enum E {', 'match', 'match a {', 'Color.', 'red', 'Shape.', 'round(r', 'Shape.round(r: ', 'else {', '}}', 'struct', 'struct S {', 'mut ', 'move ', 'new ', 'new [', 'a:', ': ', 'Pair(', '.a', '.bytes', '.bytes[0]', ' = ', 'u8(', 'i64(', 'f64(', 'sqrt(', '.5', '1.5', '2.', 'e9', '1.0e-', '1.5e999', '0.1e-9']
     for _ in range(pick.randint(1, 3)):
         at, size = pick.randrange(len(text) + 1), pick.choice([0, 0, 1, 5])
         text = text[:at] + pick.choice(junk) + text[at + size:]

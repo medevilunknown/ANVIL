@@ -42,8 +42,9 @@ pub enum ExprKind {
     Unary { op: &'static str, operand: Box<Expr> },
     Binary { op: &'static str, left: Box<Expr>, right: Box<Expr> },
     Call { name: Name, args: Vec<Expr> },
-    /// A new structure.
-    Make { name: Name, fields: Vec<Init> },
+    /// A new structure, or a value of a case with fields, as in Found.at(place: 1).
+    /// The case is in a box, because its size counts for every expression, and so for the stack of the parser.
+    Make { name: Name, case: Option<Box<Name>>, fields: Vec<Init> },
     Array(Vec<Expr>),
     /// An array with length copies of one value.
     Fill { length: u32, value: Box<Expr> },
@@ -127,10 +128,12 @@ pub enum StmtKind {
 pub struct Arm {
     pub span: Span,
     pub name: Name,
+    /// The fields of the case, which are variables in the body.
+    pub parts: Vec<Name>,
     pub body: Block,
 }
 
-/// A parameter, or a field of a structure.
+/// A parameter, or a field of a structure or a case.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Param {
     pub span: Span,
@@ -181,7 +184,22 @@ pub struct Enum {
     /// Other files can import it.
     pub public: bool,
     pub name: Name,
-    pub cases: Vec<Name>,
+    pub cases: Vec<Case>,
+}
+
+impl Enum {
+    /// Whether a case has fields. Its values are like structures then, and numbers otherwise.
+    pub fn is_composite(&self) -> bool {
+        self.cases.iter().any(|case| !case.fields.is_empty())
+    }
+}
+
+/// One case of an enumeration.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Case {
+    pub span: Span,
+    pub name: Name,
+    pub fields: Vec<Param>,
 }
 
 #[derive(Debug, PartialEq, Eq)]

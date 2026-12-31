@@ -189,6 +189,12 @@ class Conformance(unittest.TestCase):
             declared.append(f'struct S{n} {{ {", ".join(fields)} }}')
             types.append(f'S{n}')
             lets.append(f'fn f{n}(a: S{n}) {{}}')
+        for n in range(40):
+            cases = [f'c{c}' + (f'({", ".join(f"f{i}: {pick.choice(types)}" for i in range(size))})' if size else '')
+                     for c, size in enumerate([pick.randint(1, 4), *(pick.randint(0, 4) for _ in range(pick.randint(0, 4)))])]
+            declared.append(f'enum E{n} {{ {", ".join(cases)} }}')
+            types.append(f'E{n}')
+            lets.append(f'fn choose{n}(a: E{n}) {{}}')
         # Those that own arrays of any length cannot be the elements of another one.
         owners = []
         for n in range(60, 80):

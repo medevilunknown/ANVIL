@@ -200,6 +200,18 @@ class RustParity(unittest.TestCase):
             extra[f'imports{n}'] = f'{text} fn main() {{}}'.encode()
         for n, text in enumerate(('move', 'move move a: i64', 'mut move a: i64', 'move mut a: i64', 'move: i64', 'new: i64', 'move a')):
             extra[f'owned_param{n}'] = f'fn f({text}) {{}} fn move() {{}}'.encode()
+        for n, text in enumerate(('a()', 'a(', 'a(b', 'a(b)', 'a(b:', 'a(b: i64', 'a(b: i64,)', 'a(mut b: i64)', 'a(move b: i64)', 'a(b: i64), a', 'a(b: i64)(c: i64)', 'a(b: i64) c')):
+            extra[f'case_fields{n}'] = f'enum E {{ {text} }} fn main() {{ }}'.encode()
+        for n, text in enumerate(('E.a(b: 1)', 'E.a(1)', 'E.a()', 'E.a(b: 1, 2)', 'E.a(b: 1).c', 'E.a(b: 1)[2]', 'E.a(b: 1)(c: 2)', 'E.a.b(c: 1)', '(E).a(b: 1)', 'E[1].a(b: 1)', 'E().a(b: 1)', 'E.a (b: 1)',
+                                  'E.a(b: move c)', 'E.a(b: mut c)', 'E.a(b: E.a(b: 1))', 'new E.a(b: 1)', 'mut E.a(b: 1)', 'move E.a(b: 1)', '-E.a(b: 1)', 'E.a(b: 1', 'E.a(b:', 'E.1(b: 1)', 'E.a(b: 1) + 1')):
+            extra[f'case_values{n}'] = f'fn main() {{ let a = {text} }}'.encode()
+            extra[f'case_values_print{n}'] = f'fn main() {{ print({text}) f({text}) a = {text} }}'.encode()
+            extra[f'case_values_alone{n}'] = f'fn main() {{ {text} }}'.encode()
+        for n, text in enumerate(('a()', 'a(', 'a(b', 'a(b,)', 'a(b, c)', 'a(b,, c)', 'a(1)', 'a(b: c)', 'a(mut b)', 'a(b)(c)', 'a(b) c', 'else(b)', 'a.b(c)')):
+            extra[f'case_parts{n}'] = f'fn main() {{ match a {{ {text} {{ }} }} }}'.encode()
+        for n in (124, 125, 126, 127, 128, 5000):
+            extra[f'casenest{n}'] = ('fn main() { let a = ' + 'E.a(b: ' * n + '1' + ')' * n + ' }').encode()
+            extra[f'casechain{n}'] = f'fn main() {{ print(E.a(x: 1, y: {" + ".join(["1"] * n)})) }}'.encode()
         pick = random.Random(1)
         # Halfway between two fractions, the smallest and largest ones, and wrong spellings.
         fractions = ['1.00000000000000011102230246251565', '1.00000000000000011102230246251566', '2.4703282292062327e-324',
@@ -271,6 +283,18 @@ class RustParity(unittest.TestCase):
                       b'while n > 1 { match d { e { keep(move a) } else { return 1 } } } match d { g { return 1 } f { return 2 } e { return 3 } } return 4 } fn main() { }',
             'enums6': b'enum D { e } @test fn a(d: D) { } @test fn b(d: [2 of [3 of D]]) { } @test fn c(d: S) { } struct S { a: T } struct T { a: [D] } '
                       b'extern "a.h" fn g(d: D, mut e: [D]) -> D fn main() { g(D.e, mut D.e) }',
+            'enums7': b'enum F { at(p: i64, q: G), no, at(r: [2 of F]), own(a: [i64], b: File, c: S, p: Q) } enum G { x(y: f64, y: f64, z: bool, z: i64), w } struct S { a: [i64], f: H } '
+                      b'enum H { a(b: S) } struct T { a: File } enum I { a(b: T), b(c: [T]), c(d: [[i64]]) } enum G { q } struct V { w: W } enum W { a(v: [3 of V]) } pub enum X { a(b: G, c: V) } '
+                      b'extern "a.h" fn g(f: F) -> F @test fn t(f: F) { } @test fn u(f: [2 of V]) { } fn main() { let f = F.no f = F.at }',
+            'enums8': b'enum F { at(p: i64, q: G), no } enum G { x(y: f64, z: bool), w } struct S { f: F, g: [2 of G] } fn f(mut a: F, move b: F, c: [F]) -> F { let e = F.at a = F.no a = b a = c[0] '
+                      b'a.p = 1 a.at = 1 F.no = a F.at = a F.no.x = 1 c[0] = a return F.at(p: 1, q: G.x(z: true, y: 1.0)) } fn main() { let s = S(f: F.at(p: true, q: G.w), g: [G.x(y: 1, z: 1), G.y(a: 1)]) '
+                      b'print(s.f == F.no) print(F.no == s.f) print(s.f) print(s.f.p) print(s.g[0].y) print(F.at) print(F.at(p: 1, p: 2)) print(F.no(p: q)) print(s.at(p: q)) print(S.at(p: q)) print(f.at(p: q)) '
+                      b'print(H.at(p: q)) print(H.at(p: q)) print(sqrt.at(p: q)) print(u8.at(p: q)) print(File.at(p: q)) let F = 1 print(F.at(p: 1)) print(F.no) f(mut F.no) f(mut s.f, s.f, [s.f]) let h = new F.at(p: 1, q: G.w) }',
+            'enums9': b'enum F { at(p: i64, q: G), no } enum G { x(y: f64, z: [2 of i64]), w } fn f(f: F, y: i64) -> i64 { match f { at(q, p) { p = 1 q = G.w match q { x(z, y) { z[0] = 1 } w { return p } } } no { print(p) } } '
+                      b'match f { at(p) { } no(p) { } } match f { at { } no() { } } } fn main() { }',
+            'enums10': b'enum F { at(p: i64, q: G), no } enum G { x(y: f64, z: [2 of i64]), w } fn g(mut a: [2 of i64]) { } fn f(f: F, y: i64) -> i64 { match f { at(q, p) { p = 1 q = G.w p = 2 match q { x(z, y) { z[0] = 1 g(mut z) y = 1 } '
+                       b'w { return p } } } no { print(p) } } match f { at(p) { } no(p, q) { p = 1 } } match f { at { } no { } } match f { at(p, p, r, y) { print(r) print(y) } no { } } match f { ad(p, q) { print(p) } no { } } '
+                       b'match y { at(p, q) { print(q) p = 1 } no(p) { } } match f { at(p, q) { let p = 1 let mut q = 1 q = 2 } at(p, q) { return 1 } else { let p = 1 } } } fn main() { }',
             'enums_most': ('enum D { ' + ', '.join(f'c{n}' for n in range(257)) + ' } fn main() { match D.c256 { c1 { } } }').encode(),
             'struct_chain': ('struct S0 { x: i64 } ' + ' '.join(f'struct S{n} {{ x: S{n - 1} }}' for n in range(1, 3000))
                              + ' fn main() {}').encode(),

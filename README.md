@@ -167,7 +167,31 @@ fn main() {
 }
 ```
 
-This prints `true`. A `match` has to handle every case, or say `else`. If a case is added to `Light` later, the compiler names each `match` that does not handle it yet. A `Light` is one byte, and no number can be used as one. Cases cannot carry other values yet.
+This prints `true`. A `match` has to handle every case, or say `else`. If a case is added to `Light` later, the compiler names each `match` that does not handle it yet. A `Light` is one byte, and no number can be used as one.
+
+A case can have fields. Here a search gives back a place or nothing:
+
+```rust
+enum Found { at(place: i64), nothing }
+
+fn find(numbers: [i64], wanted: i64) -> Found {
+    let mut i = 0
+    while i < numbers.len {
+        if numbers[i] == wanted { return Found.at(place: i) }
+        i = i + 1
+    }
+    return Found.nothing
+}
+
+fn main() {
+    match find([10, 20, 30], 25) {
+        at(place) { print(place) }
+        nothing { print("not there") }
+    }
+}
+```
+
+This prints `not there`. The place is only reachable in the block for `at`, so nobody can use it by mistake when there is none. A field of a case cannot be an array without a fixed length yet.
 
 ## Promises the compiler checks
 

@@ -7,7 +7,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use crate::ast::{self, Expr, ExprKind, Program, Stmt, StmtKind};
 use crate::checker::Facts;
 use crate::effects::Effect;
-use crate::layout::{Owned, Type, SQUARE_ROOT};
+use crate::layout::{shared, Owned, Type, SQUARE_ROOT};
 use crate::modules::{EXPECT, IS_OPEN, OPENING, PROBLEM, READ, STANDARD, STOP, WRITE};
 use crate::ir::{
     owned, BinaryOp, Block, BlockId, Constant, End, Extern, Function, Instruction, Module, Op, Register, Slot, SlotId, Struct, Terminator, UNNAMED,
@@ -16,14 +16,25 @@ use crate::source::Span;
 
 /// The program must be the one the facts came from.
 pub fn lower(program: &Program, facts: &Facts) -> Module {
-    let enums: HashSet<_> = program.enums.iter().map(|e| e.name.text.as_str()).collect();
+    let enums: HashSet<_> = program.enums.iter().filter(|e| !e.is_composite()).map(|e| e.name.text.as_str()).collect();
     let slots = |s: &ast::Struct| {
         s.fields.iter().map(|f| Slot { name: f.name.clone(), ty: Type::parse(&f.ty).in_ir(&enums) }).collect()
     };
-    let structs: Vec<_> =
+    let mut structs: Vec<_> =
         program.structs.iter().map(|s| Struct { name: s.name.text.clone(), fields: slots(s) }).collect();
     let numbered = |s: &'_ Struct| s.fields.iter().enumerate().map(|(n, f)| (f.name.clone(), (n, f.ty.clone()))).collect();
-    let fields = structs.iter().map(|s| (s.name.clone(), numbered(s))).collect();
+    let mut fields: Fields = structs.iter().map(|s| (s.name.clone(), numbered(s))).collect();
+    for item in program.enums.iter().filter(|e| e.is_composite()) {
+        let types = |case: &ast::Case| case.fields.iter().map(|f| Type::parse(&f.ty).in_ir(&enums)).collect();
+        let (types, places) = shared(&item.cases.iter().map(types).collect::<Vec<_>>());
+        for (case, taken) in item.cases.iter().zip(places) {
+            let numbered = case.fields.iter().zip(taken).map(|(f, n)| (f.name.clone(), (n, types[n].clone())));
+            fields.insert(of_case(&item.name.text, &case.name.text), numbered.collect());
+        }
+        let name = |n| if n == 0 { "case".into() } else { format!("field{n}") };
+        let slots = types.into_iter().enumerate().map(|(n, ty)| Slot { name: name(n), ty }).collect();
+        structs.push(Struct { name: item.name.text.clone(), fields: slots });
+    }
     let externs = program.externs.iter().map(|e| Extern {
         name: e.name.text.clone(),
         header: e.header.clone(),
@@ -54,8 +65,12 @@ fn types(params: &[ast::Param]) -> Vec<(Type, bool)> {
     params.iter().map(|p| (Type::parse(&p.ty), p.taken)).collect()
 }
 
-/// The number and type of each field, by the names of the structure and the field.
+/// The number and type of each field, by the names of the structure, or of the enumeration and the case, and the field.
 type Fields = HashMap<String, HashMap<String, (usize, Type)>>;
+
+fn of_case(owner: &str, case: &str) -> String {
+    format!("{owner}.{case}")
+}
 
 /// What is known about the whole program.
 #[derive(Clone, Copy)]
@@ -409,13 +424,20 @@ impl Lowerer<'_> {
 
     /// Compare with one case after the other. The last block needs no comparison, because the checker found every case.
     fn matched(&mut self, span: Span, value: &Expr, arms: &[ast::Arm], otherwise: Option<&ast::Block>) {
-        let value = self.condition(value);
+        let ty = self.facts.types[&value.span].clone();
+        let (whole, value) = if ty.is_composite() {
+            let whole = self.reference(value);
+            let case = self.tag(whole, value.span);
+            (Some(whole), self.compute(Op::Read(case), Type::U8, value.span))
+        } else {
+            (None, self.condition(value))
+        };
         let (before, mut exits) = (self.full.clone(), Vec::new());
         let last = arms.len() + usize::from(otherwise.is_some()) - 1;
-        let names = arms.iter().map(|arm| Some(arm.name.span)).chain([None]);
-        for (at, (body, name)) in arms.iter().map(|arm| &arm.body).chain(otherwise).zip(names).enumerate() {
+        let blocks = arms.iter().map(|arm| (Some(arm), &arm.body)).chain(otherwise.map(|block| (None, block)));
+        for (at, (arm, body)) in blocks.enumerate() {
             let mut other = None;
-            if let Some(name) = name.filter(|_| at < last) {
+            if let Some(name) = arm.map(|arm| arm.name.span).filter(|_| at < last) {
                 let case = self.case(self.facts.cases[&name], name);
                 let condition = self.compute(Op::Binary(BinaryOp::Eq, value, case), Type::Bool, name);
                 let (then, otherwise) = (self.new_block(), self.new_block());
@@ -424,6 +446,9 @@ impl Lowerer<'_> {
                 other = Some(otherwise);
             }
             self.full = before.clone();
+            if let (Some(arm), Some(whole), Type::Struct(owner)) = (arm, whole, &ty) {
+                self.taken(arm, whole, &of_case(owner, &arm.name.text));
+            }
             self.statements(body);
             exits.extend(self.current.map(|block| (block, self.full.clone(), closing(body.span))));
             if other.is_some() {
@@ -446,6 +471,34 @@ impl Lowerer<'_> {
             }
             self.current = Some(after);
         }
+    }
+
+    /// Copy the fields of a case to variables. The value they are in can change while the block runs.
+    fn taken(&mut self, arm: &ast::Arm, whole: Register, case: &str) {
+        for part in &arm.parts {
+            let place = self.field(whole, case, &part.text, part.span);
+            let ty = self.fields[case][&part.text].1.clone();
+            let slot = self.bind(&part.text, part.span, ty.clone());
+            if ty.is_composite() {
+                let to = self.address(slot, part.span);
+                self.push(Op::Copy(to, place), None, part.span);
+            } else {
+                let value = self.compute(Op::Read(place), ty, part.span);
+                self.push(Op::Store(slot, value), None, part.span);
+            }
+        }
+    }
+
+    /// Where a value with fields has the number of its case.
+    fn tag(&mut self, place: Register, span: Span) -> Register {
+        self.compute(Op::Part(place, 0), Type::U8.reference(), span)
+    }
+
+    /// Write which case a value with fields has.
+    fn set_case(&mut self, place: Register, number: usize, span: Span) {
+        let tag = self.tag(place, span);
+        let case = self.case(number, span);
+        self.push(Op::Write(tag, case), None, span);
     }
 
     fn case(&mut self, number: usize, span: Span) -> Register {
@@ -592,6 +645,7 @@ impl Lowerer<'_> {
                 let index = self.value(index);
                 return self.compute(Op::Index(base, index), self.facts.types[&node.span].clone().reference(), node.span);
             }
+            ExprKind::Field { .. } if self.facts.cases.contains_key(&node.span) => {}
             ExprKind::Field { base, .. } if self.facts.types[&base.span] == Type::Str => {
                 let text = self.value(base);
                 return self.compute(Op::Bytes(text), self.facts.types[&node.span].clone().reference(), node.span);
@@ -649,15 +703,23 @@ impl Lowerer<'_> {
                     self.initialize(element, item);
                 }
             }
-            ExprKind::Make { name, fields } => {
+            ExprKind::Field { .. } if self.facts.cases.contains_key(&node.span) => {
+                self.set_case(place, self.facts.cases[&node.span], node.span);
+            }
+            ExprKind::Make { name, case, fields } => {
+                let mut owner = name.text.clone();
+                if let Some(case) = case {
+                    self.set_case(place, self.facts.cases[&case.span], case.span);
+                    owner = of_case(&owner, &case.text);
+                }
                 for init in fields {
                     if self.is_unsized(&init.value) {
                         let value = self.owned(&init.value);
-                        let number = self.fields[&name.text][&init.name.text].0;
+                        let number = self.fields[&owner][&init.name.text].0;
                         self.push(Op::Put(place, number, value), None, init.span);
                         continue;
                     }
-                    let part = self.field(place, &name.text, &init.name.text, init.span);
+                    let part = self.field(place, &owner, &init.name.text, init.span);
                     self.initialize(part, &init.value);
                 }
             }

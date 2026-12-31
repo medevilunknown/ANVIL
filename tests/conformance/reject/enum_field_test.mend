@@ -1,0 +1,5 @@
+enum Found { at(place: i64), nothing }
+
+@test fn look(found: Found) { }
+
+fn main() { }
