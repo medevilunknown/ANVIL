@@ -18,7 +18,7 @@ from tests.test_conformance import CC, CORPUS, STRICT, frontend, interpret, nati
 COUNTED = '''
 static long made, freed;
 static void *counted_malloc(size_t size) { made++; return malloc(size); }
-static void counted_free(void *item) { freed++; free(item); }
+static void counted_free(void *item) { freed += item != NULL; free(item); }
 '''
 SANITIZER = ['-O1', '-g', '-fsanitize=address,undefined', '-fno-sanitize-recover=all']
 
@@ -104,7 +104,8 @@ class Ownership(unittest.TestCase):
     def test_a_missing_or_second_free_is_found(self):
         frees = 0
         files = (CORPUS / 'run/streams.mend').read_text()
-        for text in [files, *map(generate.program, range(250))]:
+        cases = (CORPUS / 'run/enumerations_owners.mend').read_text()
+        for text in [files, cases, *map(generate.program, range(250))]:
             module = anvil.to_module(program(text))
             functions = {f.name: f for f in module.functions}
             owning = owned_by({s.name: [field.ty for field in s.fields] for s in module.structs})
@@ -116,14 +117,14 @@ class Ownership(unittest.TestCase):
                 self.assertIsNone(problem(f))
                 for n, block in enumerate(f.blocks):
                     for at, item in enumerate(block.instructions):
-                        if item.op not in ('free', 'drop'):
+                        if item.op not in ('free', 'drop', 'get', 'empty'):
                             continue
                         frees += 1
                         kept = block.instructions
                         block.instructions = kept[:at] + kept[at + 1:]
                         self.assertIsNotNone(problem(f), f'{f.name} b{n} without {item}')
                         block.instructions = kept[:at] + [item] + kept[at:]
-                        self.assertRegex(problem(f), 'free of .* empty|drop of .* empty|gone')
+                        self.assertRegex(problem(f), '(free|drop|get) of .* empty|gone|empty to .*, which has an array')
                         block.instructions = kept
         self.assertGreater(frees, 1000)
 

@@ -120,6 +120,19 @@ class Machine:
             self.release(a[0], target(types[item.args[0]]))
         elif op == 'put':
             a[0][0][a[0][1]][item.imm] = a[1]
+        elif op == 'get':
+            whole = a[0][0][a[0][1]]
+            value, whole[item.imm] = whole[item.imm], None
+            return value
+        elif op == 'empty':
+            whole, ty = a[0][0][a[0][1]], self.fields[target(types[item.args[0]])][item.imm]
+            for way in owned_parts(ty, self.owning):
+                inside, last = whole, item.imm
+                for number in way:
+                    inside, last = inside[last], number
+                assert inside[last] is None, 'lost'
+                inside[last] = []
+                self.arrays += 1
         elif op == 'move':
             a[0][0][a[0][1]] = a[1][0][a[1][1]]
             a[1][0][a[1][1]] = self.new(target(types[item.args[1]]))

@@ -500,7 +500,7 @@ impl Parser {
 
     fn matched(&mut self) -> Parsed<Stmt> {
         let start = self.expect("match")?;
-        let value = self.expression()?;
+        let value = self.given()?;
         self.enter()?;
         self.expect("{")?;
         let (mut arms, mut otherwise) = (Vec::new(), None);

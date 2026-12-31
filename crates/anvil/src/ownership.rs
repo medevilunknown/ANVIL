@@ -230,6 +230,15 @@ impl Arrays<'_> {
                 let Origin { root, ref way, .. } = self.origins[place];
                 put(&Places::from([Place(root, [&way[..], &[*number]].concat())]), name, state)
             }
+            Op::Get(place, number) => {
+                let Origin { root, ref way, .. } = self.origins[place];
+                self.empty(&Places::from([Place(root, [&way[..], &[*number]].concat())]), name, state)
+            }
+            Op::Empty(place, number) => {
+                let Origin { root, ref way, .. } = self.origins[place];
+                let way = [&way[..], &[*number]].concat();
+                put(&self.places[&root].iter().filter(|place| place.1.starts_with(&way)).cloned().collect(), name, state)
+            }
             Op::Standard(place, _) => put(&self.inside(*place), name, state),
             Op::OpenFile(place, path, _) => {
                 self.read(*path, name, state)?;
@@ -301,15 +310,23 @@ mod tests {
         fn f(move t: T, mut u: T) -> T { let mut d = D(t: move t, b: new [1 of 1]) d.b = new [2 of 2] print(look(d.t)) \
         u = T(a: new d.b, n: 1) let e = move d return T(n: e.t.a[0], a: new [1 of 3]) } fn main() { }";
 
+    const CASES: &str = "enum E { a(x: [i64], n: i64), b(y: [i64], z: [u8]), c } \
+        fn f(move e: E) -> E { match move e { a(x, n) { return E.b(y: move x, z: new [n of u8(1)]) } b(y, z) { print(z.len) } else { } } \
+        return E.c } fn main() { }";
+
     fn module(text: &str) -> Module {
         let program = parser::parse_text(text).unwrap();
         lowering::lower(&program, &checker::check(&program).unwrap())
     }
 
-    /// Check the second function.
+    /// The function that is damaged here.
+    fn at(module: &Module) -> usize {
+        module.functions.iter().position(|function| function.name == "f").unwrap()
+    }
+
     fn second(module: &Module) -> Result<(), String> {
         let functions = module.functions.iter().map(|function| (function.name.as_str(), function)).collect();
-        check(&module.functions[1], &functions, &ir::owned(&module.structs))
+        check(&module.functions[at(module)], &functions, &ir::owned(&module.structs))
     }
 
     fn broken(change: impl Fn(&mut Block), message: &str) {
@@ -326,21 +343,21 @@ mod tests {
 
     #[test]
     fn a_missing_or_second_free_is_found() {
-        for (text, count) in [(TEXT, 1), (INSIDE, 6)] {
+        for (text, count) in [(TEXT, 1), (INSIDE, 6), (CASES, 10)] {
             let whole = module(text);
             second(&whole).unwrap();
-            let mut frees = 0;
-            for (n, block) in whole.functions[1].blocks.iter().enumerate() {
+            let (mut frees, f) = (0, at(&whole));
+            for (n, block) in whole.functions[at(&whole)].blocks.iter().enumerate() {
                 for (at, item) in block.instructions.iter().enumerate() {
-                    if matches!(item.op, Op::Free(_) | Op::Drop(_) | Op::Move(..)) {
+                    if matches!(item.op, Op::Free(_) | Op::Drop(_) | Op::Move(..) | Op::Get(..) | Op::Empty(..)) {
                         frees += 1;
                         let mut damaged = whole.clone();
-                        damaged.functions[1].blocks[n].instructions.remove(at);
+                        damaged.functions[f].blocks[n].instructions.remove(at);
                         assert!(second(&damaged).is_err());
                         let mut damaged = whole.clone();
-                        damaged.functions[1].blocks[n].instructions.insert(at, item.clone());
+                        damaged.functions[f].blocks[n].instructions.insert(at, item.clone());
                         let error = second(&damaged).unwrap_err();
-                        assert!(error.contains("which is empty") || error.contains("is gone"), "{error}");
+                        assert!(["which is empty", "is gone", "which has an array"].iter().any(|what| error.contains(what)), "{error}");
                     }
                 }
             }

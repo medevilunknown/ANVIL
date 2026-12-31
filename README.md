@@ -193,6 +193,34 @@ fn main() {
 
 This prints `not there`. The place is only reachable in the block for `at`, so nobody can use it by mistake when there is none. A field of a case cannot be an array without a fixed length yet.
 
+A case can also own an array. `match` looks at it, and `match move` takes it:
+
+```rust
+enum Line { text(bytes: [u8]), end }
+
+fn length(line: Line) -> i64 {
+    match line {
+        text(bytes) { return bytes.len }
+        end { return 0 }
+    }
+}
+
+fn bytes_of(move line: Line) -> [u8] {
+    match move line {
+        text(bytes) { return bytes }
+        end { return new [0 of u8(0)] }
+    }
+}
+
+fn main() {
+    let line = Line.text(bytes: new "hello".bytes)
+    print(length(line))
+    print(bytes_of(move line).len)
+}
+```
+
+This prints `5` twice, and the array is never copied. While a block looks at `bytes`, `line` cannot change or be given away. What a block of `match move` does not pass on is freed at its end.
+
 ## Promises the compiler checks
 
 ```rust

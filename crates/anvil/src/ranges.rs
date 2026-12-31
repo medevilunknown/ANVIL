@@ -559,7 +559,7 @@ impl<'a> Walk<'a> {
                     self.set_length(place, size, length);
                 }
             }
-            Op::Drop(place) => self.lent(&[*place]),
+            Op::Drop(place) | Op::Empty(place, _) => self.lent(&[*place]),
             Op::Move(to, from) => self.lent(&[*to, *from]),
             Op::Call(_, args) | Op::Foreign(_, args) => self.lent(args),
             _ => {}
@@ -627,6 +627,10 @@ impl<'a> Walk<'a> {
             }
             Op::Take(slot) => {
                 self.lengths_change(Some(*slot));
+                return true;
+            }
+            Op::Get(place, _) => {
+                self.lent(&[*place]);
                 return true;
             }
             Op::Address(slot) => {

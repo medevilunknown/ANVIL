@@ -1,0 +1,158 @@
+// A case can own arrays. A match looks at them, and match move takes them.
+import File, output, open, write, is_open from system
+
+struct Text { bytes: [u8], used: i64 }
+struct Point { x: i64, y: i64 }
+enum Line { text(bytes: [u8]), end }
+// Cases share places of the same type, and other places are for one case only.
+enum Value { bytes(all: [u8], first: i64), pair(left: [u8], right: [u8]), points(list: [Point], at: Point), page(title: Text, line: Line), number(n: i64), nothing }
+struct Holder { line: Line, value: Value, n: i64 }
+enum Place { at(file: File, name: str), nowhere(why: [u8]) }
+
+fn line(n: i64) -> Line {
+    if n == 0 { return Line.end }
+    return Line.text(bytes: new [n of u8(n)])
+}
+fn text(n: i64) -> Text { return Text(used: n, bytes: new [n of u8(7)]) }
+
+@deny(alloc, free, copy)
+fn length(line: Line) -> i64 {
+    match line {
+        text(bytes) { return bytes.len }
+        end { return -1 }
+    }
+}
+
+// The array only passes through.
+@deny(alloc, copy)
+fn bytes_of(move line: Line, move other: [u8]) -> [u8] {
+    match move line {
+        text(bytes) { return bytes }
+        end { return other }
+    }
+}
+
+fn sum(bytes: [u8]) -> i64 {
+    let mut total = 0
+    let mut i = 0
+    while i < bytes.len { total = total + i64(bytes[i]) i = i + 1 }
+    return total
+}
+fn consume(move bytes: [u8]) -> i64 { return sum(bytes) }
+
+fn show(value: Value) {
+    match value {
+        bytes(first, all) { print(first + sum(all)) }
+        pair(left, right) { print(left.len * 100 + right.len) }
+        points(list, at) { print(list[list.len - 1].x + at.y) }
+        page(title, line) {
+            print(title.used + sum(title.bytes))
+            match line { text(bytes) { print(bytes[0]) } end { print("no line") } }
+        }
+        number(n) { print(n) }
+        nothing { print("nothing") }
+    }
+}
+
+// Each block keeps, passes on or leaves what it gets.
+fn use(move value: Value) -> Value {
+    match move value {
+        bytes(all, first) { return Value.pair(right: move all, left: new [first of u8(1)]) }
+        pair(left, right) {
+            let mine = move left
+            if mine.len > 2 { return Value.bytes(first: consume(move right), all: move mine) }
+        }
+        points(list, at) {
+            let mut more = move list
+            more[0] = at
+            return Value.points(at: Point(x: 0, y: 0), list: move more)
+        }
+        page(title, line) {
+            let bytes = bytes_of(move line, new [2 of u8(9)])
+            return Value.pair(left: move bytes, right: new title.bytes)
+        }
+        else { print("else") }
+    }
+    return Value.nothing
+}
+
+// The variable can get a new value while and after its old one is used up.
+fn count(start: i64) -> i64 {
+    let mut state = line(start)
+    let mut total = 0
+    let mut going = true
+    while going {
+        match move state {
+            text(bytes) {
+                total = total + bytes.len
+                state = line(bytes.len - 1)
+            }
+            end { going = false state = Line.end }
+        }
+    }
+    return total + length(state)
+}
+
+// A block that gets no array can change the variable.
+fn fill(mut line: Line) {
+    match line {
+        end { line = Line.text(bytes: new [3 of u8(5)]) }
+        text(bytes) { print(sum(bytes)) }
+    }
+}
+
+fn find(name: str) -> Place {
+    let file = open(name.bytes)
+    if is_open(file) { return Place.at(name: name, file: move file) }
+    return Place.nowhere(why: new "not found".bytes)
+}
+
+fn sometimes(move line: Line, keep: bool) -> i64 {
+    match move line {
+        text(bytes) { if keep { return consume(move bytes) } print(bytes.len) }
+        end { }
+    }
+    return 0
+}
+
+fn main() {
+    let a = line(3)
+    print(length(a))
+    print(length(line(0)))
+    print(length(line(2)))
+    print(sum(bytes_of(move a, new [1 of u8(1)])))
+    print(sum(bytes_of(Line.end, new [1 of u8(1)])))
+    print(count(4))
+    print(sometimes(line(4), true) + sometimes(line(5), false) + sometimes(line(0), true))
+
+    show(Value.bytes(all: new [2 of u8(4)], first: 3))
+    show(use(Value.bytes(all: new [2 of u8(4)], first: 3)))
+    show(use(use(Value.bytes(all: new [2 of u8(4)], first: 3))))
+    show(use(Value.pair(left: new [1 of u8(4)], right: new [0 of u8(0)])))
+    show(use(Value.points(list: new [2 of Point(x: 1, y: 2)], at: Point(x: 3, y: 4))))
+    show(Value.page(title: text(2), line: line(1)))
+    show(Value.page(title: text(2), line: Line.end))
+    show(use(Value.page(title: text(3), line: line(1))))
+    show(use(Value.page(line: line(0), title: text(3))))
+    show(use(Value.number(n: 5)))
+    show(Value.number(n: 5))
+
+    let mut h = Holder(line: line(2), value: Value.nothing, n: 1)
+    fill(mut h.line)
+    h.line = Line.end
+    fill(mut h.line)
+    fill(mut h.line)
+    h.value = Value.points(at: Point(x: 1, y: 1), list: new [1 of Point(x: 8, y: 8)])
+    match h.value { points(list, at) { print(at.x) } else { } }
+    match h.value { nothing { } else { h.value = Value.nothing } }
+    show(h.value)
+    let moved = move h
+    match moved.line { text(bytes) { print(bytes.len + moved.n) } end { } }
+    // A value without a name stays until the end of the match.
+    match line(6) { text(bytes) { print(sum(bytes)) } end { } }
+    match find("no such file") {
+        at(file, name) { print(name) }
+        nowhere(why) { print(why.len) }
+    }
+    let last = move moved
+}

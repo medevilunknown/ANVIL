@@ -8,6 +8,9 @@ CHOICES = {
     'Shape': {'none': {}, 'round': {'r': 'f64', 'color': 'Color'}, 'box': {'at': 'Pair', 'size': '[3 of i64]'}, 'line': {'from': 'i64', 'to': 'i64', 'name': 'str'}},
     'Step': {'go': {'shape': 'Shape', 'n': 'i64'}, 'swap': {'first': 'Shape', 'second': 'Shape'}, 'stop': {}},
 }
+# The same for those that own arrays.
+KEEPERS = {'Line': {'words': {'body': '[u8]', 'many': 'i64'}, 'both': {'head': '[u8]', 'tail': 'Text', 'dots': '[Dot]'}, 'end': {}}}
+CHOICES.update(KEEPERS)
 SCALARS = ['i64', 'i64', 'f64', 'u8', 'bool', 'str', 'Color']
 ENUMS = {'Color': ['red', 'green', 'blue'], 'Only': ['one']}
 FRACTIONS = ['0.0', '-0.0', '0.5', '1.5', '-0.1', '3.0', '1.0e300', '4.9e-324', '1.0e16', '123456.75', '9223372036854775808.0']
@@ -23,9 +26,12 @@ STRUCTS = {
 # Those that own arrays of any length. They are given away like such an array, and never copied.
 OWNING = {
     'Text': {'used': 'i64', 'bytes': '[u8]'},
+    'Folder': {'line': 'Line', 'n': 'i64'},
     'Page': {'points': '[Point]', 'title': 'Text', 'size': '[2 of i64]', 'words': '[str]'},
 }
 STRUCTS.update(OWNING)
+# How often each type is chosen that owns arrays and is not one.
+OWNERS = [*OWNING, *OWNING, *KEEPERS, *KEEPERS]
 COMPOSITES = ['[1 of i64]', '[2 of i64]', '[3 of i64]', '[2 of bool]', '[200 of bool]', '[2 of str]', '[3 of u8]', '[2 of Dot]', 'Dot',
               '[3 of f64]', '[2 of Point]', 'Point', 'Flag', '[2 of Color]', 'Shape', '[2 of Shape]', 'Step', 'Drawing',
               '[2 of [3 of i64]]', '[3 of Pair]', '[2 of Item]', 'Pair', 'Item', 'Board']
@@ -40,7 +46,7 @@ def view(ty):
 
 
 def owning(ty):
-    return view(ty) or ty in OWNING
+    return view(ty) or ty in OWNERS
 
 
 def split(ty):
@@ -68,6 +74,8 @@ class Generator:
         self.functions = []
         # The variables that own an array, those declared outside the innermost loop, and those that were given away.
         self.owners, self.outside, self.gone = set(), set(), set()
+        # The fields that the blocks of a match around this have.
+        self.fields = set()
 
     def fresh(self):
         self.names += 1
@@ -82,7 +90,7 @@ class Generator:
             if ty == '[u8]' and pick.random() < .3:
                 return f'{self.expression("str", scope, max(depth - 1, 0))}.bytes'
             return self.owned(ty, scope, depth) if pick.random() < .3 else self.expression(self.fixed(ty), scope, depth)
-        if ty in OWNING:
+        if ty in OWNERS:
             return pick.choice(known) if known and pick.random() < .7 else self.owned(ty, scope, depth)
         if depth == 0 or pick.random() < .15:
             if known and pick.random() < .7:
@@ -185,11 +193,13 @@ class Generator:
             self.gone.add(name)
             return f'move {name}'
         calls = [f for f in self.functions if f[2] == ty]
-        if calls and pick.random() < .4:
+        if calls and pick.random() < (.4 if depth else .1):
             name, params, _ = pick.choice(calls)
             args = self.arguments(params, scope, max(depth - 1, 0), give)
             if args is not None:
                 return f'{name}({", ".join(args)})'
+        if ty in KEEPERS:
+            return self.choose(ty, scope, max(depth - 1, 0))
         if ty in OWNING:
             return self.make(ty, scope, max(depth - 1, 0), give)
         kind, depth = pick.random(), max(depth - 1, 0)
@@ -265,7 +275,7 @@ class Generator:
         case = self.random.choice(list(CHOICES[ty]))
         fields = list(CHOICES[ty][case].items())
         self.random.shuffle(fields)
-        values = ', '.join(f'{name}: {self.expression(t, scope, depth)}' for name, t in fields)
+        values = ', '.join(f'{name}: {(self.owned if owning(t) else self.expression)(t, scope, depth)}' for name, t in fields)
         return f'{ty}.{case}({values})' if fields else f'{ty}.{case}'
 
     def reach(self, name, steps, scope, depth):
@@ -296,7 +306,7 @@ class Generator:
                 ty = pick.choice(COMPOSITES)
             mutable = [n for n, (t, m) in scope.items() if m and not (kind == 2 and view(t) and n not in self.owners)]
             if kind == 8:
-                name, mut, ty = self.fresh(), pick.random() < .7, pick.choice([*VIEWS, *OWNING, *OWNING])
+                name, mut, ty = self.fresh(), pick.random() < .7, pick.choice([*VIEWS, *OWNERS])
                 lines.append(f'let {"mut " if mut else ""}{name}{pick.choice(["", f": {ty}"])} = {self.owned(ty, scope, 2, True)}')
                 scope[name] = (ty, mut)
                 self.owners.add(name)
@@ -333,16 +343,34 @@ class Generator:
                     lines += [f'{case} {{', *self.statements(scope, depth - 1, 1), '}']
                 lines.append('}')
             elif kind == 3 and depth and pick.random() < .5:
-                ty = pick.choice(list(CHOICES))
-                lines.append(f'match {self.expression(ty, scope, 2)} {{')
+                ty = pick.choice([*CHOICES, *KEEPERS, *KEEPERS])
+                mine = sorted(n for n in self.owners - self.outside if n in scope and scope[n][0] == ty)
+                if ty in KEEPERS and not mine and pick.random() < .6:
+                    mine = [self.fresh()]
+                    lines.append(f'let {mine[0]} = {self.owned(ty, scope, 2)}')
+                given = bool(mine) and pick.random() < .8
+                value = f'move {pick.choice(mine)}' if given else self.expression(ty, scope, 2)
+                self.gone |= {value[5:]} if given else set()
+                lines.append(f'match {value} {{')
                 # A match inside another one cannot give a field its name again.
-                free = [case for case, fields in CHOICES[ty].items() if not set(fields) & set(scope)]
+                free = [case for case, fields in CHOICES[ty].items() if not set(fields) & self.fields]
                 cases = pick.sample(free, pick.randint(min(1, len(free)), len(free)))
                 for case in cases + ['else'] * (len(cases) < len(CHOICES[ty])):
                     fields = list(CHOICES[ty].get(case, {}).items())
                     pick.shuffle(fields)
+                    names, inner = {name for name, _ in fields}, {n: known for n, known in scope.items() if n not in self.gone}
+                    # What a block looks at does not change meanwhile.
+                    root, owners = re.match(r'\w*', value)[0], set(self.owners)
+                    if ty in KEEPERS and names and not given and root in inner:
+                        inner[root] = inner[root][0], False
+                        self.owners.discard(root)
+                    self.fields |= names
+                    self.owners |= {name for name, t in fields if given and owning(t)}
                     lines += [case + (f'({", ".join(name for name, _ in fields)})' if fields else '') + ' {',
-                              *self.statements({**scope, **{name: (t, False) for name, t in fields}}, depth - 1, 2), '}']
+                              *self.statements({**inner, **{name: (t, False) for name, t in fields}}, depth - 1, 2), '}']
+                    self.fields -= names
+                    self.gone -= names
+                    self.owners = (self.owners - names) | owners
                 lines.append('}')
             elif kind == 3 and depth:
                 lines.append(f'if {self.expression("bool", scope, 2)} {{')
@@ -363,7 +391,7 @@ class Generator:
                 for ty, lent in [param for param in params if param[1]]:
                     if pick.random() < .7:
                         variable, make = self.fresh(), self.expression
-                        if owning(ty) and (lent == 'move' or ty in OWNING or pick.random() < .5):
+                        if owning(ty) and (lent == 'move' or ty in OWNERS or pick.random() < .5):
                             self.owners.add(variable)
                             make = self.owned
                         elif view(ty):
@@ -386,9 +414,9 @@ class Generator:
         # The order of declarations does not matter.
         self.random.shuffle(text)
         for n in range(3):
-            params = [self.random.choice(['i64', 'f64', 'u8', 'bool', 'Color', *PASSED, *VIEWS, *OWNING, *OWNING]) for _ in range(self.random.randrange(4))]
+            params = [self.random.choice(['i64', 'f64', 'u8', 'bool', 'Color', *PASSED, *VIEWS, *OWNERS]) for _ in range(self.random.randrange(4))]
             params = [(t, composite(t) and self.random.choice([True, 'move' if owning(t) else True, False])) for t in params]
-            result = self.random.choice(['i64', 'f64', 'u8', 'bool', 'str', 'Color', *PASSED, *VIEWS, *OWNING, *OWNING])
+            result = self.random.choice(['i64', 'f64', 'u8', 'bool', 'str', 'Color', *PASSED, *VIEWS, *OWNERS])
             scope = {self.fresh(): param for param in params}
             signature = ', '.join(f'{"move " if m == "move" else "mut " if m else ""}{name}: {t}' for name, (t, m) in scope.items())
             self.owners |= {name for name, (_, m) in scope.items() if m == 'move'}

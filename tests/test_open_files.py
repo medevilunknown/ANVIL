@@ -150,6 +150,39 @@ fn main() {
 '''
         self.limited(text, 20, b'600\n')
 
+    def test_a_case_closes_its_file(self):
+        (self.folder / 'a').write_bytes(b'xy')
+        text = ALL + '''enum Source { file(from: File, name: str), bytes(all: [u8]), nothing }
+fn find(name: str) -> Source {
+    let from = open(name.bytes)
+    if is_open(from) { return Source.file(name: name, from: move from) }
+    return Source.bytes(all: new [3 of u8(0)])
+}
+fn size(move source: Source) -> i64 {
+    match move source {
+        file(from, name) { let mut mine = move from let mut room = [9 of u8(0)] return read(mut mine, mut room, 0) }
+        bytes(all) { return all.len }
+        nothing { return 0 }
+    }
+}
+fn main() {
+    let mut total = 0
+    let mut last = Source.nothing
+    let mut i = 0
+    while i < 100 {
+        total = total + size(find("a")) + size(find("gone")) + size(Source.nothing)
+        last = find("a")
+        match last { file(from, name) { if is_open(from) { total = total + 1 } } else { } }
+        match find("a") { file(from, name) { if is_open(from) { total = total + 1 } } else { } }
+        let once = find("a")
+        match move once { else { } }
+        i = i + 1
+    }
+    print(total)
+}
+'''
+        self.limited(text, 20, b'700\n')
+
     def test_too_many_files(self):
         (self.folder / 'a').write_bytes(b'x')
         text = ALL + '''fn more(n: i64) {

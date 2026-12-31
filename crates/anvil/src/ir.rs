@@ -195,6 +195,11 @@ pub enum Op {
     Free(SlotId),
     /// Give an array to an empty field, given by its number.
     Put(Register, usize, Register),
+    /// Move the array in a field, given by its number, to a register. Then the field is empty.
+    Get(Register, usize),
+    /// Put an array without elements in every empty place of a field, given by its number. To free it does nothing.
+    /// Fields that the case of an enumeration does not have get these.
+    Empty(Register, usize),
     /// Free every array in what a register refers to, which then is empty. Files are closed.
     Drop(Register),
     /// Move a structure that owns arrays from the second reference to the first, which is empty. Then the second one is.
@@ -247,6 +252,8 @@ impl Op {
             Op::Take(_) => "take",
             Op::Free(_) => "free",
             Op::Put(..) => "put",
+            Op::Get(..) => "get",
+            Op::Empty(..) => "empty",
             Op::Drop(_) => "drop",
             Op::Move(..) => "move",
         }
@@ -263,7 +270,7 @@ impl Op {
             Op::Index(first, second) | Op::Write(first, second) | Op::Fill(first, second) => vec![*first, *second],
             Op::Copy(first, second) | Op::Move(first, second) | Op::Put(first, _, second) => vec![*first, *second],
             Op::New(length, value) => vec![*length, *value],
-            Op::Standard(arg, _) | Op::IsOpen(arg) | Op::Problem(arg) => vec![*arg],
+            Op::Get(arg, _) | Op::Empty(arg, _) | Op::Standard(arg, _) | Op::IsOpen(arg) | Op::Problem(arg) => vec![*arg],
             Op::OpenFile(place, path, _) => vec![*place, *path],
             Op::ReadFile(file, bytes, from) => vec![*file, *bytes, *from],
             Op::WriteFile(file, bytes, from, to) => vec![*file, *bytes, *from, *to],
@@ -475,7 +482,8 @@ pub fn to_text(module: &Module, source: &Source) -> String {
                     Op::Load(slot) | Op::Store(slot, _) | Op::Address(slot) | Op::Take(slot) | Op::Free(slot) => format!("${slot}"),
                     Op::Call(name, _) | Op::Foreign(name, _) => name.clone(),
                     Op::Expect(_, Some((op, ..))) => op.name().into(),
-                    Op::Part(_, number) | Op::Put(_, number, _) | Op::Standard(_, number) | Op::OpenFile(_, _, number) => {
+                    Op::Part(_, number) | Op::Put(_, number, _) | Op::Get(_, number) | Op::Empty(_, number)
+                    | Op::Standard(_, number) | Op::OpenFile(_, _, number) => {
                         number.to_string()
                     }
                     _ => String::new(),
@@ -722,7 +730,7 @@ impl Validator<'_> {
                 ty => return Err(format!("result place in a function that returns {ty}")),
             },
             Op::Index(..) | Op::Part(..) | Op::Read(_) | Op::Write(..) | Op::Fill(..) | Op::Copy(..) | Op::View(_)
-            | Op::Length(_) | Op::Put(..) | Op::Drop(_) | Op::Move(..) => {
+            | Op::Length(_) | Op::Put(..) | Op::Get(..) | Op::Empty(..) | Op::Drop(_) | Op::Move(..) => {
                 let owns = |ty: &Type| !owned_parts(ty, self.owned).is_empty();
                 let place = args[0].clone();
                 let Type::Ref(ty) = &place else { return Err(format!("{name} needs a reference, found {place}")) };
@@ -744,6 +752,14 @@ impl Validator<'_> {
                     (Op::Put(_, number, _), _) => match self.part(ty, *number)? {
                         ty if ty.any_length().is_some() => (vec![place.clone(), ty], Type::Unit),
                         ty => return Err(format!("put of {ty}")),
+                    },
+                    (Op::Get(_, number), _) => match self.part(ty, *number)? {
+                        ty if ty.any_length().is_some() => (vec![place.clone()], ty),
+                        ty => return Err(format!("get of {ty}")),
+                    },
+                    (Op::Empty(_, number), _) => match self.part(ty, *number)? {
+                        ty if owns(&ty) => (vec![place.clone()], Type::Unit),
+                        ty => return Err(format!("empty of {ty}")),
                     },
                     (Op::Drop(_), ty) if owns(ty) => (vec![place.clone()], Type::Unit),
                     (Op::Move(..), Type::Struct(_) | Type::File) if owns(ty) => (vec![place.clone(); 2], Type::Unit),

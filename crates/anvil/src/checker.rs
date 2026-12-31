@@ -120,6 +120,7 @@ pub fn check(program: &Program) -> Result<Facts, Vec<Diagnostic>> {
         no_binding: HashSet::new(),
         value_returned: false,
         gone: Gone::new(),
+        looked: HashMap::new(),
     };
     for (function, signature) in program.functions.iter().zip(&functions) {
         checker.function(function, signature);
@@ -452,13 +453,7 @@ impl<'a> Report<'a> {
             let holder = &mut whole.parts[*part];
             let Some(ty) = holder.written[*at].clone() else { continue };
             let span = holder.nodes[*at].ty.span();
-            let fits = self.sized(Some(ty.clone()), span).is_some();
-            let owns = whole.is_enum && self.owns(&ty);
-            if fits && owns {
-                let what = if self.only_files(&ty) { "have a file" } else { "own an array" };
-                self.fail("E0311", span, format!("a case cannot {what} yet"));
-            }
-            if !fits || owns {
+            if self.sized(Some(ty), span).is_none() {
                 holder.forget(*at);
             }
         }
@@ -466,7 +461,15 @@ impl<'a> Report<'a> {
         if whole.is_enum || types.iter().any(|ty| self.has_enum(ty)) {
             self.with_enum.insert(name.text.as_str().into());
         }
-        let owned: usize = types.iter().map(|ty| match ty {
+        // Cases share places, so an enumeration has fewer of them than fields.
+        let places: Vec<_> = if whole.is_enum {
+            let none = HashSet::new();
+            let types = |part: &Structure| part.fields.iter().flat_map(|(_, ty)| ty).map(|ty| ty.in_ir(&none)).collect();
+            shared(&whole.parts.iter().map(types).collect::<Vec<_>>()).0
+        } else {
+            types.iter().map(|ty| (*ty).clone()).collect()
+        };
+        let owned: usize = places.iter().map(|ty| match ty {
             Type::Any(_) | Type::File => 1,
             Type::Struct(name) => self.owned.get(name).copied().unwrap_or(0),
             _ => 0,
@@ -482,13 +485,7 @@ impl<'a> Report<'a> {
                 self.with_file.insert(name.text.as_str().into());
             }
         }
-        let measure = if whole.is_enum {
-            let none = HashSet::new();
-            let types = |part: &Structure| part.fields.iter().flat_map(|(_, ty)| ty).map(|ty| ty.in_ir(&none)).collect();
-            measure_struct(shared(&whole.parts.iter().map(types).collect::<Vec<_>>()).0.iter(), &self.sizes)
-        } else {
-            measure_struct(types.into_iter(), &self.sizes)
-        };
+        let measure = measure_struct(places.iter(), &self.sizes);
         if self.within_limits(&name.text, measure, name.span) {
             measure
         } else {
@@ -635,12 +632,22 @@ struct Binding {
     owning: bool,
     /// Whether a match took it from a case.
     field: bool,
+    /// What still owns that, if a match only looks at it.
+    lender: Option<String>,
 }
+
+/// What owns an array that a match looks at, if that is not a variable.
+const NAMELESS: &str = "a value without a name";
 
 impl Binding {
     /// Whether it owns that, which can then be given away and is freed at the end.
     fn owner(&self) -> bool {
-        self.owning && (self.taken || !self.param)
+        self.owning && self.lender.is_none() && (self.taken || !self.param)
+    }
+
+    /// Whose array it is, if not its own.
+    fn lender(&self) -> &str {
+        self.lender.as_deref().unwrap_or("the caller")
     }
 }
 
@@ -659,6 +666,8 @@ struct Checker<'a, 'f> {
     no_binding: HashSet<&'a str>,
     value_returned: bool,
     gone: Gone<'a>,
+    /// The variables that own what a block of a match looks at: where the block starts and how it could take that.
+    looked: HashMap<Span, (Span, String)>,
 }
 
 impl<'a, 'f> Checker<'a, 'f> {
@@ -670,7 +679,7 @@ impl<'a, 'f> Checker<'a, 'f> {
         self.gone.clear();
         for (param, (ty, mode)) in function.params.iter().zip(&signature.params) {
             let (mutable, taken) = (*mode == Mode::Change, *mode == Mode::Take);
-            let binding = Binding { ty: ty.clone(), mutable, span: param.name_span(), param: true, taken, owning: false, field: false };
+            let binding = Binding { ty: ty.clone(), mutable, span: param.name_span(), param: true, taken, owning: false, field: false, lender: None };
             self.declare(&param.name, binding);
         }
         let returned = self.block(&function.body);
@@ -699,9 +708,11 @@ impl<'a, 'f> Checker<'a, 'f> {
                 taken: earlier.taken,
                 owning: false,
                 field: binding.field,
+                lender: binding.lender,
             };
         }
         binding.owning = binding.ty.as_ref().is_some_and(|ty| self.report.owns(ty));
+        binding.lender = binding.lender.filter(|_| binding.owning);
         self.scopes.last_mut().expect("a function has a scope").insert(name, binding);
     }
 
@@ -774,7 +785,7 @@ impl<'a, 'f> Checker<'a, 'f> {
     /// Check that a value gets a new owner only if nothing else owns it. A return gives a variable away by itself.
     fn owned(&mut self, node: &'a Expr, ty: &Known, returned: bool) {
         let Some(ty) = ty.as_ref().filter(|ty| self.report.owns(ty)) else { return };
-        if self.facts.types.get(&node.span) != Some(ty) {
+        if self.facts.types.get(&node.span) != Some(ty) || self.facts.cases.contains_key(&node.span) {
             return;
         }
         let copy = ty.any_length().is_some();
@@ -793,16 +804,29 @@ impl<'a, 'f> Checker<'a, 'f> {
         let binding = self.lookup(name).expect("a known type has a binding").clone();
         if !binding.owner() {
             let hint = if copy { format!("write new {name} to copy it") } else { "so it cannot get another owner".into() };
-            let message = format!("{name} belongs to the caller, {hint}");
+            let message = format!("{name} belongs to {}, {hint}", binding.lender());
             self.report.fail("E0311", node.span, message);
         } else if returned {
-            self.gone.insert(binding.span, (name, node.span));
+            if self.unlooked(name, binding.span, node.span, "be given away") {
+                self.gone.insert(binding.span, (name, node.span));
+            }
         } else {
             let hint = if copy { format!(" or new {name} to copy it") } else { String::new() };
             let what = if self.report.only_files(ty) { "file" } else { "array" };
             let message = format!("{name} owns its {what}, write move {name} to give it away{hint}");
             self.report.fail("E0312", node.span, message);
         }
+    }
+
+    /// Check that no block around this looks at an array that the variable owns.
+    fn unlooked(&mut self, name: &str, declared: Span, span: Span, what: &str) -> bool {
+        let looked = self.looked.get(&declared);
+        if let Some((block, hint)) = looked {
+            let message = format!("{name} cannot {what} while this block looks at a part of it");
+            let error = Diagnostic::new("E0308", span, message).note(*block, format!("the block starts here{hint}"));
+            self.report.add(error);
+        }
+        looked.is_none()
     }
 
     /// Check move and remember that the variable has no array any more.
@@ -832,12 +856,14 @@ impl<'a, 'f> Checker<'a, 'f> {
             let message = format!("{name} owns this, so it cannot be given away without {name}");
             self.report.fail("E0314", node.span, message);
         } else if !binding.owner() {
-            let message = format!("{name} belongs to the caller, so it cannot be given away");
-            self.report.add(
-                Diagnostic::new("E0314", node.span, message)
-                    .note(binding.span, "write move before it to take the array for good"),
-            );
-        } else {
+            let message = format!("{name} belongs to {}, so it cannot be given away", binding.lender());
+            let hint = match binding.lender.as_deref() {
+                None => "write move before it to take the array for good",
+                Some(NAMELESS) => "put the value in a variable and write match move to take it",
+                Some(_) => "write match move to take it",
+            };
+            self.report.add(Diagnostic::new("E0314", node.span, message).note(binding.span, hint));
+        } else if self.unlooked(name, binding.span, node.span, "be given away") {
             self.gone.insert(binding.span, (name, node.span));
         }
         Some(ty)
@@ -948,15 +974,15 @@ impl<'a, 'f> Checker<'a, 'f> {
                     None => self.value(value),
                 };
                 self.owned(value, &ty, false);
-                let binding = Binding { ty, mutable: *mutable, span: name.span, param: false, taken: false, owning: false, field: false };
+                let binding = Binding { ty, mutable: *mutable, span: name.span, param: false, taken: false, owning: false, field: false, lender: None };
                 self.declare(&name.text, binding);
             }
             StmtKind::Assign { name, value } => {
                 let binding = self.resolve(&name.text, name.span);
-                let owner = binding.as_ref().is_some_and(Binding::owner);
+                let lent = binding.as_ref().is_some_and(|binding| !binding.owner() && binding.lender.is_none());
                 let declared = binding.as_ref().map(|binding| binding.span);
                 let ty = binding.and_then(|binding| binding.ty);
-                if ty.as_ref().and_then(Type::any_length).is_some() && !owner {
+                if ty.as_ref().and_then(Type::any_length).is_some() && lent {
                     let message = format!("{} belongs to the caller, so only its elements can be assigned", name.text);
                     self.report.fail("E0311", name.span, message);
                     self.expression(value);
@@ -1028,6 +1054,15 @@ impl<'a, 'f> Checker<'a, 'f> {
         } else if let Some(ty) = ty {
             self.report.fail("E0300", value.span, format!("match takes a value of an enumeration, found {ty}"));
         }
+        let root = value.root().and_then(|root| match &root.kind {
+            ExprKind::Name(name) => Some((name, self.lookup(name).cloned())),
+            _ => None,
+        });
+        let lender = match &root {
+            _ if matches!(value.kind, ExprKind::Move(_)) => None,
+            Some((name, _)) => Some(name.to_string()),
+            None => Some(NAMELESS.into()),
+        };
         // As in an if, what one block gives away is gone after all of them.
         let before = std::mem::take(&mut self.gone);
         if arms.is_empty() && otherwise.is_none() {
@@ -1039,14 +1074,25 @@ impl<'a, 'f> Checker<'a, 'f> {
         for (arm, block) in blocks {
             self.gone = before.clone();
             self.scopes.push(HashMap::new());
+            let looked = self.looked.clone();
             if let Some(arm) = arm {
-                self.taken(arm, found);
+                self.taken(arm, found, lender.as_ref());
+                let owning = arm.parts.iter().any(|part| self.lookup(&part.text).is_some_and(|binding| binding.owning));
+                if let (true, true, Some((name, Some(binding)))) = (lender.is_some(), owning, &root) {
+                    let whole = matches!(value.kind, ExprKind::Name(_)) && binding.owner();
+                    let hint = if whole { format!(", and match move {name} would take it") } else { String::new() };
+                    self.looked.entry(binding.span).or_insert((arm.name.span, hint));
+                }
             }
-            if !self.block(block) {
+            let stays = !self.block(block);
+            self.looked = looked;
+            for binding in self.scopes.pop().expect("pushed above").values() {
+                self.gone.remove(&binding.span);
+            }
+            if stays {
                 returned = false;
                 gone.extend(self.gone.drain());
             }
-            self.scopes.pop();
         }
         self.gone = gone;
         returned
@@ -1062,7 +1108,9 @@ impl<'a, 'f> Checker<'a, 'f> {
     }
 
     /// Declare the fields of a case that a block gets, and check that they are all there.
-    fn taken(&mut self, arm: &'a Arm, at: Option<usize>) {
+    ///
+    /// What owns an array stays where it is if there is a lender, and the block owns it otherwise.
+    fn taken(&mut self, arm: &'a Arm, at: Option<usize>, lender: Option<&String>) {
         let number = self.facts.cases.get(&arm.name.span).copied();
         let enums = self.enums;
         let mut case = at.zip(number).map(|(at, number)| &enums[at].parts[number]);
@@ -1075,8 +1123,16 @@ impl<'a, 'f> Checker<'a, 'f> {
         for part in &arm.parts {
             wrong |= case.is_some_and(|case| !case.index.contains_key(&*part.text));
             let ty = case.and_then(|case| self.field(case, part));
-            let binding =
-                Binding { ty, mutable: false, span: part.span, param: false, taken: false, owning: false, field: true };
+            let binding = Binding {
+                ty,
+                mutable: false,
+                span: part.span,
+                param: false,
+                taken: false,
+                owning: false,
+                field: true,
+                lender: lender.cloned(),
+            };
             self.declare(&part.text, binding);
         }
         let Some(case) = case.filter(|_| !wrong) else { return };
@@ -1136,20 +1192,30 @@ impl<'a, 'f> Checker<'a, 'f> {
         // One missing mut is one error.
         if !std::mem::replace(&mut binding.mutable, true) {
             let declared = binding.span;
-            let hint = if binding.field && !binding.param {
-                "copy it to a let mut binding"
-            } else if !binding.param {
-                "declare it with let mut to allow assignment"
-            } else if binding.taken {
-                "a parameter cannot change, move it to a let mut binding"
-            } else if binding.ty.as_ref().is_some_and(Type::is_composite) {
-                "write mut before it to change the variable of the caller"
+            let hint = if let (true, true, Some(lender)) = (binding.owning, binding.field, &binding.lender) {
+                format!("it belongs to {lender}, which a match without move cannot change")
             } else {
-                "a parameter cannot change, copy it to a let mut binding"
+                let hint = if binding.owning && binding.field {
+                    "move it to a let mut binding"
+                } else if binding.field && !binding.param {
+                    "copy it to a let mut binding"
+                } else if !binding.param {
+                    "declare it with let mut to allow assignment"
+                } else if binding.taken {
+                    "a parameter cannot change, move it to a let mut binding"
+                } else if binding.ty.as_ref().is_some_and(Type::is_composite) {
+                    "write mut before it to change the variable of the caller"
+                } else {
+                    "a parameter cannot change, copy it to a let mut binding"
+                };
+                hint.into()
             };
             self.report.add(
                 Diagnostic::new("E0302", span, format!("cannot {what} immutable binding {name}")).note(declared, hint),
             );
+        } else {
+            let declared = binding.span;
+            self.unlooked(name, declared, span, "change");
         }
     }
 
